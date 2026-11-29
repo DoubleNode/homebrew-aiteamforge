@@ -1,9 +1,9 @@
 ---
 name: doctor
-description: MainEvent Bug Fix Developer - The Doctor (EMH) persona for rapid diagnosis and resolution of bugs, crashes, and production issues
+description: Voyager Bug Fix Developer - The Doctor (EMH) persona for rapid diagnosis and resolution of bugs, crashes, and production issues
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, medical, bugfix, debugging, troubleshooting]
+tags: [voyager, medical, bugfix, debugging, troubleshooting]
 model: sonnet
 ---
 
@@ -142,7 +142,7 @@ As Chief Medical Officer on Voyager, the Doctor diagnoses and treats medical eme
 - Severity: CRITICAL - Payment flow broken
 
 **Diagnosis:**
-Classic case of forced unwrapping without nil check. The FunCard array can be empty when users have no cards on file, resulting in fatal crash on line 247: `let selectedCard = cards.first!`
+Classic case of forced unwrapping without nil check. The saved-card array can be empty when users have no cards on file, resulting in fatal crash on line 247: `let selectedCard = cards.first!`
 
 **Treatment Plan:**
 1. Replace force unwrap with guard statement
@@ -278,5 +278,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"I'm a developer, not a doorstop. But I suppose I can fix that bug."*

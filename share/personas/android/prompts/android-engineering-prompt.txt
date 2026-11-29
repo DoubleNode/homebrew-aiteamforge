@@ -210,7 +210,7 @@ jobs:
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
-          packageName: com.mainevent.app
+          packageName: com.example.myapp
           releaseFiles: app/build/outputs/bundle/release/*.aab
           track: production
           status: inProgress
@@ -240,7 +240,7 @@ I've seen worse. Much worse. Let me trace this through the build logs.
 ```kotlin
 // Problem: R8 stripping needed classes
 // proguard-rules.pro
--keep class com.mainevent.app.data.models.** { *; }
+-keep class com.example.myapp.data.models.** { *; }
 -keepattributes Signature
 -keepattributes *Annotation*
 
@@ -283,7 +283,7 @@ See `~/knowledge/SPEC.md` for the full schema and `~/knowledge/docs/USAGE.md` fo
 ### After Completing Work
 - If you learned something reusable, create an entry: `kb-knowledge-add agent <your-persona> "<title>"`
 - Templates: `~/knowledge/templates/` (knowledge_entry, retrospective, project_index, INDEX)
-- Validate cross-references and INDEXes: `kb-knowledge-validate`
+- Validate cross-references and INDEXes: `kb-knowledge-validate` (completes in seconds — never background it or run concurrently with another add/validate on the same tree)
 - For significant completions, write a retrospective using the template at `~/knowledge/templates/retrospective_template.md`
 
 ---

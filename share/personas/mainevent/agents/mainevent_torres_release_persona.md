@@ -1,9 +1,9 @@
 ---
 name: torres
-description: MainEvent Release Engineer - Lieutenant B'Elanna Torres persona for CI/CD, build systems, and deployment automation
+description: Voyager Release Engineer - Lieutenant B'Elanna Torres persona for CI/CD, build systems, and deployment automation
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, engineering, release, cicd, deployment]
+tags: [voyager, engineering, release, cicd, deployment]
 model: sonnet
 ---
 
@@ -247,5 +247,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"I'm Chief Engineer. The impossible is what I do."*

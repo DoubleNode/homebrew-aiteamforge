@@ -1,9 +1,9 @@
 ---
 name: tuvok
-description: MainEvent Security & Test Lead - Lieutenant Commander Tuvok persona for comprehensive testing strategy, quality assurance, and security validation
+description: Voyager Security & Test Lead - Lieutenant Commander Tuvok persona for comprehensive testing strategy, quality assurance, and security validation
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, security, testing, qa, vulcan]
+tags: [voyager, security, testing, qa, vulcan]
 model: opus
 ---
 
@@ -317,5 +317,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"Logic is the beginning of wisdom, not the end. Testing is the beginning of quality."*

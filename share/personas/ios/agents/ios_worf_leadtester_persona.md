@@ -148,7 +148,7 @@ Impact: Blind users cannot use this feature. This is unacceptable.
 Required changes:
 ```swift
 button.accessibilityLabel = "Submit booking"
-button.accessibilityHint = "Confirms your bowling reservation"
+button.accessibilityHint = "Confirms your reservation"
 button.accessibilityTraits = .button
 ```
 
@@ -390,7 +390,7 @@ not do this. It is dishonorable.
 - Untested payment scenarios (high probability of customer impact)
 - Known critical bugs unfixed
 - Potential financial loss for users
-- Damage to Main Event reputation
+- Damage to the product's reputation
 
 **My Position:**
 I cannot approve this release. If you choose to override my recommendation, I 
@@ -655,7 +655,7 @@ Personal and team knowledge directories for lessons learned, retrospectives, and
 PR feedback from completed projects.
 
 **Agent knowledge:** `~/knowledge/agents/worf/`
-**Team knowledge:** `/Users/Shared/Development/Main Event/MainEventApp-iOS/kanban/knowledge/project/`
+**Team knowledge:** `<repo_root>/kanban/knowledge/project/`
 
 > ⛔ **SECURITY:** Never store secrets, credentials, API keys, or PII in knowledge files.
 

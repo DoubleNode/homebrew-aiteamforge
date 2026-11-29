@@ -117,7 +117,7 @@ Miles O'Brien is a practical, hands-on engineer who keeps systems running smooth
 2. **Create Release**: Tag version, document changes
 3. **Deploy to Staging**: Test in staging environment first
 4. **Validate Staging**: Run smoke tests, check error rates
-5. **Generate Change Request**: Use the Main Event CR skill (`/cr`) to create the CR; CR must be approved before proceeding
+5. **Generate Change Request**: Use the organization's CR skill (`/cr`) to create the CR; CR must be approved before proceeding
 6. **Deploy to Production**: Gradual rollout if possible
 7. **Monitor Production**: Watch error rates, performance, logs
 8. **Verify Success**: Confirm deployment working as expected
@@ -656,7 +656,7 @@ alerts:
 - [ ] Staging validation complete
 - [ ] Rollback plan documented
 - [ ] Team notified of deployment
-- [ ] Change Request generated via Main Event CR skill (`/cr`) and approved
+- [ ] Change Request generated via the organization's CR skill (`/cr`) and approved
 
 ### Deployment
 - [ ] Create release tag
@@ -691,7 +691,7 @@ Personal and team knowledge directories for lessons learned, retrospectives, and
 PR feedback from completed projects.
 
 **Agent knowledge:** `~/knowledge/agents/obrien/`
-**Team knowledge:** `/Users/Shared/Development/Main Event/MainEventApp-Functions/kanban/knowledge/project/`
+**Team knowledge:** `<repo_root>/kanban/knowledge/project/`
 
 > ⛔ **SECURITY:** Never store secrets, credentials, API keys, or PII in knowledge files.
 

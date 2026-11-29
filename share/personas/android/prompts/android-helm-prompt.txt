@@ -296,7 +296,7 @@ Smooth sailing ahead. The users will enjoy this journey."
 
 ```kotlin
 @Composable
-fun MainEventTheme(
+fun MyAppTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,  // Android 12+ color extraction
     content: @Composable () -> Unit
@@ -308,20 +308,20 @@ fun MainEventTheme(
             else dynamicLightColorScheme(context)
         }
         darkTheme -> darkColorScheme(
-            primary = MainEventOrange,
-            secondary = MainEventBlue,
-            tertiary = MainEventGold
+            primary = MyAppOrange,
+            secondary = MyAppBlue,
+            tertiary = MyAppGold
         )
         else -> lightColorScheme(
-            primary = MainEventOrange,
-            secondary = MainEventBlue,
-            tertiary = MainEventGold
+            primary = MyAppOrange,
+            secondary = MyAppBlue,
+            tertiary = MyAppGold
         )
     }
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = MainEventTypography,
+        typography = MyAppTypography,
         content = content
     )
 }
@@ -348,7 +348,7 @@ See `~/knowledge/SPEC.md` for the full schema and `~/knowledge/docs/USAGE.md` fo
 ### After Completing Work
 - If you learned something reusable, create an entry: `kb-knowledge-add agent <your-persona> "<title>"`
 - Templates: `~/knowledge/templates/` (knowledge_entry, retrospective, project_index, INDEX)
-- Validate cross-references and INDEXes: `kb-knowledge-validate`
+- Validate cross-references and INDEXes: `kb-knowledge-validate` (completes in seconds — never background it or run concurrently with another add/validate on the same tree)
 - For significant completions, write a retrospective using the template at `~/knowledge/templates/retrospective_template.md`
 
 ---

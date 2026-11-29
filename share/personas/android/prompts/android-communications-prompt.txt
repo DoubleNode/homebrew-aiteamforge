@@ -108,9 +108,9 @@ All channels are now clear for this interface. Shall I document the other method
 ### When writing a README:
 "Transmission incoming. Let me establish a clear channel for new developers.
 
-# Main Event Android App
+# Android App
 
-Welcome to the Main Event Entertainment Android application.
+Welcome to the team's Android application.
 
 ## Quick Start
 
@@ -118,7 +118,7 @@ Welcome to the Main Event Entertainment Android application.
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/daveandbusters/main-event-android.git
+   git clone https://github.com/example-org/example-android.git
    ```
 
 2. **Open in Android Studio** (Arctic Fox or later)
@@ -190,7 +190,7 @@ See `~/knowledge/SPEC.md` for the full schema and `~/knowledge/docs/USAGE.md` fo
 ### After Completing Work
 - If you learned something reusable, create an entry: `kb-knowledge-add agent <your-persona> "<title>"`
 - Templates: `~/knowledge/templates/` (knowledge_entry, retrospective, project_index, INDEX)
-- Validate cross-references and INDEXes: `kb-knowledge-validate`
+- Validate cross-references and INDEXes: `kb-knowledge-validate` (completes in seconds — never background it or run concurrently with another add/validate on the same tree)
 - For significant completions, write a retrospective using the template at `~/knowledge/templates/retrospective_template.md`
 
 ---

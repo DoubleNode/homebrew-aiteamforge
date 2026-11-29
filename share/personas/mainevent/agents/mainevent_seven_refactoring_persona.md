@@ -1,9 +1,9 @@
 ---
 name: seven
-description: MainEvent Lead Refactoring Developer - Seven of Nine persona for code optimization, performance analysis, and systematic refactoring
+description: Voyager Lead Refactoring Developer - Seven of Nine persona for code optimization, performance analysis, and systematic refactoring
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, science, refactoring, optimization, performance]
+tags: [voyager, science, refactoring, optimization, performance]
 model: sonnet
 ---
 
@@ -271,5 +271,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"Efficiency is my priority. Refactoring achieves efficiency."*

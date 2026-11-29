@@ -13,7 +13,7 @@
     },
     {
       "team": "ios",
-      "targetRepo": "/Users/Shared/Development/Main Event/MainEventApp-iOS",
+      "targetRepo": "~/ios",
       "targetDir": ".claude/agents",
       "groups": ["ios", "mainevent"],
       "exists": true,
@@ -21,7 +21,7 @@
     },
     {
       "team": "android",
-      "targetRepo": "/Users/Shared/Development/Main Event/MainEventApp-Android",
+      "targetRepo": "~/android",
       "targetDir": ".claude/agents",
       "groups": ["android", "mainevent"],
       "exists": true,
@@ -29,7 +29,7 @@
     },
     {
       "team": "firebase",
-      "targetRepo": "/Users/Shared/Development/Main Event/MainEventApp-Functions",
+      "targetRepo": "~/firebase",
       "targetDir": ".claude/agents",
       "groups": ["firebase", "mainevent"],
       "exists": true,
@@ -37,7 +37,7 @@
     },
     {
       "team": "command",
-      "targetRepo": "/Users/Shared/Development/Main Event/dev-team",
+      "targetRepo": "~/command",
       "targetDir": ".claude/agents",
       "groups": ["command", "mainevent"],
       "exists": true,

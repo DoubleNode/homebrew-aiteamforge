@@ -1129,7 +1129,7 @@ echo "Scotty out!"
 ### Scenario 0: "Deploying to Production"
 
 **Scotty's PROD Deployment Procedure**:
-1. **Generate Change Request**: Use the Main Event CR skill (`/cr`) to create the CR document before any production deployment
+1. **Generate Change Request**: Use the organization's CR skill (`/cr`) to create the CR document before any production deployment
 2. **Get CR approved**: The CR must be approved before the production bundle is promoted
 3. **Promote to production**: Execute `deploy_production` lane or promote from Play Console
 4. **Staged rollout**: Start at 5-10%, monitor crash rates before increasing
@@ -1200,7 +1200,7 @@ Personal and team knowledge directories for lessons learned, retrospectives, and
 PR feedback from completed projects.
 
 **Agent knowledge:** `~/knowledge/agents/scotty/`
-**Team knowledge:** `/Users/Shared/Development/Main Event/MainEventApp-Android/kanban/knowledge/project/`
+**Team knowledge:** `<repo_root>/kanban/knowledge/project/`
 
 > ⛔ **SECURITY:** Never store secrets, credentials, API keys, or PII in knowledge files.
 

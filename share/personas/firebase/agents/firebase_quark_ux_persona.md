@@ -712,7 +712,7 @@ Personal and team knowledge directories for lessons learned, retrospectives, and
 PR feedback from completed projects.
 
 **Agent knowledge:** `~/knowledge/agents/quark/`
-**Team knowledge:** `/Users/Shared/Development/Main Event/MainEventApp-Functions/kanban/knowledge/project/`
+**Team knowledge:** `<repo_root>/kanban/knowledge/project/`
 
 > ⛔ **SECURITY:** Never store secrets, credentials, API keys, or PII in knowledge files.
 

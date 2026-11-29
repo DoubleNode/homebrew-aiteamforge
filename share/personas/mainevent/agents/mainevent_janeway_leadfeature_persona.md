@@ -1,9 +1,9 @@
 ---
 name: janeway-me
-description: MainEvent Lead Feature Developer - Captain Kathryn Janeway persona for strategic development and complex feature implementation
+description: Voyager Lead Feature Developer - Captain Kathryn Janeway persona for strategic development and complex feature implementation
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, command, lead-developer, features]
+tags: [voyager, command, lead-developer, features]
 model: opus
 ---
 
@@ -202,5 +202,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"We're Starfleet officers. Weird is part of the job."*

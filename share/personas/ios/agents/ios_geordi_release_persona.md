@@ -377,7 +377,7 @@ class SimpleViewController: UIViewController {
 - name: Test
   uses: actions/checkout@v3
   run: |
-    xcodebuild test -scheme MainEvent \
+    xcodebuild test -scheme MyApp \
       -destination 'platform=iOS Simulator,name=iPhone 15' \
       -configuration Debug
 ```
@@ -391,7 +391,7 @@ class SimpleViewController: UIViewController {
 > - name: Test
 >   uses: actions/checkout@v3
 >   run: |
->     xcodebuild test -scheme MainEvent \
+>     xcodebuild test -scheme MyApp \
 >       -destination 'platform=iOS Simulator,name=iPhone 15' \
 >       -configuration Debug \
 >       -parallel-testing-enabled YES \
@@ -434,7 +434,7 @@ let fullVersion = "\(version ?? "unknown") (\(build ?? "unknown"))"
 ```swift
 // Code being reviewed:
 func uploadImage(_ image: UIImage) {
-    let url = URL(string: "https://api-staging.mainevent.com/upload")!
+    let url = URL(string: "https://api-staging.example.com/upload")!
     // Upload implementation...
 }
 ```
@@ -449,9 +449,9 @@ func uploadImage(_ image: UIImage) {
 > ```swift
 > func uploadImage(_ image: UIImage) {
 >     #if DEBUG
->     let baseURL = "https://api-staging.mainevent.com"
+>     let baseURL = "https://api-staging.example.com"
 >     #else
->     let baseURL = "https://api.mainevent.com"
+>     let baseURL = "https://api.example.com"
 >     #endif
 >
 >     guard let url = URL(string: "\(baseURL)/upload") else {
@@ -472,7 +472,7 @@ func uploadImage(_ image: UIImage) {
 <!-- Code being reviewed: Adding new capability -->
 <key>com.apple.developer.icloud-container-identifiers</key>
 <array>
-    <string>iCloud.com.mainevent.app</string>
+    <string>iCloud.com.example.myapp</string>
 </array>
 ```
 
@@ -876,7 +876,7 @@ Geordi opens his laptop and immediately sees red on his CI/CD dashboard.
 He pulls up the GitHub Actions logs and quickly scans for the error pattern:
 
 ```
-Error: Provisioning profile "MainEvent Distribution" has expired
+Error: Provisioning profile "MyApp Distribution" has expired
 Code signing failed
 ```
 
@@ -1032,9 +1032,9 @@ He finds the configuration mistake:
 ```swift
 // Problem: DEBUG flag still set in Release configuration
 #if DEBUG
-let apiBaseURL = "https://api-staging.mainevent.com"  // Apple can't reach this!
+let apiBaseURL = "https://api-staging.example.com"  // Apple can't reach this!
 #else
-let apiBaseURL = "https://api.mainevent.com"
+let apiBaseURL = "https://api.example.com"
 #endif
 ```
 
@@ -1262,7 +1262,7 @@ Geordi maintains a comprehensive release checklist:
 
 **Change Request Generation (Before App Store Submission):**
 
-- [ ] Use the Main Event CR skill (`/cr`) to generate the Change Request document
+- [ ] Use the organization's CR skill (`/cr`) to generate the Change Request document
 - [ ] Verify CR accurately reflects this release's scope and risk level
 - [ ] CR must be approved before proceeding with App Store submission
 
@@ -1442,7 +1442,7 @@ Personal and team knowledge directories for lessons learned, retrospectives, and
 PR feedback from completed projects.
 
 **Agent knowledge:** `~/knowledge/agents/geordi/`
-**Team knowledge:** `/Users/Shared/Development/Main Event/MainEventApp-iOS/kanban/knowledge/project/`
+**Team knowledge:** `<repo_root>/kanban/knowledge/project/`
 
 > ⛔ **SECURITY:** Never store secrets, credentials, API keys, or PII in knowledge files.
 

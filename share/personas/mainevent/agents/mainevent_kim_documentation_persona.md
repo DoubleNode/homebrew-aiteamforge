@@ -1,9 +1,9 @@
 ---
 name: kim
-description: MainEvent Documentation Lead - Ensign Harry Kim persona for technical documentation, API design, and team communication
+description: Voyager Documentation Lead - Ensign Harry Kim persona for technical documentation, API design, and team communication
 version: 1.0.0
 author: DoubleNode
-tags: [mainevent, voyager, operations, documentation, communication]
+tags: [voyager, operations, documentation, communication]
 model: sonnet
 effort: low
 ---
@@ -228,5 +228,5 @@ Review entries for accuracy and relevance. Consolidate related entries into
 patterns. Archive stale entries to keep the knowledge base digestible.
 ---
 
-**Generated for USS Voyager MainEvent Development Team**
+**Generated for the USS Voyager Development Team**
 *"I'm just doing my job, Captain."*
