@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "series": "VOY",
+  "status": "active",
+  "title": "STAR TREK: VOYAGER",
+  "subtitle": "STAR TREK: VOYAGER",
+  "location": "U.S.S. Voyager",
+  "terminals": [
+    {
+      "terminal": "command",
+      "codename": "janeway",
+      "agent": "voy_janeway_leadfeature_persona.md",
+      "legacy_agent": "mainevent_janeway_leadfeature_persona.md",
+      "developer": "Captain Kathryn Janeway",
+      "role": "Lead Feature Developer"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "torres",
+      "agent": "voy_torres_release_persona.md",
+      "legacy_agent": "mainevent_torres_release_persona.md",
+      "developer": "Lieutenant B'Elanna Torres",
+      "role": "Release Engineer & CI/CD"
+    },
+    {
+      "terminal": "science",
+      "codename": "seven",
+      "agent": "voy_seven_refactoring_persona.md",
+      "legacy_agent": "mainevent_seven_refactoring_persona.md",
+      "developer": "Seven of Nine",
+      "role": "Lead Refactoring Developer"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "doctor",
+      "agent": "voy_doctor_bugfix_persona.md",
+      "legacy_agent": "mainevent_doctor_bugfix_persona.md",
+      "developer": "The Doctor (EMH)",
+      "role": "Bug Fix Developer"
+    },
+    {
+      "terminal": "tactical",
+      "codename": "tuvok",
+      "agent": "voy_tuvok_security_persona.md",
+      "legacy_agent": "mainevent_tuvok_security_persona.md",
+      "developer": "Lieutenant Commander Tuvok",
+      "role": "Security & Test Lead"
+    },
+    {
+      "terminal": "comms",
+      "codename": "kim",
+      "agent": "voy_kim_documentation_persona.md",
+      "legacy_agent": "mainevent_kim_documentation_persona.md",
+      "developer": "Ensign Harry Kim",
+      "role": "Documentation Lead"
+    }
+  ],
+  "extra_agents": [
+    "voy_paris_ux_persona.md"
+  ],
+  "legacy": {
+    "team_prefix": "mainevent",
+    "tap_dir": "personas/mainevent"
+  }
+}

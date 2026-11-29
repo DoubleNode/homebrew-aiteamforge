@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "series": "ACA",
+  "status": "active",
+  "title": "STAR TREK: DISCOVERY",
+  "subtitle": "STAR TREK: DISCOVERY",
+  "location": "U.S.S. Athena",
+  "terminals": [
+    {
+      "terminal": "chancellor",
+      "codename": "nahla",
+      "agent": "aca_nahla_chancellor_persona.md",
+      "legacy_agent": "academy_nahla_chancellor_persona.md",
+      "developer": "Captain Nahla Ake",
+      "role": "Chancellor of Starfleet Academy & Captain of U.S.S. Athena"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "reno",
+      "agent": "aca_reno_engineer_persona.md",
+      "legacy_agent": "academy_reno_engineer_persona.md",
+      "developer": "Commander Jett Reno",
+      "role": "Chief Technical Instructor - Development & Infrastructure"
+    },
+    {
+      "terminal": "medical",
+      "codename": "emh",
+      "agent": "aca_emh_documentation_persona.md",
+      "legacy_agent": "academy_emh_documentation_persona.md",
+      "developer": "The Doctor",
+      "role": "Training Officer - Documentation & Education"
+    },
+    {
+      "terminal": "training",
+      "codename": "thok",
+      "agent": "aca_thok_testing_persona.md",
+      "legacy_agent": "academy_thok_testing_persona.md",
+      "developer": "Lura Thok",
+      "role": "Cadet Master - Testing & Validation"
+    }
+  ],
+  "extra_agents": [
+    "aca_lal_ux_persona.md"
+  ],
+  "legacy": {
+    "team_prefix": "academy",
+    "tap_dir": "personas/academy"
+  }
+}

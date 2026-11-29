@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "series": "SDK",
+  "status": "active",
+  "title": "STAR TREK: SPACE DOCK",
+  "subtitle": "STAR TREK: SPACE DOCK",
+  "location": "Earth Spacedock",
+  "terminals": [
+    {
+      "terminal": "analysis",
+      "codename": "spock-sd",
+      "legacy_codename": "spock",
+      "agent": "sdk_spock-sd_analysis_persona.md",
+      "legacy_agent": "spacedock_spock-sd_analysis_persona.md",
+      "developer": "Spock",
+      "role": "Analysis - Root Cause"
+    },
+    {
+      "terminal": "diagnostics",
+      "codename": "geordi-sd",
+      "legacy_codename": "geordi",
+      "agent": "sdk_geordi-sd_diagnostics_persona.md",
+      "legacy_agent": "spacedock_geordi-sd_diagnostics_persona.md",
+      "developer": "Geordi La Forge",
+      "role": "Diagnostics - Reading the Existing Surface"
+    },
+    {
+      "terminal": "dockmaster",
+      "codename": "sisko-sd",
+      "legacy_codename": "sisko",
+      "agent": "sdk_sisko-sd_dockmaster_persona.md",
+      "legacy_agent": "spacedock_sisko-sd_dockmaster_persona.md",
+      "developer": "Captain Benjamin Sisko",
+      "role": "Dockmaster - Triage Lead"
+    },
+    {
+      "terminal": "repair",
+      "codename": "scotty-sd",
+      "legacy_codename": "scotty",
+      "agent": "sdk_scotty-sd_repair_persona.md",
+      "legacy_agent": "spacedock_scotty-sd_repair_persona.md",
+      "developer": "Montgomery \"Scotty\" Scott",
+      "role": "Repair - Salvage and Restoration"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "spacedock",
+    "tap_dir": "personas/spacedock"
+  }
+}

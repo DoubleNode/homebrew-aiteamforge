@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "series": "MED",
+  "status": "active",
+  "title": "HOUSE, M.D.",
+  "subtitle": "HOUSE, M.D.",
+  "location": "Princeton-Plainsboro",
+  "terminals": [
+    {
+      "terminal": "diagnostics",
+      "codename": "house",
+      "agent": "med_house_lead_feature_developer_persona.md",
+      "legacy_agent": "medical_house_lead_feature_developer_persona.md",
+      "developer": "Dr. Gregory House",
+      "role": "Lead Feature Developer"
+    },
+    {
+      "terminal": "emergency",
+      "codename": "cuddy",
+      "agent": "med_cuddy_release_engineer_persona.md",
+      "legacy_agent": "medical_cuddy_release_engineer_persona.md",
+      "developer": "Dr. Lisa Cuddy",
+      "role": "Release Engineer & Deployment Manager"
+    },
+    {
+      "terminal": "immunology",
+      "codename": "cameron",
+      "agent": "med_cameron_lead_tester_persona.md",
+      "legacy_agent": "medical_cameron_lead_tester_persona.md",
+      "developer": "Dr. Allison Cameron",
+      "role": "Lead Tester & QA Engineer"
+    },
+    {
+      "terminal": "neurology",
+      "codename": "foreman",
+      "agent": "med_foreman_lead_refactoring_developer_persona.md",
+      "legacy_agent": "medical_foreman_lead_refactoring_developer_persona.md",
+      "developer": "Dr. Eric Foreman",
+      "role": "Lead Refactoring Developer"
+    },
+    {
+      "terminal": "oncology",
+      "codename": "wilson",
+      "agent": "med_wilson_documentation_lead_persona.md",
+      "legacy_agent": "medical_wilson_documentation_lead_persona.md",
+      "developer": "Dr. James Wilson",
+      "role": "Documentation Lead"
+    },
+    {
+      "terminal": "surgery",
+      "codename": "chase",
+      "agent": "med_chase_bugfix_developer_persona.md",
+      "legacy_agent": "medical_chase_bugfix_developer_persona.md",
+      "developer": "Dr. Robert Chase",
+      "role": "Bug Fix Developer"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "medical",
+    "tap_dir": "personas/medical"
+  }
+}

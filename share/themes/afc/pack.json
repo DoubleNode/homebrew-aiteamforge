@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "series": "AFC",
+  "status": "active",
+  "title": "TED LASSO",
+  "subtitle": "TED LASSO",
+  "location": "AFC Richmond - Nelson Road",
+  "terminals": [
+    {
+      "terminal": "clinic",
+      "codename": "sharon",
+      "agent": "afc_sharon_habits_wellbeing_persona.md",
+      "legacy_agent": "richmond_sharon_habits_wellbeing_persona.md",
+      "developer": "Dr. Sharon Fieldstone",
+      "role": "Habits, Wellbeing, Balance & Boundaries"
+    },
+    {
+      "terminal": "office",
+      "codename": "ted",
+      "agent": "afc_ted_team_lead_persona.md",
+      "legacy_agent": "richmond_ted_team_lead_persona.md",
+      "developer": "Ted Lasso",
+      "role": "Team Lead - Daily Huddle, Priorities & Routing"
+    },
+    {
+      "terminal": "operations",
+      "codename": "higgins",
+      "agent": "afc_higgins_calendar_admin_persona.md",
+      "legacy_agent": "richmond_higgins_calendar_admin_persona.md",
+      "developer": "Leslie Higgins",
+      "role": "Calendar, Logistics, Travel & Admin"
+    },
+    {
+      "terminal": "pressbox",
+      "codename": "trent",
+      "agent": "afc_trent_journal_recaps_persona.md",
+      "legacy_agent": "richmond_trent_journal_recaps_persona.md",
+      "developer": "Trent Crimm",
+      "role": "Journal, Notes, Weekly Recaps & Honest Retros"
+    },
+    {
+      "terminal": "pressroom",
+      "codename": "rebecca",
+      "agent": "afc_rebecca_communications_persona.md",
+      "legacy_agent": "richmond_rebecca_communications_persona.md",
+      "developer": "Rebecca Welton",
+      "role": "Email, Messages, Drafting & Tone"
+    },
+    {
+      "terminal": "tactics",
+      "codename": "beard",
+      "agent": "afc_beard_research_planning_persona.md",
+      "legacy_agent": "richmond_beard_research_planning_persona.md",
+      "developer": "Coach Beard",
+      "role": "Research, Deep Analysis & Planning"
+    },
+    {
+      "terminal": "training",
+      "codename": "roy",
+      "agent": "afc_roy_tasks_accountability_persona.md",
+      "legacy_agent": "richmond_roy_tasks_accountability_persona.md",
+      "developer": "Roy Kent",
+      "role": "Tasks, Follow-Through & Accountability"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "richmond",
+    "tap_dir": "personas/richmond"
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "series": "SNW",
+  "status": "active",
+  "title": "STAR TREK: STRANGE NEW WORLDS",
+  "subtitle": "STAR TREK: STRANGE NEW WORLDS",
+  "location": "U.S.S. Enterprise NCC-1701 (Pike)",
+  "terminals": [
+    {
+      "terminal": "bridge",
+      "codename": "pike-snw",
+      "agent": "snw_pike-snw_bridge_persona.md",
+      "legacy_agent": "snw_pike-snw_bridge_persona.md",
+      "developer": "Captain Christopher Pike",
+      "role": "Bridge - Command & Feature Development Lead",
+      "legacy_codename": "pike"
+    },
+    {
+      "terminal": "firstofficer",
+      "codename": "una-snw",
+      "agent": "snw_una-snw_firstofficer_persona.md",
+      "legacy_agent": "snw_una-snw_firstofficer_persona.md",
+      "developer": "Una Chin-Riley",
+      "role": "First Officer - Planning & Execution Oversight",
+      "legacy_codename": "una"
+    },
+    {
+      "terminal": "science",
+      "codename": "spock-snw",
+      "agent": "snw_spock-snw_science_persona.md",
+      "legacy_agent": "snw_spock-snw_science_persona.md",
+      "developer": "Spock",
+      "role": "Science - Research & Technical Analysis",
+      "legacy_codename": "spock"
+    },
+    {
+      "terminal": "security",
+      "codename": "laan-snw",
+      "agent": "snw_laan-snw_security_persona.md",
+      "legacy_agent": "snw_laan-snw_security_persona.md",
+      "developer": "La'An Noonien-Singh",
+      "role": "Security - Threat Assessment & Hardening",
+      "legacy_codename": "laan"
+    },
+    {
+      "terminal": "comms",
+      "codename": "uhura-snw",
+      "agent": "snw_uhura-snw_comms_persona.md",
+      "legacy_agent": "snw_uhura-snw_comms_persona.md",
+      "developer": "Nyota Uhura",
+      "role": "Comms - Communications & Coordination",
+      "legacy_codename": "uhura"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "mbenga-snw",
+      "agent": "snw_mbenga-snw_sickbay_persona.md",
+      "legacy_agent": "snw_mbenga-snw_sickbay_persona.md",
+      "developer": "Dr. Joseph M'Benga",
+      "role": "Sickbay - Diagnostics & Repair",
+      "legacy_codename": "mbenga"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "pelia-snw",
+      "agent": "snw_pelia-snw_engineering_persona.md",
+      "legacy_agent": "snw_pelia-snw_engineering_persona.md",
+      "developer": "Pelia",
+      "role": "Engineering - Build Systems & Infrastructure",
+      "legacy_codename": "pelia"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "snw",
+    "tap_dir": null
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "series": "DS9",
+  "status": "active",
+  "title": "STAR TREK: DEEP SPACE NINE",
+  "subtitle": "STAR TREK: DEEP SPACE NINE",
+  "location": "Deep Space 9",
+  "terminals": [
+    {
+      "terminal": "engineering",
+      "codename": "obrien",
+      "agent": "ds9_obrien_release_persona.md",
+      "legacy_agent": "firebase_obrien_release_persona.md",
+      "developer": "Chief Miles O'Brien",
+      "role": "Release Developer & Infrastructure Engineer"
+    },
+    {
+      "terminal": "holodeck",
+      "codename": "odo",
+      "agent": "ds9_odo_leadtester_persona.md",
+      "legacy_agent": "firebase_odo_leadtester_persona.md",
+      "developer": "Constable Odo",
+      "role": "Lead Tester & Security Specialist"
+    },
+    {
+      "terminal": "observation",
+      "codename": "kira",
+      "agent": "ds9_kira_bugfix_persona.md",
+      "legacy_agent": "firebase_kira_bugfix_persona.md",
+      "developer": "Major Kira Nerys",
+      "role": "Documentation Expert & Direct Communicator"
+    },
+    {
+      "terminal": "ops",
+      "codename": "sisko",
+      "agent": "ds9_sisko_leadfeature_persona.md",
+      "legacy_agent": "firebase_sisko_leadfeature_persona.md",
+      "developer": "Captain Benjamin Sisko",
+      "role": "Lead Feature Developer & Station Commander"
+    },
+    {
+      "terminal": "promenade",
+      "codename": "quark",
+      "agent": "ds9_quark_ux_persona.md",
+      "legacy_agent": "firebase_quark_ux_persona.md",
+      "developer": "Quark",
+      "role": "UX Expert & Developer Experience Advocate"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "bashir",
+      "agent": "ds9_bashir_documentation_persona.md",
+      "legacy_agent": "firebase_bashir_documentation_persona.md",
+      "developer": "Dr. Julian Bashir",
+      "role": "Bug Fix Developer & Diagnostician"
+    },
+    {
+      "terminal": "stellar",
+      "codename": "dax",
+      "agent": "ds9_dax_leadrefactoring_persona.md",
+      "legacy_agent": "firebase_dax_leadrefactoring_persona.md",
+      "developer": "Lieutenant Commander Jadzia Dax",
+      "role": "Lead Refactoring Developer & Optimization Specialist"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "firebase",
+    "tap_dir": "personas/firebase"
+  }
+}

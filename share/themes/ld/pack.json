@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "series": "LD",
+  "status": "active",
+  "title": "STAR TREK: LOWER DECKS",
+  "subtitle": "STAR TREK: LOWER DECKS",
+  "location": "U.S.S. Cerritos",
+  "terminals": [
+    {
+      "terminal": "apidesign",
+      "codename": "boimler",
+      "agent": "ld_boimler_apidesign_persona.md",
+      "legacy_agent": "dns_boimler_apidesign_persona.md",
+      "developer": "Ensign Brad Boimler",
+      "role": "API Design Expert"
+    },
+    {
+      "terminal": "bugbay",
+      "codename": "tana",
+      "agent": "ld_tana_bugfix_persona.md",
+      "legacy_agent": "dns_tana_bugfix_persona.md",
+      "developer": "Dr. T'Ana",
+      "role": "Bug Fix Developer"
+    },
+    {
+      "terminal": "build",
+      "codename": "rutherford",
+      "agent": "ld_rutherford_release_persona.md",
+      "legacy_agent": "dns_rutherford_release_persona.md",
+      "developer": "Ensign Sam Rutherford",
+      "role": "Release Engineer"
+    },
+    {
+      "terminal": "command",
+      "codename": "mariner",
+      "agent": "ld_mariner_leadfeature_persona.md",
+      "legacy_agent": "dns_mariner_leadfeature_persona.md",
+      "developer": "Ensign Beckett Mariner",
+      "role": "Lead Feature Developer"
+    },
+    {
+      "terminal": "docs",
+      "codename": "ransom",
+      "agent": "ld_ransom_documentation_persona.md",
+      "legacy_agent": "dns_ransom_documentation_persona.md",
+      "developer": "Commander Jack Ransom",
+      "role": "Documentation Lead"
+    },
+    {
+      "terminal": "refactor",
+      "codename": "tendi",
+      "agent": "ld_tendi_leadrefactoring_persona.md",
+      "legacy_agent": "dns_tendi_leadrefactoring_persona.md",
+      "developer": "Ensign D'Vana Tendi",
+      "role": "Lead Refactoring Developer"
+    },
+    {
+      "terminal": "testing",
+      "codename": "shaxs",
+      "agent": "ld_shaxs_leadtester_persona.md",
+      "legacy_agent": "dns_shaxs_leadtester_persona.md",
+      "developer": "Lt. Shaxs",
+      "role": "Lead Tester"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "dns",
+    "tap_dir": "personas/dns"
+  }
+}

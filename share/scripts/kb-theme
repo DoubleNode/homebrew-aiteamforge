@@ -1,0 +1,1200 @@
+#!/usr/bin/env python3
+# ============================================================================
+# kb-theme — re-theme a LIVE team to another series theme pack, with a
+#            per-team backup and revert (XACA-1803, EPIC-0080)
+# ============================================================================
+# Design: docs/kb-theme.md
+#
+#   kb-theme list    [--json]
+#   kb-theme show    [<team>] [--json]
+#   kb-theme apply   <team> <series>|--pack-dir <dir> [--map slot=char,...]
+#                    [--dry-run] [--yes] [--json]
+#   kb-theme revert  <team> [--backup <id>] [--dry-run] [--yes] [--json]
+#   kb-theme backups <team> [--json]
+#
+# Exit codes: 0 ok · 1 runtime failure (pre-op backup already restored)
+#             2 usage · 3 unknown team/series · 4 pack violates the contract
+#             5 reserved (a running team only WARNS) · 6 no backup
+#
+# CONTRACT: XACA-1802 theme-pack layout, section 3
+# (kanban-plans/XACA-1802-theme-packs-design.md @00821529c). kb-theme READS
+# <root>/<series>/pack.json (.claude/themes-master, tap share/themes, ...) and
+# WRITES ONLY the team's board (the `theme` binding, subtitle/ship,
+# terminals.<slot>.developer/avatar) plus its own backup
+# ("board-only", coordinator decision 2026-11-29). Avatars, logos and persona
+# agents follow when the P4 resolve_theme() consumers read board theme.series.
+# Terminal slots never change (keep-slots, lead decision 2026-11-28).
+#
+# Must run under /usr/bin/python3 (3.9): no match statements, no PEP 604
+# unions evaluated at runtime.
+# ============================================================================
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+PROG = "kb-theme"
+SCHEMA = 1
+
+RC_OK = 0
+RC_FAIL = 1
+RC_USAGE = 2
+RC_UNKNOWN = 3
+RC_LAYOUT = 4
+RC_RUNNING = 5
+RC_NO_BACKUP = 6
+
+# Board binding to a pack (XACA-1802 contract 3.3): top-level
+# `theme` = {"series", "appliedAt", "previous"}. NOT `series`: that is the
+# kanban item-ID prefix (XACA-1163) and must never be touched by a re-theme.
+ACTIVE_THEME_FIELD = "theme"
+
+
+class ThemeError(Exception):
+    """An error with an exit code and an operator-readable message."""
+
+    def __init__(self, message: str, rc: int = RC_FAIL):
+        super().__init__(message)
+        self.rc = rc
+
+
+# ---------------------------------------------------------------------------
+# Paths / environment
+# ---------------------------------------------------------------------------
+
+def _team_paths_file() -> Path:
+    return Path(os.environ.get(
+        "TEAM_PATHS_JSON",
+        str(Path.home() / ".aiteamforge" / "team-paths.json")))
+
+
+def _backup_root() -> Path:
+    return Path(os.environ.get(
+        "KB_THEME_BACKUP_ROOT",
+        str(Path.home() / ".aiteamforge" / "theme-backups")))
+
+
+def _backup_keep() -> int:
+    raw = os.environ.get("KB_THEME_BACKUP_KEEP", "10")
+    try:
+        keep = int(raw)
+    except ValueError:
+        raise ThemeError(f"KB_THEME_BACKUP_KEEP must be an integer, got {raw!r}", RC_USAGE)
+    if keep < 1:
+        raise ThemeError("KB_THEME_BACKUP_KEEP must be >= 1", RC_USAGE)
+    return keep
+
+
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _iso(ts: datetime.datetime) -> str:
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------------------
+# Team-side state (layout-independent)
+# ---------------------------------------------------------------------------
+
+def load_team_paths() -> Dict[str, Any]:
+    path = _team_paths_file()
+    if not path.is_file():
+        raise ThemeError(f"team registry not found: {path}", RC_UNKNOWN)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ThemeError(f"team registry unreadable: {path}: {exc}")
+    teams = data.get("teams", data) if isinstance(data, dict) else None
+    if not isinstance(teams, dict):
+        raise ThemeError(f"team registry has no team map: {path}")
+    return teams
+
+
+class Team:
+    def __init__(self, team_id: str, entry: Any):
+        self.id = team_id
+        if not isinstance(entry, dict):
+            raise ThemeError(f"team '{team_id}' registry entry is not an object", RC_UNKNOWN)
+        kanban_dir = entry.get("kanban_dir")
+        if not isinstance(kanban_dir, str) or not kanban_dir:
+            raise ThemeError(f"team '{team_id}' has no kanban_dir in the team registry", RC_UNKNOWN)
+        self.kanban_dir = Path(kanban_dir).expanduser()
+        self.board_file = self.kanban_dir / f"{team_id}-board.json"
+
+    def allowed_roots(self) -> List[Path]:
+        """Every directory a re-theme of THIS team may write under (K169:
+        enumerate what is permitted). Board-only (XACA-1802 contract 3.5):
+        the team's kanban dir, nothing else."""
+        return [Path(os.path.realpath(self.kanban_dir))]
+
+    def read_board(self) -> Dict[str, Any]:
+        try:
+            board = json.loads(self.board_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise ThemeError(f"board not found for team '{self.id}': {self.board_file}", RC_UNKNOWN)
+        except (OSError, ValueError) as exc:
+            raise ThemeError(f"board unreadable for team '{self.id}': {exc}")
+        if not isinstance(board, dict):
+            raise ThemeError(f"board for team '{self.id}' is not a JSON object", RC_UNKNOWN)
+        terminals = board.get("terminals", {})
+        if not isinstance(terminals, dict) or not all(isinstance(t, dict) for t in terminals.values()):
+            raise ThemeError(f"board for team '{self.id}' has a malformed 'terminals' map "
+                             "(need {slot: {...}})", RC_UNKNOWN)
+        return board
+
+
+def get_team(team_id: str) -> Team:
+    teams = load_team_paths()
+    if team_id not in teams:
+        known = ", ".join(sorted(teams)) or "(none)"
+        raise ThemeError(f"unknown team '{team_id}'. Known teams: {known}", RC_UNKNOWN)
+    return Team(team_id, teams[team_id])
+
+
+def team_theme_state(team: Team) -> Dict[str, Any]:
+    board = team.read_board()
+    terminals = board.get("terminals") or {}
+    resolved = resolve_theme(team.id, board)
+    return {
+        "team": team.id,
+        "series": resolved["series"],
+        "source": resolved["source"],
+        "theme": board.get(ACTIVE_THEME_FIELD),
+        "subtitle": board.get("subtitle"),
+        "ship": board.get("ship"),
+        "terminals": {slug: {k: t.get(k) for k in SLOT_CREW_KEYS}
+                      for slug, t in sorted(terminals.items())},
+        "latestBackup": (latest_backup(team.id) or {}).get("id"),
+        "board": str(team.board_file),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pack resolution — the ONLY code that touches pack paths.
+# Contract: XACA-1802 kanban-plans/XACA-1802-theme-packs-design.md section 3
+# (commit 00821529c): share/themes/<series-lowercase>/pack.json, schema 1.
+# kb-theme READS pack.json (+ checks the pack dirs); it never writes a pack.
+# ---------------------------------------------------------------------------
+
+# 3.3 step 3: legacy default map, for teams whose board has no `theme` yet.
+LEGACY_THEME_MAP = {
+    "ios": "TNG", "android": "TOS", "firebase": "DS9", "mainevent": "VOY",
+    "freelance": "ENT", "dns": "LD", "finance": "FER", "finance-personal": "FER",
+    "legal": "LEG", "medical": "MED", "richmond": "AFC", "spacedock": "SDK",
+    "command": "CMD", "academy": "ACA",
+}
+
+_SERIES_RE = re.compile(r"^[A-Z0-9]+$")
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")      # terminal / codename / roles[] slug
+_AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\.md$")  # a bare filename, never a path
+
+
+def pack_roots() -> List[Path]:
+    """Ordered pack roots; the first root holding a series wins."""
+    roots: List[Path] = []
+    env = os.environ.get("KB_THEME_PACK_ROOT")
+    if env:
+        roots += [Path(p).expanduser() for p in env.split(os.pathsep) if p]
+        return roots  # an explicit root is exclusive (tests, OpenPersonas staging)
+    repo = Path(__file__).resolve().parent.parent
+    # XACA-1802: the shared pack-root order comes from theme_packs.pack_roots()
+    # (it ships beside this script in scripts/ and share/scripts/), so the two
+    # lists cannot drift. kb-theme then appends its own fallbacks.
+    roots += _theme_packs_roots(repo)
+    prefix = os.environ.get("KB_THEME_BREW_PREFIX")
+    if prefix is None:
+        import subprocess
+        try:
+            prefix = subprocess.run(["brew", "--prefix", "aiteamforge"], capture_output=True,
+                                    text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            prefix = ""
+    if prefix:
+        roots.append(Path(prefix) / "libexec" / "share" / "themes")
+    roots.append(repo / "share" / "themes")
+    deduped: List[Path] = []
+    for r in roots:
+        if r not in deduped:
+            deduped.append(r)
+    return deduped
+
+
+def _theme_packs_roots(repo: Path) -> List[Path]:
+    """theme_packs.pack_roots() from the sibling module; the inline copy of its
+    order only if the module is missing (a partial install)."""
+    import importlib.util
+    mod_path = Path(__file__).resolve().parent / "theme_packs.py"
+    if mod_path.is_file():
+        spec = importlib.util.spec_from_file_location("_kb_theme_theme_packs", mod_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return list(mod.pack_roots())
+    roots = [Path(d).expanduser()
+             for d in os.environ.get("AITEAMFORGE_THEMES_DIR", "").split(":") if d]
+    roots.append(repo / ".claude" / "themes-master")
+    tap_root = os.environ.get("HOMEBREW_TAP_ROOT")
+    if tap_root:
+        roots.append(Path(tap_root).expanduser() / "share" / "themes")
+    roots.append(repo / "homebrew-tap" / "share" / "themes")
+    return roots
+
+
+class PackError(ThemeError):
+    def __init__(self, pack_dir: Path, problem: str):
+        super().__init__(f"theme pack {pack_dir} violates the pack contract: {problem}", RC_LAYOUT)
+
+
+class PlannedPack(ThemeError):
+    """A valid `status: planned` placeholder (1802: no crew yet). Listed as
+    planned, never applied."""
+    def __init__(self, pack_dir: Path, series: str, subtitle: Any):
+        super().__init__(f"theme pack {series} is planned (no crew yet); nothing to apply", RC_LAYOUT)
+        self.series, self.subtitle, self.dir = series, subtitle, str(pack_dir)
+
+
+def validate_pack(pack_dir: Path, expect_series: Optional[str] = None) -> Dict[str, Any]:
+    """Parse and validate <pack_dir>/pack.json against contract 3.1/3.2.
+    Returns the manifest plus "dir". Raises PackError (rc 4)."""
+    mf = pack_dir / "pack.json"
+    try:
+        pack = json.loads(mf.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise PackError(pack_dir, "pack.json is missing")
+    except (OSError, ValueError) as exc:
+        raise PackError(pack_dir, f"pack.json is unreadable: {exc}")
+    if not isinstance(pack, dict):
+        raise PackError(pack_dir, "pack.json is not an object")
+    if pack.get("schema") != 1:
+        raise PackError(pack_dir, f"unsupported schema {pack.get('schema')!r} (need 1)")
+    series = pack.get("series")
+    if not isinstance(series, str) or not _SERIES_RE.match(series):
+        raise PackError(pack_dir, f"series {series!r} is not an uppercase code")
+    if expect_series is not None and series != expect_series:
+        raise PackError(pack_dir, f"series {series!r} does not match its directory ({expect_series})")
+    # 1802 STATUSES = ("active", "planned"); a manifest without one is active.
+    status = pack.get("status", "active")
+    if status not in ("active", "planned"):
+        raise PackError(pack_dir, f"status {status!r} is not 'active' or 'planned'")
+    if status == "planned":
+        raise PlannedPack(pack_dir, series, pack.get("subtitle"))
+    for key in ("subtitle", "location"):
+        if not isinstance(pack.get(key), str) or not pack[key].strip():
+            raise PackError(pack_dir, f"'{key}' must be a non-empty string")
+    terminals = pack.get("terminals")
+    if not isinstance(terminals, list) or not terminals:
+        raise PackError(pack_dir, "'terminals' must be a non-empty list")
+    seen_t, seen_c = set(), set()
+    for i, t in enumerate(terminals):
+        if not isinstance(t, dict):
+            raise PackError(pack_dir, f"terminals[{i}] is not an object")
+        for key in ("terminal", "codename"):
+            if not isinstance(t.get(key), str) or not _NAME_RE.match(t[key]):
+                raise PackError(pack_dir, f"terminals[{i}].{key} {t.get(key)!r} is not a valid name")
+        if t["terminal"] in seen_t or t["codename"] in seen_c:
+            raise PackError(pack_dir, f"terminals[{i}] repeats terminal/codename "
+                                      f"{t['terminal']}/{t['codename']}")
+        seen_t.add(t["terminal"])
+        seen_c.add(t["codename"])
+        dev = t.get("developer")
+        if not isinstance(dev, str) or not dev.strip():
+            raise PackError(pack_dir, f"terminals[{i}].developer must be a non-empty string "
+                                      "(it is the crew name LCARS shows and the P4 avatar join key)")
+        agent = t.get("agent")
+        if not isinstance(agent, str) or not _AGENT_RE.match(agent):
+            raise PackError(pack_dir, f"terminals[{i}].agent {agent!r} is not a bare .md filename")
+        # agents/<agent> need not exist: kb-theme is board-only and never reads
+        # it (P4 consumers do), and 1802's validator checks assets only on
+        # request. The bare-filename rule above still blocks traversal.
+        title = t.get("role")
+        if title is not None and (not isinstance(title, str) or not title.strip()):
+            raise PackError(pack_dir, f"terminals[{i}].role, when present, must be non-empty "
+                                      "display text")
+        extra = t.get("roles", [])
+        if not isinstance(extra, list):
+            raise PackError(pack_dir, f"terminals[{i}].roles must be a list of names, got {extra!r}")
+        if "roles" in t and not extra:
+            raise PackError(pack_dir, f"terminals[{i}].roles, when present, must be non-empty")
+        for r in extra:
+            if not isinstance(r, str) or not _NAME_RE.match(r):
+                raise PackError(pack_dir, f"terminals[{i}] role {r!r} is not a valid name")
+        if len(set(extra)) != len(extra):
+            raise PackError(pack_dir, f"terminals[{i}].roles has duplicates")
+    pack["dir"] = str(pack_dir)
+    return pack
+
+
+def list_packs() -> List[Dict[str, Any]]:
+    """Valid packs across all roots (first root wins per series). Invalid
+    packs are listed with their error, never silently dropped."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for root in pack_roots():
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or not (child / "pack.json").exists():
+                continue
+            key = child.name.upper()
+            if key in found:
+                continue
+            try:
+                p = validate_pack(child, expect_series=key)
+                found[key] = {"series": p["series"], "title": p.get("title") or p["subtitle"],
+                              "subtitle": p["subtitle"], "location": p["location"],
+                              "crew": len(p["terminals"]), "dir": p["dir"]}
+            except PlannedPack as planned:
+                found[key] = {"series": planned.series, "status": "planned",
+                              "subtitle": planned.subtitle, "dir": planned.dir}
+            except PackError as exc:
+                found[key] = {"series": key, "dir": str(child), "error": str(exc)}
+    return [found[k] for k in sorted(found)]
+
+
+def load_pack(series: Optional[str], pack_dir: Optional[str]) -> Dict[str, Any]:
+    if pack_dir:
+        d = Path(pack_dir).expanduser()
+        if not d.is_dir():
+            raise ThemeError(f"--pack-dir {d} is not a directory", RC_UNKNOWN)
+        return validate_pack(d)
+    code = (series or "").upper()
+    if not _SERIES_RE.match(code):
+        raise ThemeError(f"series {series!r} is not a series code", RC_USAGE)
+    for root in pack_roots():
+        cand = root / code.lower()
+        if (cand / "pack.json").exists():
+            return validate_pack(cand, expect_series=code)
+    known = ", ".join(p["series"] for p in list_packs()
+                      if "error" not in p and p.get("status") != "planned") or "(none installed)"
+    raise ThemeError(f"no theme pack for series '{code}'. Available: {known}", RC_UNKNOWN)
+
+
+def pack_crew(pack: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Abstract crew for map_crew_to_slots: a character's primary role is the
+    pack's own terminal name; terminals[].roles[] (slot slugs) add aliases.
+    terminals[].role is display text (a title) and never used for matching."""
+    crew = []
+    for t in pack["terminals"]:
+        extra = list(t.get("roles") or [])
+        crew.append({"id": t["codename"], "role": t["terminal"], "roles": extra,
+                     "developer": t.get("developer"), "agent": t["agent"],
+                     "title": t.get("role")})
+    return crew
+
+
+def load_pack_crew(team: Team, series: Optional[str], pack_dir: Optional[str]) -> Dict[str, Any]:
+    pack = load_pack(series, pack_dir)
+    return {"series": pack["series"], "crew": pack_crew(pack), "pack": pack}
+
+
+def plan_pack_ops(team: Team, series: Optional[str], pack_dir: Optional[str],
+                  mapping: Dict[str, str]) -> Dict[str, Any]:
+    """Contract 3.5: kb-theme writes the board (theme binding + header + slot
+    agents, built in apply_theme) and its own backup. Pack assets are served
+    from the pack by the P4 resolve_theme() consumers, so no asset ops here."""
+    pack = load_pack(series, pack_dir)
+    return {"series": pack["series"], "subtitle": pack["subtitle"],
+            "ship": pack["location"], "crew": pack_crew(pack), "ops": [],
+            "packDir": pack["dir"]}
+
+
+def resolve_theme(team_id: str, board: Dict[str, Any]) -> Dict[str, Any]:
+    """Contract 3.3 resolution order: board theme.series, then the legacy
+    default map, then none. (Step 2, conf TEAM_THEME, is not read: today's
+    TEAM_THEME holds a SUBTITLE such as "Star Trek: Discovery", not a series
+    code, so reading it would mis-resolve every team. Raised with XACA-1802.)"""
+    theme = board.get("theme")
+    if isinstance(theme, dict) and isinstance(theme.get("series"), str) and theme["series"]:
+        return {"series": theme["series"], "source": "board"}
+    legacy = LEGACY_THEME_MAP.get(team_id)
+    if legacy:
+        return {"series": legacy, "source": "legacy-default"}
+    return {"series": None, "source": "none"}
+
+
+# ---------------------------------------------------------------------------
+# Keep-slots crew mapping (layout-independent: operates on an abstract crew)
+# ---------------------------------------------------------------------------
+
+def parse_map(raw: Optional[str]) -> Dict[str, str]:
+    """`slot=char,slot=char` -> {slot: char}. Usage error on any malformed or
+    duplicated slot."""
+    out: Dict[str, str] = {}
+    if not raw:
+        return out
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        slot, sep, char = part.partition("=")
+        slot, char = slot.strip(), char.strip()
+        if not sep or not slot or not char:
+            raise ThemeError(f"--map entry {part!r} is not slot=character", RC_USAGE)
+        if slot in out:
+            raise ThemeError(f"--map names slot '{slot}' twice", RC_USAGE)
+        out[slot] = char
+    return out
+
+
+def map_crew_to_slots(slots: List[str], crew: List[Dict[str, Any]],
+                      overrides: Dict[str, str]) -> Dict[str, Any]:
+    """KEEP-SLOTS: every existing slot gets exactly one character.
+    Precedence: --map override, then a character whose `role` (or any of its
+    `roles`) equals the slot slug. A slot left unfilled is a usage error that
+    names the fix (--map). Characters left without a slot are subagent-only."""
+    crew_ids = [c["id"] for c in crew]
+    for slot, char in overrides.items():
+        if slot not in slots:
+            raise ThemeError(f"--map slot '{slot}' is not one of this team's slots: "
+                             f"{', '.join(slots)}", RC_USAGE)
+        if char not in crew_ids:
+            raise ThemeError(f"--map character '{char}' is not in the pack's crew: "
+                             f"{', '.join(crew_ids)}", RC_USAGE)
+    taken = set(overrides.values())
+    if len(taken) != len(overrides):
+        raise ThemeError("--map assigns one character to two slots", RC_USAGE)
+    mapping: Dict[str, str] = dict(overrides)
+    for slot in slots:
+        if slot in mapping:
+            continue
+        for c in crew:
+            roles = [c.get("role")] + list(c.get("roles") or [])
+            if c["id"] not in taken and slot in roles:
+                mapping[slot] = c["id"]
+                taken.add(c["id"])
+                break
+    unfilled = [s for s in slots if s not in mapping]
+    if unfilled:
+        raise ThemeError(
+            f"no crew member's role matches slot(s) {', '.join(unfilled)}; "
+            f"assign them with --map {unfilled[0]}=<character> "
+            f"(crew: {', '.join(crew_ids)})", RC_USAGE)
+    return {"mapping": {s: mapping[s] for s in slots},
+            "subagentOnly": [c for c in crew_ids if c not in taken]}
+
+
+def running_sessions(team: Team) -> List[str]:
+    """Live tmux sessions on the team's socket (READ-ONLY list-sessions).
+    Empty on any failure: this only feeds a warning."""
+    import subprocess
+    tmux = os.environ.get("KB_THEME_TMUX", "tmux")
+    try:
+        proc = subprocess.run([tmux, "-L", team.id, "list-sessions", "-F", "#{session_name}"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Atomic file primitives
+# ---------------------------------------------------------------------------
+
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def atomic_write_bytes(dst: Path, data: bytes, mode: Optional[int] = None) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".kbtheme", dir=str(dst.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is None and dst.exists():
+            mode = dst.stat().st_mode & 0o7777
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, str(dst))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _fsync_dir(dst.parent)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Ops (the unit of a transaction)
+# ---------------------------------------------------------------------------
+# {"op": "set_json_fields", "path": p,
+#      "fields": {k: v},                 set verbatim (a None value is stored as null)
+#      "delete_fields": [k],             keys to remove
+#      "terminal_fields": {slot: {"set": {k: v}, "unset": [k]}}}
+#                                        per-slot keys of terminals.<slot>
+#   Read-modify-write of a SHARED file (the board): it is executed under the
+#   board lock and reads the file fresh, so only the named keys change.
+# {"op": "copy_file",       "path": dst, "src": src, "mode": int|None}
+# {"op": "write_bytes",     "path": dst, "data": b"...", "mode": int|None}
+# {"op": "remove_file",     "path": dst}
+
+def _resolve_target(path: str) -> Path:
+    return Path(os.path.realpath(os.path.expanduser(path)))
+
+
+def guard_ops(ops: List[Dict[str, Any]], roots: List[Path]) -> None:
+    """Abort before ANY write if an op targets a path outside the permitted
+    roots. realpath() first, so neither `..` nor a symlinked parent escapes."""
+    for op in ops:
+        target = _resolve_target(op["path"])
+        if not any(target == r or r in target.parents for r in roots):
+            raise ThemeError(
+                f"refusing {op['op']} outside this team's permitted roots: {target} "
+                f"(permitted: {', '.join(str(r) for r in roots)})")
+        if target.exists() and target.is_dir():
+            raise ThemeError(f"refusing {op['op']} on a directory: {target}")
+
+
+def execute_op(op: Dict[str, Any]) -> None:
+    kind = op["op"]
+    dst = _resolve_target(op["path"])
+    if kind == "set_json_fields":
+        doc = json.loads(dst.read_text(encoding="utf-8"))
+        for key, value in (op.get("fields") or {}).items():
+            doc[key] = value
+        for key in op.get("delete_fields") or []:
+            doc.pop(key, None)
+        per_slot = op.get("terminal_fields") or {}
+        if per_slot:
+            terminals = doc.get("terminals")
+            if not isinstance(terminals, dict):
+                terminals = {}
+            for slot, spec in per_slot.items():
+                entry = terminals.get(slot)
+                if not isinstance(entry, dict):
+                    # The slot was removed (or reshaped) since the snapshot:
+                    # that is a later board edit, so it wins. Never recreate it.
+                    continue
+                for k, value in (spec.get("set") or {}).items():
+                    entry[k] = value
+                for k in spec.get("unset") or []:
+                    entry.pop(k, None)
+        text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        atomic_write_bytes(dst, text.encode("utf-8"))
+    elif kind == "copy_file":
+        src = Path(op["src"])
+        atomic_write_bytes(dst, src.read_bytes(), src.stat().st_mode & 0o7777)
+    elif kind == "write_bytes":
+        atomic_write_bytes(dst, op["data"], op.get("mode"))
+    elif kind == "remove_file":
+        try:
+            dst.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        raise ThemeError(f"internal: unknown op {kind!r}")
+
+
+# ---------------------------------------------------------------------------
+# Backups
+# ---------------------------------------------------------------------------
+
+def _team_backup_dir(team_id: str) -> Path:
+    return _backup_root() / team_id
+
+
+def list_backups(team_id: str) -> List[Dict[str, Any]]:
+    """Complete backups, newest first. `.partial` dirs (crashed snapshots) are
+    never listed."""
+    root = _team_backup_dir(team_id)
+    out: List[Dict[str, Any]] = []
+    if not root.is_dir():
+        return out
+    for child in root.iterdir():
+        if child.name.endswith(".partial") or not child.is_dir():
+            continue
+        mf = child / "manifest.json"
+        try:
+            manifest = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        manifest["id"] = child.name
+        manifest["dir"] = str(child)
+        out.append(manifest)
+    # `seq` is a per-team monotonic counter: ids/createdAt have 1-second
+    # resolution, and "...Z-apply" sorts BEFORE "...Z-apply-2" as a string.
+    out.sort(key=lambda m: (int(m.get("seq", 0)), m.get("createdAt", "")), reverse=True)
+    return out
+
+
+def _next_seq(team_id: str) -> int:
+    seqs = [int(m.get("seq", 0)) for m in list_backups(team_id)]
+    return (max(seqs) if seqs else 0) + 1
+
+
+def latest_backup(team_id: str, op: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    for m in list_backups(team_id):
+        if op is not None and m.get("op") != op:
+            continue
+        if m.get("status") != "complete":
+            continue
+        return m
+    return None
+
+
+def _clean_partials(team_id: str) -> None:
+    root = _team_backup_dir(team_id)
+    if root.is_dir():
+        for child in root.iterdir():
+            if child.name.endswith(".partial"):
+                shutil.rmtree(str(child), ignore_errors=True)
+
+
+def _json_snapshot(target: Path, op: Dict[str, Any]) -> Dict[str, Any]:
+    """Prior values of exactly the keys a set_json_fields op touches, so a
+    later revert restores THOSE keys and never the whole shared file (which
+    would wipe every kanban change made since the apply)."""
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    keys = list((op.get("fields") or {}).keys()) + list(op.get("delete_fields") or [])
+    snap: Dict[str, Any] = {"fields": {}, "absent": []}
+    for k in keys:
+        if k in doc:
+            snap["fields"][k] = doc[k]
+        elif k not in snap["absent"]:
+            snap["absent"].append(k)
+    slots: Dict[str, Any] = {}
+    terminals = doc.get("terminals") if isinstance(doc.get("terminals"), dict) else {}
+    for slot, spec in (op.get("terminal_fields") or {}).items():
+        entry = terminals.get(slot) if isinstance(terminals.get(slot), dict) else {}
+        names = list((spec.get("set") or {})) + list(spec.get("unset") or [])
+        prior: Dict[str, Any] = {"set": {}, "unset": []}
+        for k in names:
+            if k in entry:
+                prior["set"][k] = entry[k]
+            elif k not in prior["unset"]:
+                prior["unset"].append(k)
+        slots[slot] = prior
+    snap["terminalFields"] = slots
+    return snap
+
+
+def create_backup(team_id: str, op: str, paths: List[str], meta: Dict[str, Any],
+                  json_ops: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+    """Snapshot `paths` (present or absent) into a new backup dir, atomically:
+    built in <id>.partial/ and renamed into place only when complete.
+    `json_ops` maps a resolved path to the set_json_fields ops that will touch
+    it; those entries also record a field-level snapshot (_json_snapshot)."""
+    json_ops = json_ops or {}
+    _clean_partials(team_id)
+    root = _team_backup_dir(team_id)
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
+    base_id = f"{stamp}-{op}"
+    backup_id, n = base_id, 1
+    while (root / backup_id).exists() or (root / f"{backup_id}.partial").exists():
+        n += 1
+        backup_id = f"{base_id}-{n}"
+    partial = root / f"{backup_id}.partial"
+    (partial / "files").mkdir(parents=True)
+
+    entries: List[Dict[str, Any]] = []
+    seen = set()
+    for raw in paths:
+        target = _resolve_target(raw)
+        if str(target) in seen:
+            continue
+        seen.add(str(target))
+        if target.is_file():
+            blob = f"files/{len(entries)}"
+            shutil.copyfile(str(target), str(partial / blob))
+            with (partial / blob).open("rb") as fh:
+                os.fsync(fh.fileno())
+            entry = {
+                "path": str(target), "state": "present",
+                "mode": target.stat().st_mode & 0o7777,
+                "sha256": _sha256(target), "blob": blob,
+            }
+            jops = json_ops.get(str(target)) or []
+            if jops:
+                merged: Dict[str, Any] = {"fields": {}, "delete_fields": [], "terminal_fields": {}}
+                for jop in jops:
+                    merged["fields"].update(jop.get("fields") or {})
+                    merged["delete_fields"] += list(jop.get("delete_fields") or [])
+                    merged["terminal_fields"].update(jop.get("terminal_fields") or {})
+                try:
+                    entry["json"] = _json_snapshot(target, merged)
+                except (OSError, ValueError) as exc:
+                    shutil.rmtree(str(partial), ignore_errors=True)
+                    raise ThemeError(f"cannot snapshot JSON fields of {target}: {exc}")
+            entries.append(entry)
+        elif target.exists():
+            shutil.rmtree(str(partial), ignore_errors=True)
+            raise ThemeError(f"refusing to back up a non-regular file: {target}")
+        else:
+            entries.append({"path": str(target), "state": "absent"})
+
+    manifest = {"schema": SCHEMA, "team": team_id, "op": op, "seq": _next_seq(team_id),
+                "createdAt": _iso(_utc_now()), "status": "complete",
+                "entries": entries}
+    manifest.update(meta)
+    atomic_write_bytes(partial / "manifest.json",
+                       (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+    os.rename(str(partial), str(root / backup_id))
+    _fsync_dir(root)
+    manifest["id"] = backup_id
+    manifest["dir"] = str(root / backup_id)
+    return manifest
+
+
+def _set_backup_status(backup: Dict[str, Any], status: str) -> None:
+    mf = Path(backup["dir"]) / "manifest.json"
+    doc = json.loads(mf.read_text(encoding="utf-8"))
+    doc["status"] = status
+    atomic_write_bytes(mf, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+    backup["status"] = status
+
+
+def restore_ops(backup: Dict[str, Any], whole_files: bool = False) -> List[Dict[str, Any]]:
+    """Ops that put the backed-up state back. Entries with a field-level
+    snapshot (shared JSON such as the board) restore only those fields unless
+    `whole_files` — used solely by the in-lock automatic rollback, where no
+    other writer can have touched the file in between."""
+    ops: List[Dict[str, Any]] = []
+    for e in backup["entries"]:
+        if e["state"] == "present" and "json" in e and not whole_files:
+            snap = e["json"]
+            ops.append({"op": "set_json_fields", "path": e["path"],
+                        "fields": dict(snap.get("fields") or {}),
+                        "delete_fields": list(snap.get("absent") or []),
+                        "terminal_fields": dict(snap.get("terminalFields") or {})})
+        elif e["state"] == "present":
+            blob = Path(backup["dir"]) / e["blob"]
+            if not blob.is_file():
+                raise ThemeError(f"backup {backup['id']} is missing {e['blob']}")
+            if _sha256(blob) != e["sha256"]:
+                raise ThemeError(f"backup {backup['id']} blob {e['blob']} fails its sha256 check")
+            ops.append({"op": "copy_file", "path": e["path"], "src": str(blob),
+                        "mode": e.get("mode")})
+        else:
+            ops.append({"op": "remove_file", "path": e["path"]})
+    return ops
+
+
+def _restore(backup: Dict[str, Any]) -> None:
+    """Automatic rollback: byte-exact, whole files (caller holds the locks).
+    A file whose bytes still match its snapshot was never written, so it is
+    left alone (restoring it could only fail for the reason the write did)."""
+    for op in restore_ops(backup, whole_files=True):
+        dst = _resolve_target(op["path"])
+        if op["op"] == "copy_file" and dst.is_file() and _sha256(dst) == _sha256(Path(op["src"])):
+            continue
+        if op["op"] == "remove_file" and not dst.exists():
+            continue
+        execute_op(op)
+        if op["op"] == "copy_file" and op.get("mode") is not None:
+            os.chmod(op["path"], op["mode"])
+
+
+def prune_backups(team_id: str, protect: Optional[str] = None) -> List[str]:
+    keep = _backup_keep()
+    backups = list_backups(team_id)
+    removed: List[str] = []
+    newest_apply = latest_backup(team_id, op="apply")
+    protected = {protect, (newest_apply or {}).get("id")}
+    for m in backups[keep:]:
+        if m["id"] in protected:
+            continue
+        shutil.rmtree(m["dir"], ignore_errors=True)
+        removed.append(m["id"])
+    return removed
+
+
+# ---------------------------------------------------------------------------
+# Transaction
+# ---------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def board_locks(lock_paths: List[str]):
+    """Exclusive flock(2) on each `<board>.lock` — the same lock kanban-helpers
+    (perl flock) and the LCARS server (fcntl.flock) take — held across
+    snapshot, writes and any rollback. Sorted acquisition order; bounded wait
+    (KB_THEME_LOCK_TIMEOUT seconds, default 30)."""
+    import fcntl
+    import time
+    try:
+        timeout = float(os.environ.get("KB_THEME_LOCK_TIMEOUT", "30"))
+    except ValueError:
+        raise ThemeError("KB_THEME_LOCK_TIMEOUT must be a number", RC_USAGE)
+    held = []
+    try:
+        for path in lock_paths:
+            fh = open(path, "a")
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        fh.close()
+                        raise ThemeError(f"board is busy (lock held): {path}; "
+                                         "nothing was changed, retry shortly.")
+                    time.sleep(0.1)
+            held.append(fh)
+        yield
+    finally:
+        for fh in reversed(held):
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
+
+
+def run_transaction(team: Team, op_name: str, ops: List[Dict[str, Any]],
+                    meta: Dict[str, Any], dry_run: bool) -> Dict[str, Any]:
+    """guard → snapshot → execute → (on failure) restore. Returns a result
+    dict; raises ThemeError with the backup already restored on failure."""
+    guard_ops(ops, team.allowed_roots())
+    targets = [op["path"] for op in ops]
+    changed = sorted({str(_resolve_target(p)) for p in targets})
+    if dry_run:
+        return {"ok": True, "dryRun": True, "team": team.id, "op": op_name,
+                "changed": changed, "backupId": None, **meta}
+    json_ops: Dict[str, List[Dict[str, Any]]] = {}
+    for op in ops:
+        if op["op"] == "set_json_fields":
+            json_ops.setdefault(str(_resolve_target(op["path"])), []).append(op)
+    locks = sorted({p + ".lock" for p in changed if p.endswith("-board.json")})
+    with board_locks(locks):
+        backup = create_backup(team.id, op_name, targets, meta, json_ops)
+        try:
+            for op in ops:
+                execute_op(op)
+                if op["op"] == "copy_file" and op.get("mode") is not None:
+                    os.chmod(_resolve_target(op["path"]), op["mode"])
+        except BaseException as exc:
+            try:
+                _restore(backup)
+                _set_backup_status(backup, "rolled-back")
+            except BaseException as restore_exc:  # double fault
+                try:
+                    _set_backup_status(backup, "failed")
+                except BaseException:
+                    pass
+                raise ThemeError(
+                    f"{op_name} failed ({exc}) AND the automatic restore failed "
+                    f"({restore_exc}). Restore by hand from {backup['dir']}.")
+            if isinstance(exc, ThemeError):
+                raise ThemeError(f"{op_name} failed and was rolled back: {exc}", exc.rc)
+            raise ThemeError(f"{op_name} failed and was rolled back: {exc}")
+    pruned = prune_backups(team.id, protect=backup["id"])
+    return {"ok": True, "dryRun": False, "team": team.id, "op": op_name,
+            "changed": changed, "backupId": backup["id"], "pruned": pruned, **meta}
+
+
+# Which parts of a re-theme take effect when (coordinator decision
+# 2026-11-29, "board-only"). kb-theme writes ONLY the board; the pending
+# effects arrive when the XACA-1802 P4 resolve_theme() consumers read
+# board theme.series. P4 must turn on the end-to-end check named here.
+LIVE_EFFECTS = ["LCARS header (subtitle, location)",
+                "crew name, title and avatar codename per terminal slot (developer, role, avatar)"]
+# Per-slot board keys a re-theme rebinds. `developer` is what LCARS shows and
+# what the P4 pack lookup joins on (contract 3.4: pack.terminals[].developer);
+# `avatar` is the codename LCARS serves the image by; `role` is the slot title,
+# set from the pack's display role when it has one. color stays put.
+SLOT_CREW_KEYS = ("developer", "role", "avatar")
+PENDING_P4_EFFECTS = ["avatars", "terminal logos", "persona agent files"]
+PENDING_P4_CHECK = ("XACA-1802-P4: end-to-end check that LCARS serve_image, "
+                    "display-agent-avatar.sh and kb-sync-personas follow board theme.series "
+                    "after kb-theme apply/revert")
+
+
+def board_op_for(team: Team, series: str, previous: Optional[str], subtitle: str, ship: str,
+                 mapping: Dict[str, str], crew: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ONE board write of an apply: contract 3.3 `theme` binding, header,
+    and each mapped slot's crew identity (developer + avatar codename).
+    `series` (ID prefix) and the slot's role/color are never in it."""
+    by_id = {c["id"]: c for c in crew}
+    per_slot: Dict[str, Any] = {}
+    for slot, cid in mapping.items():
+        values = {"developer": by_id[cid]["developer"], "avatar": cid}
+        if by_id[cid].get("title"):
+            # Contract 3.2: terminals[].role is the display text FOR board
+            # terminals.<t>.role. Without one, the slot keeps its own title.
+            values["role"] = by_id[cid]["title"]
+        per_slot[slot] = {"set": values, "unset": []}
+    return {"op": "set_json_fields", "path": str(team.board_file),
+            "fields": {ACTIVE_THEME_FIELD: {"series": series, "appliedAt": _iso(_utc_now()),
+                                            "previous": previous},
+                       "subtitle": subtitle, "ship": ship},
+            "terminal_fields": per_slot}
+
+
+def apply_theme(team_id: str, series: Optional[str] = None, pack_dir: Optional[str] = None,
+                dry_run: bool = False, overrides: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Public entry point (also the OpenPersonas / XACA-0165 hook)."""
+    team = get_team(team_id)
+    board = team.read_board()
+    current = resolve_theme(team.id, board)
+    slots = sorted((board.get("terminals") or {}).keys())
+    if not slots:
+        raise ThemeError(f"team '{team_id}' has no terminal slots on its board; nothing to map", RC_USAGE)
+    pack = load_pack_crew(team, series, pack_dir)
+    crew_map = map_crew_to_slots(slots, pack["crew"], overrides or {})
+    plan = plan_pack_ops(team, series, pack_dir, crew_map["mapping"])
+    ops = [board_op_for(team, plan["series"], current["series"], plan["subtitle"], plan["ship"],
+                        crew_map["mapping"], pack["crew"])] + plan["ops"]
+    meta = {"fromSeries": current["series"], "toSeries": plan["series"],
+            "packDir": plan.get("packDir"),
+            "mapping": crew_map["mapping"], "subagentOnly": crew_map["subagentOnly"],
+            "liveEffects": LIVE_EFFECTS, "pendingEffects": PENDING_P4_EFFECTS}
+    result = run_transaction(team, "apply", ops, meta, dry_run)
+    result["runningSessions"] = running_sessions(team)
+    return result
+
+
+def revert_theme(team_id: str, backup_id: Optional[str] = None,
+                 dry_run: bool = False) -> Dict[str, Any]:
+    team = get_team(team_id)
+    if backup_id:
+        matches = [m for m in list_backups(team_id) if m["id"] == backup_id]
+        if not matches:
+            raise ThemeError(f"no backup '{backup_id}' for team '{team_id}'", RC_NO_BACKUP)
+        target = matches[0]
+        if target.get("status") != "complete":
+            raise ThemeError(f"backup '{backup_id}' is {target.get('status')}, not complete", RC_NO_BACKUP)
+    else:
+        target = latest_backup(team_id, op="apply")
+        if target is None:
+            raise ThemeError(f"team '{team_id}' has no complete apply backup to revert to", RC_NO_BACKUP)
+    ops = restore_ops(target)
+    meta = {"revertOf": target["id"], "fromSeries": target.get("toSeries"),
+            "toSeries": target.get("fromSeries"),
+            "liveEffects": LIVE_EFFECTS, "pendingEffects": PENDING_P4_EFFECTS}
+    result = run_transaction(team, "pre-revert", ops, meta, dry_run)
+    result["runningSessions"] = running_sessions(team)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _emit(args: argparse.Namespace, payload: Any, human: str) -> None:
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, default=str))
+    else:
+        print(human)
+
+
+def _confirm(args: argparse.Namespace, what: str) -> None:
+    if args.dry_run or args.yes:
+        return
+    if not sys.stdin.isatty():
+        raise ThemeError(f"{what}: stdin is not a terminal; pass --yes to proceed "
+                         "(or --dry-run to preview).", RC_USAGE)
+    reply = input(f"{what} — proceed? [y/N] ").strip().lower()
+    if reply not in ("y", "yes"):
+        raise ThemeError("aborted by operator; nothing changed.", RC_FAIL)
+
+
+def _effects_lines() -> List[str]:
+    return [f"live now:          {', '.join(LIVE_EFFECTS)}",
+            f"waits on XACA-1802 P4: {', '.join(PENDING_P4_EFFECTS)} "
+            "(served from the pack once LCARS/scripts read board theme.series)"]
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    packs = list_packs()
+    lines = []
+    for p in packs:
+        if "error" in p:
+            lines.append(f"{p['series']:<6} INVALID  {p['error']}")
+        elif p.get("status") == "planned":
+            lines.append(f"{p['series']:<6} PLANNED  {p['subtitle']}  (no crew yet; cannot be applied)")
+        else:
+            lines.append(f"{p['series']:<6} {p['subtitle']}  ({p['location']}, crew {p['crew']})")
+    if not lines:
+        lines.append("no theme packs installed (searched: "
+                     + ", ".join(str(r) for r in pack_roots()) + ")")
+    _emit(args, packs, "\n".join(lines))
+    return RC_OK
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    if args.team:
+        states = [team_theme_state(get_team(args.team))]
+    else:
+        states = []
+        for tid in sorted(load_team_paths()):
+            try:
+                states.append(team_theme_state(get_team(tid)))
+            except ThemeError as exc:
+                states.append({"team": tid, "error": str(exc)})
+    lines = []
+    for s in states:
+        if "error" in s:
+            lines.append(f"{s['team']:<20} (unavailable: {s['error']})")
+            continue
+        src = {"board": "", "legacy-default": " (legacy default; never applied)",
+               "none": ""}[s["source"]]
+        lines.append(f"{s['team']:<20} theme={s['series'] or '(none)'}{src}  "
+                     f"subtitle={s['subtitle']!r}  ship={s['ship']!r}  "
+                     f"backup={s['latestBackup'] or '-'}")
+        if args.team:
+            for slug, agent in s["terminals"].items():
+                lines.append(f"    {slug:<16} {agent or '-'}")
+    if args.team:
+        lines += _effects_lines()
+    payload: Any = states[0] if args.team else states
+    if args.team:
+        payload = dict(payload, liveEffects=LIVE_EFFECTS, pendingEffects=PENDING_P4_EFFECTS)
+    _emit(args, payload, "\n".join(lines))
+    return RC_OK
+
+
+def _report(args: argparse.Namespace, result: Dict[str, Any]) -> None:
+    verb = "would change" if result["dryRun"] else "changed"
+    lines = [f"{result['op']} {result['team']}: {verb} {len(result['changed'])} path(s)"]
+    lines += [f"  {p}" for p in result["changed"]]
+    if result.get("backupId"):
+        lines.append(f"backup: {result['backupId']}  (undo: kb-theme revert {result['team']} "
+                     f"--backup {result['backupId']})")
+        lines.append("LCARS: the header updates on its next poll; Shift-Reload drops cached images.")
+    lines += _effects_lines()
+    if result.get("mapping"):
+        lines.append("slots: " + ", ".join(f"{s}={c}" for s, c in result["mapping"].items()))
+    if result.get("subagentOnly"):
+        lines.append("subagent-only (no terminal): " + ", ".join(result["subagentOnly"]))
+    live = result.get("runningSessions") or []
+    if live and not result["dryRun"]:
+        print(f"{PROG}: WARN: {len(live)} running session(s) keep the OLD persona until "
+              f"restarted: {', '.join(live)}", file=sys.stderr)
+    _emit(args, result, "\n".join(lines))
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    if bool(args.series) == bool(args.pack_dir):
+        raise ThemeError("apply needs exactly one of <series> or --pack-dir", RC_USAGE)
+    overrides = parse_map(args.map)
+    if not (args.dry_run or args.yes):
+        # Resolve and validate first (rc 2/3/4 before any prompt), then ask
+        # with the actual plan in front of the operator.
+        plan = apply_theme(args.team, args.series, args.pack_dir, True, overrides)
+        slots = ", ".join(f"{s}={c}" for s, c in plan["mapping"].items())
+        _confirm(args, f"re-theme team '{args.team}' {plan['fromSeries'] or '(none)'} -> "
+                       f"{plan['toSeries']} (slots: {slots}; writes {', '.join(plan['changed'])})")
+    _report(args, apply_theme(args.team, args.series, args.pack_dir, args.dry_run, overrides))
+    return RC_OK
+
+
+def cmd_revert(args: argparse.Namespace) -> int:
+    if not (args.dry_run or args.yes):
+        plan = revert_theme(args.team, args.backup, True)
+        _confirm(args, f"revert team '{args.team}' {plan['fromSeries'] or '(none)'} -> "
+                       f"{plan['toSeries'] or '(none)'} from backup {plan['revertOf']}")
+    _report(args, revert_theme(args.team, args.backup, args.dry_run))
+    return RC_OK
+
+
+def cmd_backups(args: argparse.Namespace) -> int:
+    get_team(args.team)
+    backups = list_backups(args.team)
+    rows = [{k: m.get(k) for k in ("id", "op", "status", "createdAt", "fromSeries",
+                                   "toSeries", "revertOf")} for m in backups]
+    human = "\n".join(f"{r['id']:<32} {r['op']:<11} {r['status']:<12} "
+                      f"{r.get('fromSeries') or '-'} -> {r.get('toSeries') or '-'}"
+                      for r in rows) or f"no backups for '{args.team}'"
+    _emit(args, rows, human)
+    return RC_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=PROG, description="Re-theme a live team's crew, with backup and revert.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:\n"
+               "  kb-theme list\n"
+               "  kb-theme show academy\n"
+               "  kb-theme apply academy TNG --dry-run\n"
+               "  kb-theme apply academy TNG --map chancellor=picard --yes\n"
+               "  kb-theme revert academy --yes\n"
+               "docs: docs/kb-theme.md")
+    team_help = "team id from team-paths.json (see: kb-theme show)"
+    dry_help = "print the plan and write nothing (not even a backup)"
+    yes_help = "do not prompt (required when stdin is not a terminal)"
+    json_help = "print one JSON object instead of text"
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("list", help="theme packs available on this machine")
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=cmd_list)
+
+    s = sub.add_parser("show", help="current theme per team")
+    s.add_argument("team", nargs="?", help=team_help + "; omit for every team")
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=cmd_show)
+
+    s = sub.add_parser("apply", help="switch a team to another theme pack")
+    s.add_argument("team", help=team_help)
+    s.add_argument("series", nargs="?",
+                   help="series code such as TNG (see: kb-theme list); omit only with --pack-dir")
+    s.add_argument("--pack-dir", help="apply a pack from a directory (OpenPersonas hook)")
+    s.add_argument("--map", help="slot=codename[,slot=codename...] overrides the role mapping")
+    s.add_argument("--dry-run", action="store_true", help=dry_help)
+    s.add_argument("--yes", action="store_true", help=yes_help)
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=cmd_apply)
+
+    s = sub.add_parser("revert", help="restore a team from its last (or a named) backup")
+    s.add_argument("team", help=team_help)
+    s.add_argument("--backup", help="backup id from 'kb-theme backups <team>' "
+                                    "(default: newest complete apply backup; one step)")
+    s.add_argument("--dry-run", action="store_true", help=dry_help)
+    s.add_argument("--yes", action="store_true", help=yes_help)
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=cmd_revert)
+
+    s = sub.add_parser("backups", help="list a team's backups")
+    s.add_argument("team", help=team_help)
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=cmd_backups)
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return RC_USAGE if exc.code not in (0, None) else RC_OK
+    try:
+        return args.func(args)
+    except ThemeError as exc:
+        print(f"{PROG}: ERROR: {exc}", file=sys.stderr)
+        return exc.rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

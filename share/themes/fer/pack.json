@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "series": "FER",
+  "status": "active",
+  "title": "STAR TREK: FERENGI ALLIANCE",
+  "subtitle": "STAR TREK: FERENGI ALLIANCE",
+  "location": "Tower of Commerce",
+  "terminals": [
+    {
+      "terminal": "bar",
+      "codename": "quark-fin",
+      "agent": "fer_quark-fin_budget_persona.md",
+      "legacy_agent": "finance_quark-fin_budget_persona.md",
+      "developer": "Quark",
+      "role": "Budget & Expense Manager"
+    },
+    {
+      "terminal": "fca",
+      "codename": "brunt",
+      "agent": "fer_brunt_tax_persona.md",
+      "legacy_agent": "finance_brunt_tax_persona.md",
+      "developer": "Brunt, FCA",
+      "role": "Tax & Compliance Auditor"
+    },
+    {
+      "terminal": "nagus",
+      "codename": "zek",
+      "agent": "fer_zek_strategist_persona.md",
+      "legacy_agent": "finance_zek_strategist_persona.md",
+      "developer": "Grand Nagus Zek",
+      "role": "Lead Financial Strategist"
+    },
+    {
+      "terminal": "vault",
+      "codename": "nog",
+      "agent": "fer_nog_investment_persona.md",
+      "legacy_agent": "finance_nog_investment_persona.md",
+      "developer": "Nog",
+      "role": "Investment Analyst"
+    },
+    {
+      "terminal": "workshop",
+      "codename": "rom",
+      "agent": "fer_rom_automation_persona.md",
+      "legacy_agent": "finance_rom_automation_persona.md",
+      "developer": "Rom",
+      "role": "Finance Automation Engineer"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "finance",
+    "tap_dir": "personas/finance"
+  }
+}

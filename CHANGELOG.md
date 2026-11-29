@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1802 P1 - series theme pack manifests, resolver and tap mapping (manifest-only)
+- Tap files updated in this publish: `share/scripts/kb-theme`,`share/scripts/theme_packs.py` `share/themes/aca/pack.json`,`share/themes/afc/pack.json` `share/themes/bsg/pack.json`,`share/themes/cmd/pack.json` `share/themes/ds9/pack.json`,`share/themes/ent/pack.json` (+10 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1801: Remove former-client references from TNG/TOS/DS9/VOY/Command crew templates + guard (XACA-1801)
 - Tap files updated in this publish: `share/personas/android/agents/android_chekov_leadtester_persona.md`,`share/personas/android/agents/android_kirk_leadfeature_persona.md` `share/personas/android/agents/android_mccoy_bugfix_persona.md`,`share/personas/android/agents/android_scotty_release_persona.md` `share/personas/android/agents/android_spock_leadrefactoring_persona.md`,`share/personas/android/agents/android_sulu_documentation_persona.md` `share/personas/android/agents/android_uhura_ux_persona.md`,`share/personas/android/prompts/android-bridge-prompt.txt` (+45 more). Run `brew upgrade aiteamforge` to receive them.
 

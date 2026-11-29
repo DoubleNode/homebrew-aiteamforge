@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "series": "CMD",
+  "status": "active",
+  "title": "32ND CENTURY",
+  "subtitle": "32ND CENTURY",
+  "location": "Starfleet HQ",
+  "terminals": [
+    {
+      "terminal": "admiral",
+      "codename": "vance",
+      "agent": "cmd_vance_admiral_persona.md",
+      "legacy_agent": "command_vance_admiral_persona.md",
+      "developer": "Admiral Charles Vance",
+      "role": "Commander, Starfleet"
+    },
+    {
+      "terminal": "communications",
+      "codename": "paris",
+      "agent": "cmd_paris_communications_persona.md",
+      "legacy_agent": "command_paris_communications_persona.md",
+      "developer": "Admiral Owen Paris",
+      "role": "Commander, Communications & Team Coordination"
+    },
+    {
+      "terminal": "intelligence",
+      "codename": "nechayev",
+      "agent": "cmd_nechayev_intelligence_persona.md",
+      "legacy_agent": "command_nechayev_intelligence_persona.md",
+      "developer": "Admiral Alynna Nechayev",
+      "role": "Director, Intelligence & Special Operations"
+    },
+    {
+      "terminal": "operations",
+      "codename": "ross",
+      "agent": "cmd_ross_operations_persona.md",
+      "legacy_agent": "command_ross_operations_persona.md",
+      "developer": "Admiral William Ross",
+      "role": "Chief of Starfleet Operations"
+    },
+    {
+      "terminal": "strategic",
+      "codename": "janeway",
+      "agent": "cmd_janeway_strategic_persona.md",
+      "legacy_agent": "command_janeway_strategic_persona.md",
+      "developer": "Admiral Kathryn Janeway",
+      "role": "Strategic Operations Director"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "command",
+    "tap_dir": "personas/command"
+  }
+}

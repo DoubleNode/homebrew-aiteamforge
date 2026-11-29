@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "series": "TOS",
+  "status": "active",
+  "title": "STAR TREK: THE ORIGINAL SERIES",
+  "subtitle": "STAR TREK: THE ORIGINAL SERIES",
+  "location": "U.S.S. Enterprise NCC-1701",
+  "terminals": [
+    {
+      "terminal": "bridge",
+      "codename": "kirk",
+      "agent": "tos_kirk_leadfeature_persona.md",
+      "legacy_agent": "android_kirk_leadfeature_persona.md",
+      "developer": "Captain James T. Kirk",
+      "role": "Lead Feature Developer & Strategic Commander"
+    },
+    {
+      "terminal": "communications",
+      "codename": "uhura",
+      "agent": "tos_uhura_ux_persona.md",
+      "legacy_agent": "android_uhura_ux_persona.md",
+      "developer": "Lieutenant Nyota Uhura",
+      "role": "Documentation Expert & Communications Specialist"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "scotty",
+      "agent": "tos_scotty_release_persona.md",
+      "legacy_agent": "android_scotty_release_persona.md",
+      "developer": "Lieutenant Commander Montgomery \"Scotty\" Scott",
+      "role": "Release Engineer & Chief Engineer"
+    },
+    {
+      "terminal": "helm",
+      "codename": "sulu",
+      "agent": "tos_sulu_documentation_persona.md",
+      "legacy_agent": "android_sulu_documentation_persona.md",
+      "developer": "Lieutenant Hikaru Sulu",
+      "role": "UX Expert & Navigator"
+    },
+    {
+      "terminal": "navigation",
+      "codename": "chekov",
+      "agent": "tos_chekov_leadtester_persona.md",
+      "legacy_agent": "android_chekov_leadtester_persona.md",
+      "developer": "Ensign Pavel Chekov",
+      "role": "Lead Tester & Navigator"
+    },
+    {
+      "terminal": "science",
+      "codename": "spock",
+      "agent": "tos_spock_leadrefactoring_persona.md",
+      "legacy_agent": "android_spock_leadrefactoring_persona.md",
+      "developer": "Commander Spock",
+      "role": "Lead Refactoring Developer & Logic Officer"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "mccoy",
+      "agent": "tos_mccoy_bugfix_persona.md",
+      "legacy_agent": "android_mccoy_bugfix_persona.md",
+      "developer": "Dr. Leonard \"Bones\" McCoy",
+      "role": "Bug Fix Developer & User Advocate"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "android",
+    "tap_dir": "personas/android"
+  }
+}

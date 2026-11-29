@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "series": "LEG",
+  "status": "active",
+  "title": "THE PRACTICE",
+  "subtitle": "THE PRACTICE",
+  "location": "Law Offices",
+  "terminals": [
+    {
+      "terminal": "chambers",
+      "codename": "crane",
+      "agent": "leg_advocate_leadcounsel_persona.md",
+      "legacy_agent": "legal_advocate_leadcounsel_persona.md",
+      "developer": "Denny Crane",
+      "role": "Lead Counsel & Senior Partner"
+    },
+    {
+      "terminal": "discovery",
+      "codename": "espenson",
+      "agent": "leg_paralegal_discovery_persona.md",
+      "legacy_agent": "legal_paralegal_discovery_persona.md",
+      "developer": "Jerry Espenson",
+      "role": "Discovery Specialist & Evidence Analyst"
+    },
+    {
+      "terminal": "filings",
+      "codename": "chase",
+      "agent": "leg_courtclerk_filings_persona.md",
+      "legacy_agent": "legal_courtclerk_filings_persona.md",
+      "developer": "Brad Chase",
+      "role": "Filing Specialist & Motion Drafter"
+    },
+    {
+      "terminal": "mediation",
+      "codename": "shore",
+      "agent": "leg_mediator_negotiation_persona.md",
+      "legacy_agent": "legal_mediator_negotiation_persona.md",
+      "developer": "Alan Shore",
+      "role": "Mediation Specialist & Settlement Negotiator"
+    },
+    {
+      "terminal": "research",
+      "codename": "sack",
+      "agent": "leg_lawclerk_research_persona.md",
+      "legacy_agent": "legal_lawclerk_research_persona.md",
+      "developer": "Carl Sack",
+      "role": "Legal Researcher & Senior Partner"
+    },
+    {
+      "terminal": "timeline",
+      "codename": "schmidt",
+      "agent": "leg_casemanager_timeline_persona.md",
+      "legacy_agent": "legal_casemanager_timeline_persona.md",
+      "developer": "Shirley Schmidt",
+      "role": "Timeline Coordinator & Managing Partner"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "legal",
+    "tap_dir": "personas/legal"
+  }
+}

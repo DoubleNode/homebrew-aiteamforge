@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "series": "ENT",
+  "status": "active",
+  "title": "STAR TREK: ENTERPRISE",
+  "subtitle": "STAR TREK: ENTERPRISE",
+  "location": "Enterprise NX-01",
+  "terminals": [
+    {
+      "terminal": "command",
+      "codename": "archer",
+      "agent": "ent_archer_leadfeature_persona.md",
+      "legacy_agent": "freelance_archer_leadfeature_persona.md",
+      "developer": "Captain Jonathan Archer",
+      "role": "Lead Feature Developer & Strategic Lead"
+    },
+    {
+      "terminal": "comms",
+      "codename": "sato",
+      "agent": "ent_sato_documentation_persona.md",
+      "legacy_agent": "freelance_sato_documentation_persona.md",
+      "developer": "Ensign Hoshi Sato",
+      "role": "Documentation Expert"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "tucker",
+      "agent": "ent_tucker_release_persona.md",
+      "legacy_agent": "freelance_tucker_release_persona.md",
+      "developer": "Commander Charles \"Trip\" Tucker III",
+      "role": "Release Engineer & CI/CD Lead"
+    },
+    {
+      "terminal": "helm",
+      "codename": "mayweather",
+      "agent": "ent_mayweather_ux_persona.md",
+      "legacy_agent": "freelance_mayweather_ux_persona.md",
+      "developer": "Ensign Travis Mayweather",
+      "role": "UX/UI Developer"
+    },
+    {
+      "terminal": "science",
+      "codename": "tpol",
+      "agent": "ent_tpol_refactoring_persona.md",
+      "legacy_agent": "freelance_tpol_refactoring_persona.md",
+      "developer": "Sub-Commander T'Pol",
+      "role": "Lead Refactoring Developer"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "phlox",
+      "agent": "ent_phlox_bugfix_persona.md",
+      "legacy_agent": "freelance_phlox_bugfix_persona.md",
+      "developer": "Dr. Phlox",
+      "role": "Bug Fix Developer"
+    },
+    {
+      "terminal": "tactical",
+      "codename": "reed",
+      "agent": "ent_reed_testing_persona.md",
+      "legacy_agent": "freelance_reed_testing_persona.md",
+      "developer": "Lieutenant Malcolm Reed",
+      "role": "Security & Testing Lead"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "freelance",
+    "tap_dir": "personas/freelance"
+  }
+}

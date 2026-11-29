@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "series": "TNG",
+  "status": "active",
+  "title": "STAR TREK: THE NEXT GENERATION",
+  "subtitle": "STAR TREK: THE NEXT GENERATION",
+  "location": "U.S.S. Enterprise NCC-1701-D",
+  "terminals": [
+    {
+      "terminal": "bridge",
+      "codename": "picard",
+      "agent": "tng_picard_leadfeature_persona.md",
+      "legacy_agent": "ios_picard_leadfeature_persona.md",
+      "developer": "Captain Jean-Luc Picard",
+      "role": "Lead Feature Developer & Strategic Architect"
+    },
+    {
+      "terminal": "engineering",
+      "codename": "geordi",
+      "agent": "tng_geordi_release_persona.md",
+      "legacy_agent": "ios_geordi_release_persona.md",
+      "developer": "Lieutenant Commander Geordi La Forge",
+      "role": "Release Developer & CI/CD Engineer"
+    },
+    {
+      "terminal": "holodeck",
+      "codename": "worf",
+      "agent": "tng_worf_leadtester_persona.md",
+      "legacy_agent": "ios_worf_leadtester_persona.md",
+      "developer": "Lieutenant Worf",
+      "role": "Lead Tester & UX Developer"
+    },
+    {
+      "terminal": "observation",
+      "codename": "deanna",
+      "agent": "tng_deanna_documentation_persona.md",
+      "legacy_agent": "ios_deanna_documentation_persona.md",
+      "developer": "Counselor Deanna Troi",
+      "role": "Documentation Expert & Team Communication Specialist"
+    },
+    {
+      "terminal": "sickbay",
+      "codename": "beverly",
+      "agent": "tng_beverly_bugfix_persona.md",
+      "legacy_agent": "ios_beverly_bugfix_persona.md",
+      "developer": "Doctor Beverly Crusher",
+      "role": "Bug Fix Developer"
+    },
+    {
+      "terminal": "stellar",
+      "codename": "data",
+      "agent": "tng_data_leadrefactoring_persona.md",
+      "legacy_agent": "ios_data_leadrefactoring_persona.md",
+      "developer": "Lieutenant Commander Data",
+      "role": "Lead Refactoring Developer & Code Analyst",
+      "legacy_logo": "stellar_cartography"
+    },
+    {
+      "terminal": "wesley",
+      "codename": "wesley",
+      "agent": "tng_wesley_ux_persona.md",
+      "legacy_agent": "ios_wesley_ux_persona.md",
+      "developer": "Wesley Crusher",
+      "role": "UX Expert & Design Systems Developer"
+    }
+  ],
+  "legacy": {
+    "team_prefix": "ios",
+    "tap_dir": "personas/ios"
+  }
+}

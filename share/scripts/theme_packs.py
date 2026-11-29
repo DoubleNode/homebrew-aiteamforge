@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""Series theme packs: resolver, compatibility shim and validator (XACA-1802).
+
+A theme pack is a series-keyed crew (TNG, TOS, DS9, ...) that does not depend
+on any team id. The contract lives in kanban-plans/XACA-1802-theme-packs-design.md
+(section 3). This module is the ONE place that knows how to:
+
+  * find packs           -> pack_roots(), load_packs()
+  * bind a team to a pack -> resolve_theme(team, board=..., conf=...)
+  * find a pack asset, falling back to the old team-prefixed layout (the shim)
+                         -> resolve_asset(team, kind, name)
+  * check a pack         -> validate_pack(), validate_all()
+
+Nothing here writes anything. Applying a theme to a live team is XACA-1803's
+job (kb-theme); wiring LCARS / fleet-monitor onto resolve_asset() is P4.
+
+CLI (exit 0 = found / valid, 1 = not found / invalid, 2 = usage):
+  theme_packs.py list
+  theme_packs.py resolve-theme <team> [--board FILE] [--conf FILE]
+  theme_packs.py asset <team> <kind> <name> [--board FILE] [--conf FILE]
+  theme_packs.py validate [--assets] [SERIES ...]
+
+Roots (searched in order; each env var is colon-separated, ~ is expanded).
+<share> is the tap's share dir beside this script when installed, <tap> is the
+tap checkout inside the repo:
+  packs:   $AITEAMFORGE_THEMES_DIR, <repo>/.claude/themes-master, <share>/themes,
+           $HOMEBREW_TAP_ROOT/share/themes, <tap>/share/themes
+  legacy:  $AITEAMFORGE_PERSONAS_DIR, <share>/personas, <tap>/share/personas,
+           $HOMEBREW_TAP_ROOT/share/personas, then the terminals trees
+           ($AITEAMFORGE_TERMINALS_DIR, <share>/terminals, <tap>/share/terminals,
+           $HOMEBREW_TAP_ROOT/share/terminals), then <repo> (dev tree)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# Installed, this script is share/scripts/theme_packs.py (tap or Cellar libexec),
+# so REPO_ROOT is share/ and the packs sit beside it: share/{themes,personas,terminals}.
+SHARE_ROOT = REPO_ROOT if REPO_ROOT.name == "share" else None
+
+AGENT_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*_persona\.md\Z")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+SERIES_RE = re.compile(r"^[A-Z0-9]{2,4}\Z")
+STATUSES = ("active", "planned")
+TOP_LEVEL_KEYS = {"schema", "series", "status", "title", "subtitle", "location",
+                  "terminals", "extra_agents", "legacy"}
+TERMINAL_KEYS = {"terminal", "codename", "legacy_codename", "legacy_logo", "agent", "legacy_agent", "developer", "role",
+                 "roles"}
+
+# Asset kinds: pack-relative path template, keyed by the name the caller passes.
+# {n} is a codename (avatar*/agent) or a terminal id (logo*/prompt).
+PACK_ASSETS = {
+    "avatar": ("avatars", "{n}_avatar.png"),
+    "avatar_thumb": ("avatars", "{n}_avatar_thumb.png"),
+    "avatar_panel": ("avatars", "{n}_avatar_panel.png"),
+    "logo": ("logos", "{n}_logo.png"),
+    "logo_panel": ("logos", "{n}_logo_panel.png"),
+    "pack_logo": ("logos", "pack_logo.png"),
+    "pack_logo_thumb": ("logos", "pack_logo_thumb.png"),
+    "pack_logo_panel": ("logos", "pack_logo_panel.png"),
+    "prompt": ("prompts", "{n}-prompt.txt"),
+}
+
+
+class PackError(ValueError):
+    """Raised for a request the resolver refuses (bad slug, unknown kind)."""
+
+
+# ── roots ──────────────────────────────────────────────────────────────────
+
+def _env_paths(var: str) -> list[Path]:
+    return [Path(p).expanduser() for p in os.environ.get(var, "").split(":") if p]
+
+
+def pack_roots() -> list[Path]:
+    roots = _env_paths("AITEAMFORGE_THEMES_DIR")
+    roots.append(REPO_ROOT / ".claude" / "themes-master")
+    if SHARE_ROOT:
+        roots.append(SHARE_ROOT / "themes")
+    tap = os.environ.get("HOMEBREW_TAP_ROOT")
+    if tap:
+        roots.append(Path(tap).expanduser() / "share" / "themes")
+    roots.append(REPO_ROOT / "homebrew-tap" / "share" / "themes")
+    return roots
+
+
+def legacy_roots() -> list[Path]:
+    """Roots holding the OLD layout: <root>/<team_prefix>/{agents,avatars,prompts}."""
+    roots = _env_paths("AITEAMFORGE_PERSONAS_DIR")
+    if SHARE_ROOT:
+        roots.append(SHARE_ROOT / "personas")
+    roots.append(REPO_ROOT / "homebrew-tap" / "share" / "personas")
+    tap = os.environ.get("HOMEBREW_TAP_ROOT")
+    if tap:
+        roots.append(Path(tap).expanduser() / "share" / "personas")
+    # Terminal logos live in a sibling tree: share/terminals/<team>/logos.
+    roots += _env_paths("AITEAMFORGE_TERMINALS_DIR")
+    if SHARE_ROOT:
+        roots.append(SHARE_ROOT / "terminals")
+    roots.append(REPO_ROOT / "homebrew-tap" / "share" / "terminals")
+    if tap:
+        roots.append(Path(tap).expanduser() / "share" / "terminals")
+    # dev tree: <team>/personas/{avatars,agents}, <team>/terminals/logos,
+    # <team>/scripts/prompts
+    roots.append(REPO_ROOT)
+    return roots
+
+
+# ── loading ────────────────────────────────────────────────────────────────
+
+def load_packs(roots: list[Path] | None = None) -> dict[str, tuple[Path, dict]]:
+    """Return {SERIES: (pack_dir, manifest)}. The first root that has a series wins.
+
+    Unreadable or non-object manifests are skipped here; validate_all() reports them.
+    """
+    packs: dict[str, tuple[Path, dict]] = {}
+    for root in roots if roots is not None else pack_roots():
+        if not root.is_dir():
+            continue
+        for manifest in sorted(root.glob("*/pack.json")):
+            try:
+                data = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            series = data.get("series")
+            if isinstance(series, str) and series not in packs:
+                packs[series] = (manifest.parent, data)
+    return packs
+
+
+def base_team(team: str) -> str:
+    """Collapse a runtime team id to its base brand (same rule as lcars-ui
+    server.py _split_team_id: keep the text before the first '-')."""
+    return team.split("-", 1)[0]
+
+
+def legacy_default_map(packs: dict[str, tuple[Path, dict]]) -> dict[str, str]:
+    """{team_prefix: SERIES}, derived from each pack's legacy.team_prefix.
+
+    Derived, not hard-coded, so there is exactly one table (the manifests).
+    """
+    out: dict[str, str] = {}
+    for series, (_, data) in sorted(packs.items()):
+        legacy = data.get("legacy")
+        if isinstance(legacy, dict) and isinstance(legacy.get("team_prefix"), str):
+            out.setdefault(legacy["team_prefix"], series)
+    return out
+
+
+# ── binding a team to a pack ───────────────────────────────────────────────
+
+def _board_series(board: Path | None) -> str | None:
+    if board is None or not board.is_file():
+        return None
+    try:
+        data = json.loads(board.read_text())
+    except (OSError, ValueError):
+        return None
+    theme = data.get("theme") if isinstance(data, dict) else None
+    series = theme.get("series") if isinstance(theme, dict) else None
+    return series.upper() if isinstance(series, str) and series else None  # as conf does
+
+
+def _conf_series(conf: Path | None) -> str | None:
+    if conf is None or not conf.is_file():
+        return None
+    try:
+        text = conf.read_text()
+    except OSError:
+        return None
+    m = re.search(r'^\s*TEAM_THEME=["\']?([A-Za-z0-9]+)["\']?\s*(?:#.*)?$', text, re.MULTILINE)
+    return m.group(1).upper() if m else None
+
+
+def resolve_theme(team: str, board: Path | None = None, conf: Path | None = None,
+                  packs: dict | None = None) -> str | None:
+    """Series a team wears: board theme.series > conf TEAM_THEME > legacy map > None.
+
+    A board/conf value that names a pack which does not exist is ignored (falls
+    through), so a typo can never blank a team's crew.
+    """
+    packs = load_packs() if packs is None else packs
+    for candidate in (_board_series(board), _conf_series(conf)):
+        if candidate and candidate in packs:
+            return candidate
+    return legacy_default_map(packs).get(base_team(team))
+
+
+# ── assets + compatibility shim ────────────────────────────────────────────
+
+def _contained(root: Path, *parts: str) -> Path | None:
+    """root/parts resolved, or None if it escapes root (defence in depth: the
+    slug check already forbids '/' and '.')."""
+    try:
+        candidate = root.joinpath(*parts).resolve()
+        candidate.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return candidate
+
+
+def _terminal_entry(manifest: dict, key: str, value: str) -> dict | None:
+    for entry in manifest.get("terminals") or []:
+        if isinstance(entry, dict) and entry.get(key) == value:
+            return entry
+    return None
+
+
+def _legacy_logo(manifest: dict, terminal: str) -> str:
+    """The terminal id the OLD logo files used (TNG stellar -> stellar_cartography)."""
+    entry = _terminal_entry(manifest, "terminal", terminal)
+    old = entry.get("legacy_logo") if entry else None
+    return old if isinstance(old, str) and SLUG_RE.match(old) else terminal
+
+
+def _legacy_candidates(prefix: str, kind: str, name: str, manifest: dict):
+    """(subdir, filename) pairs of the OLD team-prefixed layout for one asset."""
+    if kind.startswith("avatar"):
+        suffix = kind[len("avatar"):]
+        entry = _terminal_entry(manifest, "codename", name)
+        old = entry.get("legacy_codename") if entry else None
+        old = old if isinstance(old, str) and SLUG_RE.match(old) else name
+        yield "avatars", f"{prefix}_{old}_avatar{suffix}.png"
+    elif kind in ("logo", "logo_panel"):
+        suffix = kind[len("logo"):]
+        old = _legacy_logo(manifest, name)
+        yield "avatars", f"{prefix}_{old}_logo{suffix}.png"          # tap share/personas
+        yield "logos", f"{prefix}_{old}_logo{suffix}.png"            # tap share/terminals
+        yield "terminals/logos", f"{prefix}_{old}_logo{suffix}.png"  # dev-tree layout
+    elif kind.startswith("pack_logo"):
+        suffix = kind[len("pack_logo"):]
+        yield "avatars", f"{prefix}_logo{suffix}.png"
+    elif kind == "prompt":
+        yield "prompts", f"{prefix}-{name}-prompt.txt"           # tap layout
+        yield "scripts/prompts", f"{prefix}-{name}-prompt.txt"   # dev-tree layout
+    elif kind == "agent":
+        entry = _terminal_entry(manifest, "codename", name)
+        if entry and isinstance(entry.get("legacy_agent"), str):
+            yield "agents", entry["legacy_agent"]
+
+
+def resolve_asset(team: str, kind: str, name: str = "", board: Path | None = None,
+                  conf: Path | None = None, packs: dict | None = None,
+                  legacy: list[Path] | None = None, series: str | None = None) -> Path | None:
+    """Path to one asset for a team: pack layout first, then the legacy layout.
+
+    kind: avatar | avatar_thumb | avatar_panel | logo | logo_panel | pack_logo |
+          pack_logo_thumb | pack_logo_panel | prompt | agent
+    name: codename (avatar*, agent) or terminal id (logo*, prompt); unused for pack_logo*.
+    series: skip team binding and read this pack directly (validator, kb-theme preview).
+    """
+    if kind not in PACK_ASSETS and kind != "agent":
+        raise PackError(f"unknown asset kind: {kind}")
+    if not kind.startswith("pack_logo") and not SLUG_RE.match(name or ""):
+        raise PackError(f"invalid asset name: {name!r}")
+    if not SLUG_RE.match(team or ""):
+        raise PackError(f"invalid team id: {team!r}")
+
+    packs = load_packs() if packs is None else packs
+    if series is None:
+        series = resolve_theme(team, board=board, conf=conf, packs=packs)
+    if series is None or series not in packs:
+        return None
+    pack_dir, manifest = packs[series]
+
+    if kind == "agent":
+        entry = _terminal_entry(manifest, "codename", name)
+        rel = ("agents", entry["agent"]) if entry and isinstance(entry.get("agent"), str) else None
+    else:
+        sub, tmpl = PACK_ASSETS[kind]
+        rel = (sub, tmpl.format(n=name))
+    if rel:
+        hit = _contained(pack_dir, *rel)
+        if hit and hit.is_file():
+            return hit
+
+    # Shim: the pre-pack, team-prefixed layout. The prefix comes from the PACK
+    # (legacy.team_prefix), not from the caller's team, so a team re-themed to
+    # TNG still finds TNG's old ios_* files.
+    return _shim_lookup(manifest, legacy,
+                        lambda prefix: _legacy_candidates(prefix, kind, name, manifest))
+
+
+def resolve_extra_agent(series: str, filename: str, packs: dict | None = None,
+                        legacy: list[Path] | None = None) -> Path | None:
+    """Path to one of a pack's extra_agents files: pack agents/ first, then the shim."""
+    if not isinstance(filename, str) or not AGENT_FILE_RE.match(filename):
+        raise PackError(f"invalid agent file name: {filename!r}")
+    packs = load_packs() if packs is None else packs
+    if series not in packs:
+        return None
+    pack_dir, manifest = packs[series]
+    hit = _contained(pack_dir, "agents", filename)
+    if hit and hit.is_file():
+        return hit
+    # Old name: the series prefix swapped for the team prefix (voy_paris_ux ->
+    # mainevent_paris_ux), the same rule the terminal agent/legacy_agent pairs follow.
+    head = series.lower() + "_"
+    tail = filename[len(head):] if filename.startswith(head) else None
+    return _shim_lookup(manifest, legacy, lambda prefix: [("agents", filename)] + (
+        [("agents", f"{prefix}_{tail}")] if tail else []))
+
+
+def _shim_lookup(manifest: dict, legacy: list[Path] | None, candidates) -> Path | None:
+    """First existing legacy file. candidates(prefix) yields (subdir, filename)."""
+    legacy_info = manifest.get("legacy")
+    prefix = legacy_info.get("team_prefix") if isinstance(legacy_info, dict) else None
+    if not isinstance(prefix, str) or not SLUG_RE.match(prefix):
+        return None
+    roots = legacy if legacy is not None else legacy_roots()
+    for root in roots:
+        bases = [root / prefix, root / prefix / "personas"]
+        for sub, fname in candidates(prefix):
+            for base in bases:
+                hit = _contained(base, *sub.split("/"), fname)
+                if hit and hit.is_file():
+                    return hit
+            if sub == "agents":
+                # dev-tree canonical agents: <root>/.claude/agents-master/<prefix>/<file>
+                hit = _contained(root / ".claude" / "agents-master", prefix, fname)
+                if hit and hit.is_file():
+                    return hit
+    return None
+
+
+# ── validation ─────────────────────────────────────────────────────────────
+
+def validate_pack(pack_dir: Path, data, check_assets: bool = False,
+                  legacy: list[Path] | None = None) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings) for one pack. Errors fail validation."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(data, dict):
+        return [f"{pack_dir.name}: pack.json is not a JSON object"], warnings
+
+    def err(msg):
+        errors.append(f"{pack_dir.name}: {msg}")
+
+    for key in sorted(set(data) - TOP_LEVEL_KEYS):
+        warnings.append(f"{pack_dir.name}: unknown key '{key}'")
+    if type(data.get("schema")) is not int or data.get("schema") != SCHEMA_VERSION:
+        err(f"schema must be {SCHEMA_VERSION}")
+    series = data.get("series")
+    if not isinstance(series, str) or not SERIES_RE.match(series):
+        err("series must be 2-4 uppercase letters/digits")
+    elif pack_dir.name != series.lower():
+        err(f"directory name must be '{series.lower()}'")
+    status = data.get("status")
+    if status not in STATUSES:
+        err(f"status must be one of {STATUSES}")
+    for key in ("title", "subtitle"):
+        if not isinstance(data.get(key), str) or not data.get(key):
+            err(f"{key} must be a non-empty string")
+    if not isinstance(data.get("location"), str):
+        err("location must be a string")
+
+    terminals = data.get("terminals")
+    if not isinstance(terminals, list):
+        err("terminals must be a list")
+        terminals = []
+    if status == "active" and not terminals:
+        err("an active pack needs at least one terminal")
+    prefix = series.lower() + "_" if isinstance(series, str) else None
+    agent_re = re.compile(rf"^{re.escape(prefix)}[a-z0-9_-]+_persona\.md\Z") if prefix else None
+    seen_terms, seen_codes, seen_agents = set(), set(), set()
+    for i, entry in enumerate(terminals):
+        where = f"terminals[{i}]"
+        if not isinstance(entry, dict):
+            err(f"{where} is not an object")
+            continue
+        for key in sorted(set(entry) - TERMINAL_KEYS):
+            warnings.append(f"{pack_dir.name}: {where} unknown key '{key}'")
+        term, code = entry.get("terminal"), entry.get("codename")
+        if not isinstance(term, str) or not SLUG_RE.match(term):
+            err(f"{where}.terminal must be a slug")
+        elif term in seen_terms:
+            err(f"{where}.terminal '{term}' is duplicated")
+        else:
+            seen_terms.add(term)
+        if not isinstance(code, str) or not SLUG_RE.match(code):
+            err(f"{where}.codename must be a slug")
+        elif code in seen_codes:
+            err(f"{where}.codename '{code}' is duplicated")
+        else:
+            seen_codes.add(code)
+        agent = entry.get("agent")
+        if agent is not None:
+            if not isinstance(agent, str) or (agent_re and not agent_re.match(agent)):
+                err(f"{where}.agent must match {prefix}<codename>_<role>_persona.md")
+            elif agent in seen_agents:
+                err(f"{where}.agent '{agent}' is duplicated")
+            else:
+                seen_agents.add(agent)
+        if not isinstance(entry.get("developer"), str) or not entry.get("developer"):
+            err(f"{where}.developer must be a non-empty string")
+        if "role" in entry and (not isinstance(entry["role"], str) or not entry["role"]):
+            err(f"{where}.role, when present, must be a non-empty string")
+        if "roles" in entry:
+            # Team slot slugs this character can fill, beyond its own terminal.
+            # XACA-1803 fills a team slot from an explicit --map first, then the
+            # pack terminal == slot, then roles[]; any unfilled slot refuses (rc 2).
+            # That logic lives in kb-theme; this module only validates the field.
+            roles = entry["roles"]
+            if not isinstance(roles, list) or not roles:
+                err(f"{where}.roles, when present, must be a non-empty list of slot slugs")
+            else:
+                bad = [r for r in roles if not isinstance(r, str) or not SLUG_RE.match(r)]
+                if bad:
+                    err(f"{where}.roles entries must be slot slugs: {bad!r}")
+                elif len(set(roles)) != len(roles):
+                    err(f"{where}.roles has duplicates")
+        if "legacy_agent" in entry and not isinstance(entry["legacy_agent"], str):
+            err(f"{where}.legacy_agent must be a string")
+        for key in ("legacy_codename", "legacy_logo"):
+            if key in entry and (not isinstance(entry[key], str) or not SLUG_RE.match(entry[key])):
+                err(f"{where}.{key}, when present, must be a slug")
+
+    extra = data.get("extra_agents", [])
+    if not isinstance(extra, list):
+        err("extra_agents must be a list")
+        extra = []
+    for agent in extra:
+        if not isinstance(agent, str) or (agent_re and not agent_re.match(agent)):
+            err(f"extra_agents entry {agent!r} must match {prefix}<codename>_<role>_persona.md")
+        elif agent in seen_agents:
+            err(f"extra_agents entry '{agent}' is also a terminal agent")
+
+    leg = data.get("legacy")
+    if leg is not None:
+        if not isinstance(leg, dict):
+            err("legacy must be an object")
+        elif not isinstance(leg.get("team_prefix"), str) or not SLUG_RE.match(leg["team_prefix"]):
+            err("legacy.team_prefix must be a slug")
+
+    if check_assets and not errors and status == "active":
+        packs = {series: (pack_dir, data)}
+        for entry in terminals:
+            code = entry["codename"]
+            for kind in ("avatar", "avatar_thumb"):
+                if resolve_asset("probe", kind, code, packs=packs, legacy=legacy,
+                                 series=series) is None:
+                    warnings.append(f"{pack_dir.name}: no {kind} for '{code}' (initials will show)")
+            if entry.get("agent") and resolve_asset("probe", "agent", code, packs=packs,
+                                                    legacy=legacy, series=series) is None:
+                err(f"agent for '{code}' not found in the pack or legacy layout")
+            term = entry["terminal"]
+            for kind in ("logo", "prompt"):
+                if resolve_asset("probe", kind, term, packs=packs, legacy=legacy,
+                                 series=series) is None:
+                    warnings.append(f"{pack_dir.name}: no {kind} for terminal '{term}'")
+        for agent in extra:
+            if resolve_extra_agent(str(series), agent, packs=packs, legacy=legacy) is None:
+                err(f"extra agent '{agent}' not found in the pack or legacy layout")
+    return errors, warnings
+
+
+def validate_all(roots: list[Path] | None = None, only: list[str] | None = None,
+                 check_assets: bool = False,
+                 legacy: list[Path] | None = None) -> tuple[list[str], list[str], int]:
+    """Validate every pack under the roots. Returns (errors, warnings, packs_checked)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    prefixes: dict[str, str] = {}
+    checked = 0
+    wanted = {s.upper() for s in only} if only else None
+    for root in roots if roots is not None else pack_roots():
+        if not root.is_dir():
+            continue
+        for manifest in sorted(root.glob("*/pack.json")):
+            try:
+                data = json.loads(manifest.read_text())
+            except (OSError, ValueError) as exc:
+                errors.append(f"{manifest.parent.name}: unreadable pack.json ({exc})")
+                continue
+            series = data.get("series") if isinstance(data, dict) else None
+            if wanted is not None and series not in wanted:
+                continue
+            checked += 1
+            e, w = validate_pack(manifest.parent, data, check_assets=check_assets, legacy=legacy)
+            errors += e
+            warnings += w
+            leg = data.get("legacy") if isinstance(data, dict) else None
+            prefix = leg.get("team_prefix") if isinstance(leg, dict) else None
+            if isinstance(prefix, str) and isinstance(series, str):
+                if prefix in prefixes and prefixes[prefix] != series:
+                    errors.append(f"{manifest.parent.name}: legacy.team_prefix '{prefix}' "
+                                  f"is also claimed by {prefixes[prefix]}")
+                prefixes.setdefault(prefix, series)
+    return errors, warnings, checked
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────
+
+def _opt(argv: list[str], flag: str) -> Path | None:
+    if flag in argv:
+        i = argv.index(flag)
+        if i + 1 >= len(argv):
+            raise PackError(f"{flag} needs a value")
+        value = argv[i + 1]
+        del argv[i:i + 2]
+        return Path(value)
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmd, args = argv[0], list(argv[1:])
+    try:
+        board, conf = _opt(args, "--board"), _opt(args, "--conf")
+        if cmd == "list":
+            packs = load_packs()
+            if not packs:
+                print("theme_packs: no packs found", file=sys.stderr)
+                return 1
+            for series, (pack_dir, data) in sorted(packs.items()):
+                print(f"{series}\t{data.get('status', '?')}\t{data.get('title', '')}\t{pack_dir}")
+            return 0
+        if cmd == "resolve-theme" and len(args) == 1:
+            series = resolve_theme(args[0], board=board, conf=conf)
+            if series:
+                print(series)
+                return 0
+            return 1
+        if cmd == "asset" and len(args) in (2, 3):
+            team, kind = args[0], args[1]
+            name = args[2] if len(args) == 3 else ""
+            hit = resolve_asset(team, kind, name, board=board, conf=conf)
+            if hit:
+                print(hit)
+                return 0
+            return 1
+        if cmd == "validate":
+            check_assets = "--assets" in args
+            only = [a for a in args if a != "--assets"] or None
+            errors, warnings, checked = validate_all(only=only, check_assets=check_assets)
+            for w in warnings:
+                print(f"WARN  {w}", file=sys.stderr)
+            for e in errors:
+                print(f"ERROR {e}", file=sys.stderr)
+            if checked == 0:
+                print("ERROR no packs found", file=sys.stderr)
+                return 1
+            print(f"{checked} pack(s) checked: {len(errors)} error(s), {len(warnings)} warning(s)")
+            return 1 if errors else 0
+    except PackError as exc:
+        print(f"theme_packs: {exc}", file=sys.stderr)
+        return 2
+    print(f"theme_packs: bad usage: {' '.join(argv)} (see --help)", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
