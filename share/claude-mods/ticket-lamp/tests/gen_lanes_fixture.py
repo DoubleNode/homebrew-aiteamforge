@@ -63,6 +63,21 @@ BACKLOG = [
     item("XACA-9005", "Third lane ticket", ["todo", "todo"]),
     item("XACA-0000", "Ticket named in the XACA-1808 contract", ["completed", "todo"]),
 ]
+
+
+def board_blocked(backlog, blocked):
+    """XACA-2019: the backlog with some tickets marked as kb-block leaves them on the BOARD (status "blocked", blockedBy).
+    `blocked` maps id -> (status, blockedBy); a value the writer never writes (a non-string status, a bare-string blockedBy)
+    is only used by the scenarios marked synthetic."""
+    out = []
+    for it in backlog:
+        it = dict(it)
+        if it["id"] in blocked:
+            it["status"], it["blockedBy"] = blocked[it["id"]]
+        out.append(it)
+    return out
+
+
 PLAN = {"waves": [{"wave": 1, "items": [{"id": "XACA-9001"}, {"id": "XACA-9002"}, {"id": "XACA-9005"}]},
                   {"wave": 2, "items": [{"id": "XACA-9003"}, {"id": "XACA-9004"}]}]}
 
@@ -275,6 +290,51 @@ def build_scenarios(tmp):
     s.assign("XACA-9002")
     s.mutate(lambda o: o["lanes"].reverse())
     put("lanes_out_of_order", s, "lanes stored as [lane 2, lane 1]: drawn in lane-number order", synthetic=True)
+
+    # XACA-2019: a ticket the BOARD says is blocked (kb-block: status "blocked", blockedBy [ids]) whose worker parked, so the
+    # orchestrator wrote STALLED (REL-2026-Q4-073 L2 XACA-1805, blockedBy XACA-2015). The lamp reads "blocked by <id>", not
+    # "stalled !". XACA-9002 is STALLED and NOT blocked on the board: the control that still reads "stalled !".
+    s = Scenario(tmp, "board_blocked_stalled", 3, backlog=board_blocked(BACKLOG, {
+        "XACA-9001": ("blocked", ["XACA-9010"]), "XACA-9005": ("blocked", ["XACA-9010", "XACA-9011"])}))
+    s.assign("XACA-9001")
+    s.assign("XACA-9002")
+    s.assign("XACA-9005")
+    s.state("XACA-9001", "RUNNING")
+    s.state("XACA-9001", "STALLED")
+    s.state("XACA-9002", "RUNNING")
+    s.state("XACA-9002", "STALLED")
+    s.state("XACA-9005", "RUNNING")
+    put("board_blocked_stalled", s, "board-blocked XACA-9001 STALLED (blocked by XACA-9010), not-blocked XACA-9002 STALLED (control), "
+        "board-blocked XACA-9005 RUNNING with two blockers")
+
+    # Board-blocked tickets in stages that keep their own verdict: crashed, a pending question, failed.
+    s = Scenario(tmp, "board_blocked_terminal", 3, backlog=board_blocked(BACKLOG, {
+        "XACA-9001": ("blocked", ["XACA-9010"]), "XACA-9002": ("blocked", ["XACA-9010"]), "XACA-9005": ("blocked", ["XACA-9010"])}))
+    s.assign("XACA-9001")
+    s.assign("XACA-9002")
+    s.assign("XACA-9005")
+    s.state("XACA-9001", "CRASHED")
+    s.state("XACA-9002", "QUESTION_PENDING")
+    s.state("XACA-9005", "FAILED")
+    put("board_blocked_terminal", s, "board-blocked tickets that are CRASHED, QUESTION_PENDING and FAILED keep crashed/question/failed")
+
+    # More blockers than the lane line or the jq cap of 8 can list: the line says "(+9 more)", /ticket lists 8 and "+2 more".
+    s = Scenario(tmp, "board_blocked_many", 2, backlog=board_blocked(BACKLOG, {
+        "XACA-9001": ("blocked", ["XACA-%d" % n for n in range(9101, 9111)])}))
+    s.assign("XACA-9001")
+    s.state("XACA-9001", "STALLED")
+    put("board_blocked_many", s, "board-blocked XACA-9001 STALLED with 10 blockers (more than the jq cap of 8)")
+
+    # Board shapes kb-block never writes: blockedBy a bare string, a mixed list, a non-string status.
+    s = Scenario(tmp, "board_blocked_malformed", 3, backlog=board_blocked(BACKLOG, {
+        "XACA-9001": ("blocked", "XACA-9010"), "XACA-9002": ("blocked", [7, "bad id", "x y", "a b", "c d", "e f", "g h", "i j", "k l", "XACA-9010"]), "XACA-9005": (42, ["XACA-9010"])}))
+    s.assign("XACA-9001")
+    s.assign("XACA-9002")
+    s.assign("XACA-9005")
+    for iid in ("XACA-9001", "XACA-9002", "XACA-9005"):
+        s.state(iid, "STALLED")
+    put("board_blocked_malformed", s, "blockedBy a string (blocked, no id), a mixed list whose only valid id is 10th, behind 8 invalid strings and a number (still found: filtered before the cap), a numeric board status "
+        "(not blocked: stalled as before)", synthetic=True)
 
     # /ticket "open tickets" de-dupe: every open ticket of the release is already a lane's current or in a queue.
     s = Scenario(tmp, "all_open_in_run", 2, backlog=BACKLOG[:5])

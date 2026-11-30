@@ -77,6 +77,9 @@ const TICKET_FILTER = `. as $b
 // (kanban-hooks/release_orchestrator.py: lanes[], maxParallel, activeRunId, closedAt, items{}) and the token block
 // (orchestrator_tokens.py). Nothing here may raise: a jq error would hide the whole release line, so every piece that
 // reads orchestration is wrapped and falls back to "no lanes" / "tok ?". lanes is null when the block is malformed.
+// XACA-2019: lane.current also carries the lane ticket's BOARD status and blockedBy (readable ids only, filtered BEFORE the cap
+// of 8, with blockedByTotal counting every readable id), so a ticket the board says is blocked reads "blocked by <id>" instead
+// of the orchestrator's "stalled". All are null when not readable.
 const RELEASE_FILTER = `. as $b
 | ([$b.releases[]? | select(.id == $id)] | first) as $r
 | if $r == null then {found: false}
@@ -96,8 +99,10 @@ const RELEASE_FILTER = `. as $b
     def item($i): [$b.backlog[]? | select(.id == $i)] | first;
     def title($i): (item($i) | (.title // "") | if type == "string" then . else "" end);
     def subs($i): (item($i) | (.subitems // []) | if type == "array" then [.[] | objects] else [] end);
-    def badcur: {id: null, status: null, stage: null, prNumber: null, title: "", subsDone: 0, subsTotal: 0, tokens: null};
+    def badcur: {id: null, status: null, stage: null, prNumber: null, title: "", subsDone: 0, subsTotal: 0, tokens: null,
+                 boardStatus: null, blockedBy: null, blockedByTotal: null};
     def str: if type == "string" then . else null end;
+    def blocker_id: strings | select(test("^[A-Za-z0-9._-]{1,40}$"));
     def lane_no($k): (.lane | if type == "number" and . >= 1 and . == floor then . else null end) // ($k + 1);
     { found: true, kind: "release", name: ($r.name // ""), short: ($r.shortTitle // ""),
       status: ($r.status // ""), stage: ($r.stage // ""),
@@ -125,7 +130,10 @@ const RELEASE_FILTER = `. as $b
                        prNumber: ($c.prNumber | if type == "number" then . else null end),
                        title: title($cid), subsTotal: (subs($cid) | length),
                        subsDone: ([subs($cid)[] | select(.status == "completed" or .status == "cancelled")] | length),
-                       tokens: tok($cid)} end),
+                       tokens: tok($cid),
+                       boardStatus: (item($cid) | .status? | str),
+                       blockedBy: (item($cid) | .blockedBy? | if type == "array" then [.[] | blocker_id] | .[:8] else null end),
+                       blockedByTotal: (item($cid) | .blockedBy? | if type == "array" then [.[] | blocker_id] | length else null end)} end),
               queueLen: ([($e.queue | if type == "array" then . else [] end)[] | strings] | length),
               queue: [($e.queue | if type == "array" then . else [] end)[] | strings | {id: ., title: title(.)}] | .[:40]})
         end) catch null) end),
@@ -221,8 +229,33 @@ const LANE_UNKNOWN = { text: '?', color: '' }
 const isObj = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x)
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
 
+// XACA-2019: the stages where a board-blocked ticket reads "blocked" instead of the orchestrator's verdict. The orchestrator
+// writes STALLED for a worker that parked on a blocked ticket, and a human reads "stalled !" as a dead worker. Terminal
+// stages (merged, done, cancelled, failed, crashed) keep their own verdict, and so does "question !": a pending question
+// needs a human answer now, which outranks the blocker.
+const BLOCKABLE_STAGES = new Set(['queued', 'dispatching', 'coding', 'review', 'stalled'])
+// A blocker id worth printing: a plain token, no spaces or control characters (it is drawn straight into the line).
+const BLOCKER_ID = /^[A-Za-z0-9._-]{1,40}$/
+
+// The lane ticket's blockers when the BOARD says it is blocked: [] when blocked with no readable blocker id, null when the
+// board does not say blocked (or the field is missing or malformed, which keeps the verdict the lamp drew before XACA-2019).
+export function laneBlockers(cur: unknown): string[] | null {
+  if (!isObj(cur) || cur.boardStatus !== 'blocked') return null
+
+  return Array.isArray(cur.blockedBy) ? cur.blockedBy.filter((b): b is string => typeof b === 'string' && BLOCKER_ID.test(b)) : []
+}
+
+// How many readable blockers the board holds: the jq pass's blockedByTotal (it caps the list at 8), else the list itself.
+export function blockerTotal(cur: unknown, ids: readonly string[]): number {
+  const t = isObj(cur) ? cur.blockedByTotal : undefined
+
+  return isCount(t) && t >= ids.length ? t : ids.length
+}
+
 // One lane's verdict, keyed on the current ticket's stage with its status as a cross-check. Every state carries a word or
 // glyph, so colour is never the only signal. Unknown, unrecognised, mismatched or malformed input is a dim "?".
+// A ticket the board says is blocked, in a BLOCKABLE stage, reads "blocked by <first blocker> [(+N more)] ⊘" (XACA-2019), in AMBER
+// with stalled and question (waiting on a human), not RED, which on a lane means a dead worker (crashed, failed).
 export function laneVerdict(lane: unknown): { text: string; color: string } {
   if (!isObj(lane)) return LANE_UNKNOWN
   const cur = lane.current
@@ -231,6 +264,15 @@ export function laneVerdict(lane: unknown): { text: string; color: string } {
   const { status, stage, prNumber } = cur
   if (typeof status !== 'string' || typeof stage !== 'string') return LANE_UNKNOWN
   if (!Object.prototype.hasOwnProperty.call(LANE_STAGE, status) || LANE_STAGE[status] !== stage) return LANE_UNKNOWN
+  const blockers = laneBlockers(cur)
+  if (blockers !== null && BLOCKABLE_STAGES.has(stage)) {
+    const first = blockers[0]
+    const more = blockerTotal(cur, blockers) - 1
+    // "(+N more)", not a bare "+N": the lane line also shows "+N queued", and a bare count reads as one.
+    const by = first === undefined ? '' : ` by ${first}${more > 0 ? ` (+${more} more)` : ''}`
+
+    return { text: `blocked${by} ⊘`, color: AMBER }
+  }
   switch (stage) {
     case 'coding': return { text: 'implementing', color: BLUE }
     case 'review': return { text: typeof prNumber === 'number' && prNumber > 0 ? `PR #${prNumber} gates` : 'in review', color: BLUE }
@@ -565,6 +607,15 @@ export function laneDetails(v: ReleaseView): string[] {
           out.push(`${head}${typeof cur.id === 'string' ? cur.id : '?'} — ${cur.title || '(no title)'}`)
           const subs = isCount(cur.subsTotal) && cur.subsTotal > 0 ? `   subs ${cur.subsDone}/${cur.subsTotal}` : ''
           out.push(`        ${lv.text}${subs}   ${tokenDetail(cur.tokens)}`)
+          // The blockers (up to 8, then "+N more"), not just the first the lane line has room for (only when the verdict is the
+          // board's "blocked").
+          const blockers = laneBlockers(cur)
+          if (blockers !== null && lv.text.startsWith('blocked')) {
+            const extra = blockerTotal(cur, blockers) - blockers.length
+            out.push(blockers.length > 0
+              ? `        board: blocked by ${blockers.join(', ')}${extra > 0 ? `, +${extra} more` : ''}`
+              : '        board: blocked, no readable blocker id')
+          }
         }
         const n = isCount(l.queueLen) ? l.queueLen : queue.length
         if (n > 0) {

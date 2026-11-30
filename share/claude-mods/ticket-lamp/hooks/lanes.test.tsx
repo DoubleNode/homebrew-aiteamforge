@@ -5,7 +5,7 @@ import { LANES_FIXTURE } from '../tests/lanes.fixture'
 import { RELEASE_BASELINE } from '../tests/release-baseline.snapshot'
 import { switchFiles } from '../tests/switch-fixture'
 import type { SwitchFiles } from '../tests/switch-fixture'
-import { LANE_STAGE, cacheShare, fmtTokens, laneDetails, laneList, laneVerdict, tokenDetail, tokenText } from './register'
+import { LANE_STAGE, blockerTotal, cacheShare, fmtTokens, laneBlockers, laneDetails, laneList, laneVerdict, tokenDetail, tokenText } from './register'
 import type { ReleaseView } from '../types'
 
 // XACA-1786: lane lines under the release line. The fixture is GENERATED from the real writer
@@ -149,6 +149,102 @@ test('unknown, unrecognised or malformed is a dim "?", never green, never a chec
     expect(got.text).not.toMatch(/✓/)
     expect(got.color).not.toBe('success')
   }
+})
+
+// ---------------------------------------------------------------- XACA-2019: board-blocked lane tickets
+const BLOCKED_IN = ['queued', 'dispatching', 'coding', 'review', 'stalled']
+const KEEPS_OWN = ['merged', 'done', 'cancelled', 'failed', 'crashed', 'question']
+
+test('a board-blocked ticket reads "blocked by <id> ⊘" in every non-terminal stage, amber (waiting, not dead), never green or ✓', async () => {
+  const statusOf = new Map(Object.entries(stageOf).map(([status, stage]) => [stage, status]))
+  for (const stage of BLOCKED_IN) {
+    const got = laneVerdict(lane(statusOf.get(stage)!, stage, { boardStatus: 'blocked', blockedBy: ['XACA-2015'] }))
+    expect(got, stage).toEqual({ text: 'blocked by XACA-2015 ⊘', color: 'warning' })
+    expect(got.text).not.toMatch(/stalled|✓/)
+  }
+  // every writer stage is either blockable or deliberately keeps its own verdict (a new stage must be classified)
+  expect([...BLOCKED_IN, ...KEEPS_OWN, 'unknown'].sort()).toEqual([...new Set(Object.values(stageOf))].sort())
+})
+
+test('terminal stages and a pending question keep their own verdict on a board-blocked ticket', async () => {
+  for (const [status, stage] of Object.entries(stageOf)) {
+    if (!KEEPS_OWN.includes(stage)) continue
+    const plain = laneVerdict(lane(status, stage))
+    expect(laneVerdict(lane(status, stage, { boardStatus: 'blocked', blockedBy: ['XACA-2015'] })), `${status}/${stage}`).toEqual(plain)
+  }
+})
+
+test('blocker ids: first one plus "(+N more)", invalid entries dropped, none readable is a bare "blocked ⊘"', async () => {
+  const v = (blockedBy: unknown, blockedByTotal?: unknown) =>
+    laneVerdict(lane('STALLED', 'stalled', { boardStatus: 'blocked', blockedBy, blockedByTotal })).text
+  expect(v(['XACA-0283', 'XACA-1180'])).toBe('blocked by XACA-0283 (+1 more) ⊘')
+  // the jq pass caps the list at 8 and sends the real total; a bad or smaller total falls back to the list length
+  expect(v(['A-1', 'A-2'], 12)).toBe('blocked by A-1 (+11 more) ⊘')
+  for (const bad of [1, -3, 2.5, '12', null]) expect(v(['A-1', 'A-2'], bad), String(bad)).toBe('blocked by A-1 (+1 more) ⊘')
+  expect(blockerTotal({ blockedByTotal: 12 }, ['A-1'])).toBe(12)
+  expect(v([7, 'bad id', '\u001b[31m', '', 'XACA-1180'])).toBe('blocked by XACA-1180 ⊘')
+  for (const none of [[], null, undefined, 'XACA-2015', {}, [3]]) expect(v(none), JSON.stringify(none)).toBe('blocked ⊘')
+  expect(laneBlockers({ boardStatus: 'blocked', blockedBy: ['A-1', 'x y'] })).toEqual(['A-1'])
+  expect(laneBlockers({ boardStatus: 'in_progress', blockedBy: ['A-1'] })).toBeNull()
+})
+
+test('missing or malformed board status keeps today\'s verdict; a malformed lane is still "?" even when blocked', async () => {
+  for (const boardStatus of [undefined, null, 42, 'Blocked', 'in_progress', ['blocked']]) {
+    expect(laneVerdict(lane('STALLED', 'stalled', { boardStatus, blockedBy: ['XACA-2015'] })).text, String(boardStatus)).toBe('stalled !')
+  }
+  for (const bad of [lane('WARP_CORE_BREACH', 'teleporting'), lane('STALLED', 'coding'), lane('UNKNOWN', 'unknown')]) {
+    bad.current = { ...bad.current, boardStatus: 'blocked', blockedBy: ['XACA-2015'] } as typeof bad.current
+    expect(laneVerdict(bad)).toEqual({ text: '?', color: '' })
+  }
+})
+
+test('the REAL jq pass carries board status and blockedBy into lane.current (fixture from the writer)', async () => {
+  const cur = (name: string) => (view(name).lanes as Json[]).map(l => [l.current.id, l.current.boardStatus, l.current.blockedBy])
+  expect(cur('board_blocked_stalled')).toEqual([
+    ['XACA-9001', 'blocked', ['XACA-9010']], ['XACA-9002', 'in_progress', null], ['XACA-9005', 'blocked', ['XACA-9010', 'XACA-9011']],
+  ])
+  expect(cur('board_blocked_malformed')).toEqual([
+    ['XACA-9001', 'blocked', null], ['XACA-9002', 'blocked', ['XACA-9010']], ['XACA-9005', null, ['XACA-9010']],
+  ])
+  // the valid id is 10th on the board, behind a number and 8 invalid strings: jq filters BEFORE the cap of 8, so it is not lost
+  expect((view('board_blocked_malformed').lanes as Json[])[1].current.blockedByTotal).toBe(1)
+  expect((view('board_blocked_many').lanes as Json[])[0].current).toEqual(expect.objectContaining({
+    blockedBy: ['XACA-9101', 'XACA-9102', 'XACA-9103', 'XACA-9104', 'XACA-9105', 'XACA-9106', 'XACA-9107', 'XACA-9108'], blockedByTotal: 10,
+  }))
+  const verdicts = (name: string) => laneList(view(name)).map(l => laneVerdict(l).text)
+  expect(verdicts('board_blocked_stalled')).toEqual(['blocked by XACA-9010 ⊘', 'stalled !', 'blocked by XACA-9010 (+1 more) ⊘'])
+  expect(verdicts('board_blocked_many')).toEqual(['blocked by XACA-9101 (+9 more) ⊘', 'idle'])
+  expect(verdicts('board_blocked_terminal')).toEqual(['crashed ✗', 'question !', 'failed ✗'])
+  expect(verdicts('board_blocked_malformed')).toEqual(['blocked ⊘', 'blocked by XACA-9010 ⊘', 'stalled !'])
+})
+
+test('lane lines draw a board-blocked STALLED ticket as blocked with its blocker, not stalled', async ($, on) => {
+  const d = rig(on, $)
+  const rows = (await d(asShown(view('board_blocked_stalled')))).lines.slice(1).map(textOf)
+  expect(rows).toHaveLength(3)
+  expect(rows[0]).toContain(' ├ L1 XACA-9001 · blocked by XACA-9010 ⊘ · subs 3/5')
+  expect(rows[0]).not.toContain('stalled')
+  expect(rows[1]).toContain('L2 XACA-9002 · stalled !')
+  expect(rows[2]).toContain(' └ L3 XACA-9005 · blocked by XACA-9010 (+1 more) ⊘')
+  // "(+1 more)" blockers and "+N queued" never read alike
+  expect(rows[2]).not.toMatch(/⊘.*\+1(?! more)/)
+})
+
+test('/ticket lane details list the blockers of a board-blocked lane ticket, then "+N more" past the cap', async () => {
+  const text = laneDetails(view('board_blocked_stalled')).join('\n')
+  expect(text).toContain('        blocked by XACA-9010 ⊘   subs 3/5')
+  expect(text).toContain('        board: blocked by XACA-9010\n')
+  expect(text).toContain('        board: blocked by XACA-9010, XACA-9011')
+  expect(text).toContain('        stalled !   subs 1/3')
+  expect(text.match(/board: blocked/g)).toHaveLength(2)
+  const odd = laneDetails(view('board_blocked_malformed')).join('\n')
+  expect(odd).toContain('board: blocked, no readable blocker id')
+  const many = laneDetails(view('board_blocked_many')).join('\n')
+  expect(many).toContain('board: blocked by XACA-9101, XACA-9102, XACA-9103, XACA-9104, XACA-9105, XACA-9106, XACA-9107, XACA-9108, +2 more')
+  expect(odd).toContain('board: blocked by XACA-9010')
+  expect(odd).not.toContain('bad id')
+  // a blocked ticket that keeps its own verdict (crashed, question, failed) gets no "board: blocked" line
+  expect(laneDetails(view('board_blocked_terminal')).join('\n')).not.toContain('board: blocked')
 })
 
 test('every lane the REAL writer produced gets a real verdict; only deliberately corrupted ones are "?"', async () => {

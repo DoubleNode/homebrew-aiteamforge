@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2019 ticket-lamp lane shows a board-blocked ticket as blocked, not stalled
+- Tap files updated in this publish: `share/claude-mods/ticket-lamp/README.md`,`share/claude-mods/ticket-lamp/hooks/lanes.test.tsx` `share/claude-mods/ticket-lamp/hooks/register.tsx`,`share/claude-mods/ticket-lamp/tests/gen_lanes_fixture.py` `share/claude-mods/ticket-lamp/tests/lanes.fixture.json`,`share/claude-mods/ticket-lamp/tests/lanes.fixture.ts` `share/claude-mods/ticket-lamp/types/index.d.ts`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2016 P4a - LCARS, agent panel and kb-init-team read crew art from theme packs
 - Tap files updated in this publish: `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_xaca2016_pack_images.py` `share/scripts/agent-panel-display.sh`,`share/scripts/display-agent-avatar.sh` `share/scripts/kb-init-team`,`share/scripts/kb-theme` `share/scripts/theme_packs.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2014 P2a - remove the Main Event client configuration layer (manifests, board_settings, timepad, transfer channel)

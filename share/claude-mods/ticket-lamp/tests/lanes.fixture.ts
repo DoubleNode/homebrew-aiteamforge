@@ -257,7 +257,10 @@ export const LANES_FIXTURE = {
               "tokens": {
                 "total": 1206200,
                 "cacheRead": 1000000
-              }
+              },
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -282,7 +285,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -437,7 +443,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -462,7 +471,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -626,7 +638,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -647,7 +662,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -668,7 +686,10 @@ export const LANES_FIXTURE = {
               "title": "Third lane ticket",
               "subsTotal": 2,
               "subsDone": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -874,7 +895,10 @@ export const LANES_FIXTURE = {
               "tokens": {
                 "total": 1115,
                 "cacheRead": 1000
-              }
+              },
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -1233,7 +1257,10 @@ export const LANES_FIXTURE = {
               "tokens": {
                 "total": 1115,
                 "cacheRead": 1000
-              }
+              },
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -1381,7 +1408,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 3,
             "queue": [
@@ -1410,7 +1440,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -1569,7 +1602,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -1590,7 +1626,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -1611,7 +1650,10 @@ export const LANES_FIXTURE = {
               "title": "Third lane ticket",
               "subsTotal": 2,
               "subsDone": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -1794,7 +1836,10 @@ export const LANES_FIXTURE = {
               "title": "Third lane ticket",
               "subsTotal": 2,
               "subsDone": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -1977,7 +2022,10 @@ export const LANES_FIXTURE = {
               "title": "Third lane ticket",
               "subsTotal": 2,
               "subsDone": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -2160,7 +2208,10 @@ export const LANES_FIXTURE = {
               "title": "Third lane ticket",
               "subsTotal": 2,
               "subsDone": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -2343,7 +2394,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 0,
             "queue": []
@@ -2487,7 +2541,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -2648,7 +2705,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -2836,7 +2896,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -3001,7 +3064,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -3026,7 +3092,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -3180,7 +3249,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -3205,7 +3277,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -3214,6 +3289,833 @@ export const LANES_FIXTURE = {
                 "title": "Queued ticket behind lane one"
               }
             ]
+          }
+        ],
+        "finished": []
+      }
+    },
+    "board_blocked_stalled": {
+      "note": "board-blocked XACA-9001 STALLED (blocked by XACA-9010), not-blocked XACA-9002 STALLED (control), board-blocked XACA-9005 RUNNING with two blockers",
+      "synthetic": false,
+      "orchestration": {
+        "activeRunId": "RUN-REL-2026-Q4-070-20261113T193800",
+        "startedAt": "2026-11-13T19:38:00.000Z",
+        "coordinator": "academy:picard",
+        "maxParallel": 3,
+        "waves": [
+          [
+            "XACA-9001",
+            "XACA-9002",
+            "XACA-9005"
+          ],
+          [
+            "XACA-9003",
+            "XACA-9004"
+          ]
+        ],
+        "lanes": [
+          {
+            "lane": 1,
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:50.000Z",
+            "queue": [
+              "XACA-9003"
+            ]
+          },
+          {
+            "lane": 2,
+            "current": {
+              "id": "XACA-9002",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:39:10.000Z",
+            "queue": [
+              "XACA-9004"
+            ]
+          },
+          {
+            "lane": 3,
+            "current": {
+              "id": "XACA-9005",
+              "status": "RUNNING",
+              "stage": "coding",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:39:20.000Z",
+            "queue": []
+          }
+        ],
+        "items": {
+          "XACA-9001": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:38:50.000Z"
+          },
+          "XACA-9002": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:39:10.000Z"
+          },
+          "XACA-9005": {
+            "terminal": null,
+            "state": "RUNNING",
+            "since": "2026-11-13T19:39:20.000Z"
+          },
+          "XACA-9003": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9004": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          }
+        }
+      },
+      "view": {
+        "found": true,
+        "kind": "release",
+        "name": "",
+        "short": "",
+        "status": "",
+        "stage": "",
+        "platforms": [],
+        "version": "",
+        "target": "",
+        "branch": "",
+        "archived": false,
+        "tickets": {
+          "completed": 0,
+          "cancelled": 0,
+          "total": 6
+        },
+        "open": [
+          {
+            "id": "XACA-9001",
+            "title": "Lane one ticket: wire the gates",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9002",
+            "title": "Lane two ticket: ask a question",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9003",
+            "title": "Queued ticket behind lane one",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9004",
+            "title": "Queued ticket behind lane two",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9005",
+            "title": "Third lane ticket",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-0000",
+            "title": "Ticket named in the XACA-1808 contract",
+            "status": "in_progress"
+          }
+        ],
+        "runActive": true,
+        "maxParallel": 3,
+        "runTok": null,
+        "lanes": [
+          {
+            "lane": 1,
+            "since": "2026-11-13T19:38:50.000Z",
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Lane one ticket: wire the gates",
+              "subsTotal": 5,
+              "subsDone": 3,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9003",
+                "title": "Queued ticket behind lane one"
+              }
+            ]
+          },
+          {
+            "lane": 2,
+            "since": "2026-11-13T19:39:10.000Z",
+            "current": {
+              "id": "XACA-9002",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Lane two ticket: ask a question",
+              "subsTotal": 3,
+              "subsDone": 1,
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9004",
+                "title": "Queued ticket behind lane two"
+              }
+            ]
+          },
+          {
+            "lane": 3,
+            "since": "2026-11-13T19:39:20.000Z",
+            "current": {
+              "id": "XACA-9005",
+              "status": "RUNNING",
+              "stage": "coding",
+              "prNumber": null,
+              "title": "Third lane ticket",
+              "subsTotal": 2,
+              "subsDone": 0,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010",
+                "XACA-9011"
+              ],
+              "blockedByTotal": 2
+            },
+            "queueLen": 0,
+            "queue": []
+          }
+        ],
+        "finished": []
+      }
+    },
+    "board_blocked_terminal": {
+      "note": "board-blocked tickets that are CRASHED, QUESTION_PENDING and FAILED keep crashed/question/failed",
+      "synthetic": false,
+      "orchestration": {
+        "activeRunId": "RUN-REL-2026-Q4-070-20261113T193800",
+        "startedAt": "2026-11-13T19:38:00.000Z",
+        "coordinator": "academy:picard",
+        "maxParallel": 3,
+        "waves": [
+          [
+            "XACA-9001",
+            "XACA-9002",
+            "XACA-9005"
+          ],
+          [
+            "XACA-9003",
+            "XACA-9004"
+          ]
+        ],
+        "lanes": [
+          {
+            "lane": 1,
+            "current": {
+              "id": "XACA-9001",
+              "status": "CRASHED",
+              "stage": "crashed",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:40.000Z",
+            "queue": [
+              "XACA-9003"
+            ]
+          },
+          {
+            "lane": 2,
+            "current": {
+              "id": "XACA-9002",
+              "status": "QUESTION_PENDING",
+              "stage": "question",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:50.000Z",
+            "queue": [
+              "XACA-9004"
+            ]
+          },
+          {
+            "lane": 3,
+            "current": {
+              "id": "XACA-9005",
+              "status": "FAILED",
+              "stage": "failed",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:39:00.000Z",
+            "queue": []
+          }
+        ],
+        "items": {
+          "XACA-9001": {
+            "terminal": null,
+            "state": "CRASHED",
+            "since": "2026-11-13T19:38:40.000Z"
+          },
+          "XACA-9002": {
+            "terminal": null,
+            "state": "QUESTION_PENDING",
+            "since": "2026-11-13T19:38:50.000Z"
+          },
+          "XACA-9005": {
+            "terminal": null,
+            "state": "FAILED",
+            "since": "2026-11-13T19:39:00.000Z"
+          },
+          "XACA-9003": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9004": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          }
+        }
+      },
+      "view": {
+        "found": true,
+        "kind": "release",
+        "name": "",
+        "short": "",
+        "status": "",
+        "stage": "",
+        "platforms": [],
+        "version": "",
+        "target": "",
+        "branch": "",
+        "archived": false,
+        "tickets": {
+          "completed": 0,
+          "cancelled": 0,
+          "total": 6
+        },
+        "open": [
+          {
+            "id": "XACA-9001",
+            "title": "Lane one ticket: wire the gates",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9002",
+            "title": "Lane two ticket: ask a question",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9003",
+            "title": "Queued ticket behind lane one",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9004",
+            "title": "Queued ticket behind lane two",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9005",
+            "title": "Third lane ticket",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-0000",
+            "title": "Ticket named in the XACA-1808 contract",
+            "status": "in_progress"
+          }
+        ],
+        "runActive": true,
+        "maxParallel": 3,
+        "runTok": null,
+        "lanes": [
+          {
+            "lane": 1,
+            "since": "2026-11-13T19:38:40.000Z",
+            "current": {
+              "id": "XACA-9001",
+              "status": "CRASHED",
+              "stage": "crashed",
+              "prNumber": null,
+              "title": "Lane one ticket: wire the gates",
+              "subsTotal": 5,
+              "subsDone": 3,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9003",
+                "title": "Queued ticket behind lane one"
+              }
+            ]
+          },
+          {
+            "lane": 2,
+            "since": "2026-11-13T19:38:50.000Z",
+            "current": {
+              "id": "XACA-9002",
+              "status": "QUESTION_PENDING",
+              "stage": "question",
+              "prNumber": null,
+              "title": "Lane two ticket: ask a question",
+              "subsTotal": 3,
+              "subsDone": 1,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9004",
+                "title": "Queued ticket behind lane two"
+              }
+            ]
+          },
+          {
+            "lane": 3,
+            "since": "2026-11-13T19:39:00.000Z",
+            "current": {
+              "id": "XACA-9005",
+              "status": "FAILED",
+              "stage": "failed",
+              "prNumber": null,
+              "title": "Third lane ticket",
+              "subsTotal": 2,
+              "subsDone": 0,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 0,
+            "queue": []
+          }
+        ],
+        "finished": []
+      }
+    },
+    "board_blocked_many": {
+      "note": "board-blocked XACA-9001 STALLED with 10 blockers (more than the jq cap of 8)",
+      "synthetic": false,
+      "orchestration": {
+        "activeRunId": "RUN-REL-2026-Q4-070-20261113T193800",
+        "startedAt": "2026-11-13T19:38:00.000Z",
+        "coordinator": "academy:picard",
+        "maxParallel": 2,
+        "waves": [
+          [
+            "XACA-9001",
+            "XACA-9002",
+            "XACA-9005"
+          ],
+          [
+            "XACA-9003",
+            "XACA-9004"
+          ]
+        ],
+        "lanes": [
+          {
+            "lane": 1,
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:20.000Z",
+            "queue": [
+              "XACA-9005",
+              "XACA-9004"
+            ]
+          },
+          {
+            "lane": 2,
+            "current": null,
+            "since": "2026-11-13T19:38:00.000Z",
+            "queue": [
+              "XACA-9002",
+              "XACA-9003"
+            ]
+          }
+        ],
+        "items": {
+          "XACA-9001": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:38:20.000Z"
+          },
+          "XACA-9002": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9005": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9003": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9004": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          }
+        }
+      },
+      "view": {
+        "found": true,
+        "kind": "release",
+        "name": "",
+        "short": "",
+        "status": "",
+        "stage": "",
+        "platforms": [],
+        "version": "",
+        "target": "",
+        "branch": "",
+        "archived": false,
+        "tickets": {
+          "completed": 0,
+          "cancelled": 0,
+          "total": 6
+        },
+        "open": [
+          {
+            "id": "XACA-9001",
+            "title": "Lane one ticket: wire the gates",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9002",
+            "title": "Lane two ticket: ask a question",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9003",
+            "title": "Queued ticket behind lane one",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9004",
+            "title": "Queued ticket behind lane two",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9005",
+            "title": "Third lane ticket",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-0000",
+            "title": "Ticket named in the XACA-1808 contract",
+            "status": "in_progress"
+          }
+        ],
+        "runActive": true,
+        "maxParallel": 2,
+        "runTok": null,
+        "lanes": [
+          {
+            "lane": 1,
+            "since": "2026-11-13T19:38:20.000Z",
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Lane one ticket: wire the gates",
+              "subsTotal": 5,
+              "subsDone": 3,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9101",
+                "XACA-9102",
+                "XACA-9103",
+                "XACA-9104",
+                "XACA-9105",
+                "XACA-9106",
+                "XACA-9107",
+                "XACA-9108"
+              ],
+              "blockedByTotal": 10
+            },
+            "queueLen": 2,
+            "queue": [
+              {
+                "id": "XACA-9005",
+                "title": "Third lane ticket"
+              },
+              {
+                "id": "XACA-9004",
+                "title": "Queued ticket behind lane two"
+              }
+            ]
+          },
+          {
+            "lane": 2,
+            "since": "2026-11-13T19:38:00.000Z",
+            "current": null,
+            "queueLen": 2,
+            "queue": [
+              {
+                "id": "XACA-9002",
+                "title": "Lane two ticket: ask a question"
+              },
+              {
+                "id": "XACA-9003",
+                "title": "Queued ticket behind lane one"
+              }
+            ]
+          }
+        ],
+        "finished": []
+      }
+    },
+    "board_blocked_malformed": {
+      "note": "blockedBy a string (blocked, no id), a mixed list whose only valid id is 10th, behind 8 invalid strings and a number (still found: filtered before the cap), a numeric board status (not blocked: stalled as before)",
+      "synthetic": true,
+      "orchestration": {
+        "activeRunId": "RUN-REL-2026-Q4-070-20261113T193800",
+        "startedAt": "2026-11-13T19:38:00.000Z",
+        "coordinator": "academy:picard",
+        "maxParallel": 3,
+        "waves": [
+          [
+            "XACA-9001",
+            "XACA-9002",
+            "XACA-9005"
+          ],
+          [
+            "XACA-9003",
+            "XACA-9004"
+          ]
+        ],
+        "lanes": [
+          {
+            "lane": 1,
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:40.000Z",
+            "queue": [
+              "XACA-9003"
+            ]
+          },
+          {
+            "lane": 2,
+            "current": {
+              "id": "XACA-9002",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:38:50.000Z",
+            "queue": [
+              "XACA-9004"
+            ]
+          },
+          {
+            "lane": 3,
+            "current": {
+              "id": "XACA-9005",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null
+            },
+            "since": "2026-11-13T19:39:00.000Z",
+            "queue": []
+          }
+        ],
+        "items": {
+          "XACA-9001": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:38:40.000Z"
+          },
+          "XACA-9002": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:38:50.000Z"
+          },
+          "XACA-9005": {
+            "terminal": null,
+            "state": "STALLED",
+            "since": "2026-11-13T19:39:00.000Z"
+          },
+          "XACA-9003": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          },
+          "XACA-9004": {
+            "terminal": null,
+            "state": "QUEUED",
+            "since": "2026-11-13T19:38:00.000Z"
+          }
+        }
+      },
+      "view": {
+        "found": true,
+        "kind": "release",
+        "name": "",
+        "short": "",
+        "status": "",
+        "stage": "",
+        "platforms": [],
+        "version": "",
+        "target": "",
+        "branch": "",
+        "archived": false,
+        "tickets": {
+          "completed": 0,
+          "cancelled": 0,
+          "total": 6
+        },
+        "open": [
+          {
+            "id": "XACA-9001",
+            "title": "Lane one ticket: wire the gates",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9002",
+            "title": "Lane two ticket: ask a question",
+            "status": "blocked"
+          },
+          {
+            "id": "XACA-9003",
+            "title": "Queued ticket behind lane one",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9004",
+            "title": "Queued ticket behind lane two",
+            "status": "in_progress"
+          },
+          {
+            "id": "XACA-9005",
+            "title": "Third lane ticket",
+            "status": 42
+          },
+          {
+            "id": "XACA-0000",
+            "title": "Ticket named in the XACA-1808 contract",
+            "status": "in_progress"
+          }
+        ],
+        "runActive": true,
+        "maxParallel": 3,
+        "runTok": null,
+        "lanes": [
+          {
+            "lane": 1,
+            "since": "2026-11-13T19:38:40.000Z",
+            "current": {
+              "id": "XACA-9001",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Lane one ticket: wire the gates",
+              "subsTotal": 5,
+              "subsDone": 3,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": null,
+              "blockedByTotal": null
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9003",
+                "title": "Queued ticket behind lane one"
+              }
+            ]
+          },
+          {
+            "lane": 2,
+            "since": "2026-11-13T19:38:50.000Z",
+            "current": {
+              "id": "XACA-9002",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Lane two ticket: ask a question",
+              "subsTotal": 3,
+              "subsDone": 1,
+              "tokens": null,
+              "boardStatus": "blocked",
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 1,
+            "queue": [
+              {
+                "id": "XACA-9004",
+                "title": "Queued ticket behind lane two"
+              }
+            ]
+          },
+          {
+            "lane": 3,
+            "since": "2026-11-13T19:39:00.000Z",
+            "current": {
+              "id": "XACA-9005",
+              "status": "STALLED",
+              "stage": "stalled",
+              "prNumber": null,
+              "title": "Third lane ticket",
+              "subsTotal": 2,
+              "subsDone": 0,
+              "tokens": null,
+              "boardStatus": null,
+              "blockedBy": [
+                "XACA-9010"
+              ],
+              "blockedByTotal": 1
+            },
+            "queueLen": 0,
+            "queue": []
           }
         ],
         "finished": []
@@ -3354,7 +4256,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -3379,7 +4284,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -3633,7 +4541,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -3797,7 +4708,10 @@ export const LANES_FIXTURE = {
               "title": "",
               "subsDone": 0,
               "subsTotal": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": null,
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 3,
             "queue": [
@@ -3826,7 +4740,10 @@ export const LANES_FIXTURE = {
               "title": "",
               "subsDone": 0,
               "subsTotal": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": null,
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -3976,7 +4893,10 @@ export const LANES_FIXTURE = {
               "title": "",
               "subsDone": 0,
               "subsTotal": 0,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": null,
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 3,
             "queue": [
@@ -4177,7 +5097,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": "?"
+              "tokens": "?",
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [
@@ -4202,7 +5125,10 @@ export const LANES_FIXTURE = {
               "title": "Lane two ticket: ask a question",
               "subsTotal": 3,
               "subsDone": 1,
-              "tokens": null
+              "tokens": null,
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 1,
             "queue": [
@@ -4356,7 +5282,10 @@ export const LANES_FIXTURE = {
               "title": "Lane one ticket: wire the gates",
               "subsTotal": 5,
               "subsDone": 3,
-              "tokens": "?"
+              "tokens": "?",
+              "boardStatus": "in_progress",
+              "blockedBy": null,
+              "blockedByTotal": null
             },
             "queueLen": 2,
             "queue": [

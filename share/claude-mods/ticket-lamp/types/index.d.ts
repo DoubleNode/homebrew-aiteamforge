@@ -37,6 +37,13 @@ export type LaneCurrent = {
   subsDone: number
   subsTotal: number
   tokens: Tok
+  // XACA-2019: the ticket's status and blockedBy on the BOARD (backlog[]), not the orchestrator's. A board-blocked ticket in a
+  // non-terminal stage reads "blocked by <id>" rather than "stalled". null when not a string / not an array (absent in
+  // views stored before XACA-2019, which keep the old verdict).
+  boardStatus?: string | null
+  blockedBy?: string[] | null
+  // Every readable blocker id on the board; blockedBy holds the first 8 of them.
+  blockedByTotal?: number | null
 }
 
 export type QueuedTicket = { id: string; title: string }
