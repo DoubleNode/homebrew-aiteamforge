@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2016 P4a - LCARS, agent panel and kb-init-team read crew art from theme packs
+- Tap files updated in this publish: `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_xaca2016_pack_images.py` `share/scripts/agent-panel-display.sh`,`share/scripts/display-agent-avatar.sh` `share/scripts/kb-init-team`,`share/scripts/kb-theme` `share/scripts/theme_packs.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2014 P2a - remove the Main Event client configuration layer (manifests, board_settings, timepad, transfer channel)
 - Tap files updated in this publish: `share/kanban-hooks/board_settings.json`,`share/kanban-hooks/test_board_settings_1083.py` `share/kanban-hooks/test_timepad_0619.py`,`share/kanban-hooks/timepad_config.json` `share/kanban-hooks/timepad_config.py`,`share/lcars-ui/server.py` `share/lcars-ui/team_transfer/channels.py`,`share/lcars-ui/team_transfer/config/CHANNELS.md` (+8 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1802 P1 - series theme pack manifests, resolver and tap mapping (manifest-only)

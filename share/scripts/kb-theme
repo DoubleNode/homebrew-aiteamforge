@@ -913,21 +913,22 @@ def run_transaction(team: Team, op_name: str, ops: List[Dict[str, Any]],
             "changed": changed, "backupId": backup["id"], "pruned": pruned, **meta}
 
 
-# Which parts of a re-theme take effect when (coordinator decision
-# 2026-11-29, "board-only"). kb-theme writes ONLY the board; the pending
-# effects arrive when the XACA-1802 P4 resolve_theme() consumers read
-# board theme.series. P4 must turn on the end-to-end check named here.
+# Which parts of a re-theme take effect when. kb-theme writes ONLY the board
+# (coordinator decision 2026-11-29, "board-only"); everything below follows
+# board theme.series at read time. XACA-2016 (P4a) wired LCARS serve_image,
+# display-agent-avatar.sh and agent-panel-display.sh to the bound pack; the
+# end-to-end proof is test_rethemed_team_* in tests/test_xaca1803_kb_theme.py.
 LIVE_EFFECTS = ["LCARS header (subtitle, location)",
-                "crew name, title and avatar codename per terminal slot (developer, role, avatar)"]
+                "crew name, title and avatar codename per terminal slot (developer, role, avatar)",
+                "LCARS avatars and terminal logos, terminal avatar and agent panel (served from the pack)"]
 # Per-slot board keys a re-theme rebinds. `developer` is what LCARS shows and
-# what the P4 pack lookup joins on (contract 3.4: pack.terminals[].developer);
+# what the pack lookup joins on (contract 3.4: pack.terminals[].developer);
 # `avatar` is the codename LCARS serves the image by; `role` is the slot title,
 # set from the pack's display role when it has one. color stays put.
 SLOT_CREW_KEYS = ("developer", "role", "avatar")
-PENDING_P4_EFFECTS = ["avatars", "terminal logos", "persona agent files"]
-PENDING_P4_CHECK = ("XACA-1802-P4: end-to-end check that LCARS serve_image, "
-                    "display-agent-avatar.sh and kb-sync-personas follow board theme.series "
-                    "after kb-theme apply/revert")
+# Still pending: kb-sync-personas does not read board theme.series yet
+# (XACA-1802 P4b, XACA-2016-007).
+PENDING_P4_EFFECTS = ["persona agent files"]
 
 
 def board_op_for(team: Team, series: str, previous: Optional[str], subtitle: str, ship: str,
@@ -1021,8 +1022,8 @@ def _confirm(args: argparse.Namespace, what: str) -> None:
 
 def _effects_lines() -> List[str]:
     return [f"live now:          {', '.join(LIVE_EFFECTS)}",
-            f"waits on XACA-1802 P4: {', '.join(PENDING_P4_EFFECTS)} "
-            "(served from the pack once LCARS/scripts read board theme.series)"]
+            f"waits on XACA-1802 P4b: {', '.join(PENDING_P4_EFFECTS)} "
+            "(kb-sync-personas does not read board theme.series yet)"]
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -1082,6 +1083,8 @@ def _report(args: argparse.Namespace, result: Dict[str, Any]) -> None:
         lines.append(f"backup: {result['backupId']}  (undo: kb-theme revert {result['team']} "
                      f"--backup {result['backupId']})")
         lines.append("LCARS: the header updates on its next poll; Shift-Reload drops cached images.")
+        lines.append("Terminal: the agent panel shows the new crew on its next redraw; "
+                     "restart a pane to refresh its avatar.")
     lines += _effects_lines()
     if result.get("mapping"):
         lines.append("slots: " + ", ".join(f"{s}={c}" for s, c in result["mapping"].items()))

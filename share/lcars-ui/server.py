@@ -4347,6 +4347,88 @@ CONFIG_DIR = Path.home() / "dev-team" / "config"
 SESSION_NAME = os.environ.get("LCARS_SESSION_NAME", "lcars")
 LCARS_TEAM = os.environ.get("LCARS_TEAM", "").strip()
 
+# ---------------------------------------------------------------------------
+# XACA-2016 (XACA-1802 P4a): theme packs. scripts/theme_packs.py is the one
+# place that knows how a team binds to a series pack and where a pack keeps
+# its avatars/logos. LCARS loads it lazily and OPTIONALLY: an install that
+# lacks it (or a broken copy) disables the pack path and serve_image() /
+# serve_kanban_data() behave exactly as before. Never a 500.
+#
+# Loaded by file path under a private module name, not via sys.path: scripts/
+# holds dozens of modules and putting it on sys.path could shadow imports.
+# Order: the scripts/ dir beside this server.py's lcars-ui (a physical fact,
+# same reason _image_candidate_roots() checks UI_DIR first: $AITEAMFORGE_DIR
+# can be a leaked test sandbox), its resolve()d twin (symlinked lcars-ui), then
+# $AITEAMFORGE_DIR/scripts. Keyed on __file__, not UI_DIR, so a test patching
+# UI_DIR cannot cache "unavailable" for the whole process.
+# ---------------------------------------------------------------------------
+_THEME_PACKS_UNLOADED = object()
+_THEME_PACKS_MOD = _THEME_PACKS_UNLOADED   # module | None (None = unavailable)
+_THEME_PACKS_LOCK = threading.Lock()
+_THEME_PACKS_CACHE = {"sig": None, "packs": None}   # load_packs() result, keyed on pack.json stats
+
+
+def _load_theme_packs_module():
+    """scripts/theme_packs.py as a module, or None if no usable copy exists."""
+    global _THEME_PACKS_MOD
+    mod = _THEME_PACKS_MOD
+    if mod is not _THEME_PACKS_UNLOADED:
+        return mod
+    with _THEME_PACKS_LOCK:
+        if _THEME_PACKS_MOD is not _THEME_PACKS_UNLOADED:
+            return _THEME_PACKS_MOD
+        import importlib.util
+        here = Path(__file__).absolute().parent.parent   # == UI_DIR.parent, unpatchable
+        dirs = [here / "scripts"]
+        try:
+            dirs.append(Path(__file__).resolve().parent.parent / "scripts")
+        except (OSError, RuntimeError):
+            pass
+        env_dir = os.environ.get("AITEAMFORGE_DIR")
+        if env_dir:
+            dirs.append(Path(env_dir).expanduser() / "scripts")
+        loaded = None
+        for d in dirs:
+            candidate = d / "theme_packs.py"
+            try:
+                if not candidate.is_file():
+                    continue
+                spec = importlib.util.spec_from_file_location("_lcars_theme_packs", candidate)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                if all(hasattr(module, fn) for fn in
+                       ("resolve_asset", "resolve_theme", "load_packs", "pack_roots")):
+                    loaded = module
+                    break
+            except Exception as exc:  # a broken copy disables packs, never the server
+                print(f"[LCARS] WARNING: theme_packs unavailable ({type(exc).__name__}); "
+                      f"serving legacy image layout only", file=sys.stderr)
+        _THEME_PACKS_MOD = loaded
+        return loaded
+
+
+def _cached_theme_packs(tp, roots):
+    """tp.load_packs(roots), re-parsed only when a pack.json is added, removed
+    or changed. The signature is a glob + stat per manifest (~16 files), far
+    cheaper than parsing them on every /images/ request."""
+    sig = []
+    for root in roots:
+        try:
+            for manifest in sorted(root.glob("*/pack.json")):
+                st = manifest.stat()
+                sig.append((str(manifest), st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    sig = (tuple(str(r) for r in roots), tuple(sig))
+    with _THEME_PACKS_LOCK:
+        if _THEME_PACKS_CACHE["sig"] == sig:
+            return _THEME_PACKS_CACHE["packs"]
+    packs = tp.load_packs(list(roots))
+    with _THEME_PACKS_LOCK:
+        _THEME_PACKS_CACHE["sig"] = sig
+        _THEME_PACKS_CACHE["packs"] = packs
+    return packs
+
 # XACA-1246-003: credential resolver (see _resolve_team_credential below).
 # Located relative to server.py's OWN file path (Path(__file__)), NEVER via
 # $HOME or $PWD -- the remote-SSH spawn path (academy-startup.sh:216) runs
@@ -19175,7 +19257,12 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             if copyright_block is not None:
                 team_config['copyright'] = copyright_block
 
-            self._send_json_response({'teamConfig': team_config})
+            # XACA-2016: the board's theme binding ({series, ...} written by
+            # kb-theme) or null. A copy: the cached board is shared/read-only.
+            theme = board_data.get('theme')
+            theme = copy.deepcopy(theme) if isinstance(theme, dict) else None
+
+            self._send_json_response({'teamConfig': team_config, 'theme': theme})
         except Exception as e:
             print(f"[LCARS] ERROR serving team config: {e}")
             self._send_json_response({'error': str(e)}, status=500)
@@ -23992,6 +24079,100 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             roots.append(root)
         return roots
 
+    # XACA-2016: /images/ img_type -> theme_packs asset kind (same names today;
+    # an explicit table so a future regex type can't silently reach the resolver).
+    _PACK_IMAGE_KINDS = {'logo': 'logo', 'avatar': 'avatar', 'avatar_thumb': 'avatar_thumb'}
+
+    @classmethod
+    def _theme_pack_extra_roots(cls):
+        """Pack roots LCARS already knows (XACA-2016 D9): installed,
+        theme_packs.py sits at <install>/scripts/ and finds no share/ of its own,
+        so pass <root>/share/themes and <root>/.claude/themes-master for every
+        image root. theme_packs.pack_roots() puts $AITEAMFORGE_THEMES_DIR first."""
+        extra = []
+        for root in cls._image_candidate_roots():
+            extra += [root / "share" / "themes", root / ".claude" / "themes-master"]
+        return extra
+
+    _NO_BOARD = object()
+
+    def _theme_pack_context(self, team, board=_NO_BOARD):
+        """(theme_packs module, packs, series, pack roots) for `team`, or None.
+
+        Series binding mirrors theme_packs.resolve_theme(): board theme.series
+        (if that pack exists) > legacy team_prefix map. The board comes from the
+        shared read-only board cache (_cached_board), never a fresh parse per
+        image; pass `board` when the caller already holds it. LCARS does not
+        read the team conf's TEAM_THEME (kb-theme writes the board too).
+        Never raises: any failure means "no pack", i.e. today's behaviour.
+        """
+        tp = _load_theme_packs_module()
+        if tp is None:
+            return None
+        try:
+            roots = tp.pack_roots(self._theme_pack_extra_roots())
+            packs = _cached_theme_packs(tp, roots)
+            if not packs:
+                return None
+            if board is self._NO_BOARD:
+                board = None
+                try:
+                    board_file = get_board_file(team)
+                    if board_file.is_file():
+                        board = _cached_board(board_file)  # SHARED, read-only
+                except (OSError, ValueError):
+                    board = None   # unreadable/corrupt board: legacy map binds the team
+            theme = board.get('theme') if isinstance(board, dict) else None
+            wanted = theme.get('series') if isinstance(theme, dict) else None
+            wanted = wanted.upper() if isinstance(wanted, str) and wanted else None
+            series = wanted if wanted in packs else tp.resolve_theme(team, packs=packs)
+            if series not in packs:
+                return None
+            return tp, packs, series, roots
+        except Exception:
+            return None
+
+    def _pack_image_candidate(self, team, name, img_type):
+        """XACA-2016: the team's bound pack file for an /images/ request, or None.
+
+        Pack-only for a team wearing its own crew: the legacy shim is NOT used,
+        because its root order returns the 1024px tap logo where the loop below
+        serves the 256px dev-tree one (plan D2), so a miss leaves today's bytes.
+        A RE-THEMED team (board theme.series names a pack whose legacy
+        team_prefix is not this team) also gets the shim over the image roots,
+        so it shows the new crew's files before they move into the pack.
+        The hit is re-checked for containment and PNG magic here; anything
+        else returns None and the caller's unchanged loop runs.
+        """
+        kind = self._PACK_IMAGE_KINDS.get(img_type)
+        ctx = self._theme_pack_context(team) if kind else None
+        if ctx is None:
+            return None
+        tp, packs, series, roots = ctx
+        try:
+            legacy_info = packs[series][1].get('legacy')
+            prefix = legacy_info.get('team_prefix') if isinstance(legacy_info, dict) else None
+            image_roots = self._image_candidate_roots()
+            rethemed = isinstance(prefix, str) and prefix != self._resolve_base_team(team)
+            hit = tp.resolve_asset(team, kind, name, packs=packs, series=series,
+                                   legacy=image_roots if rethemed else [])
+            if hit is None:
+                return None
+            allowed = list(roots) + (image_roots if rethemed else [])
+            contained = None
+            for root in allowed:
+                contained = self._resolve_contained_path(root, str(hit))
+                if contained is not None:
+                    break
+            if contained is None or not self._is_regular_file(contained):
+                return None
+            with open(contained, 'rb') as f:
+                if f.read(4) != b'\x89PNG':
+                    return None
+            return contained
+        except Exception:
+            return None
+
     def serve_image(self, path, head_only=False):
         """Serve team logos and avatars from their respective directories.
 
@@ -24124,7 +24305,17 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # loosened later, and one fewer place doing the join a different way.
         file_path = None
         content_type = None
-        for root in self._image_candidate_roots():
+
+        # XACA-2016 (P4a): the team's bound theme pack first (board
+        # theme.series wins, legacy names like 'pike' map onto the pack's
+        # codenames). A miss, an exception or a missing theme_packs module
+        # leaves file_path None and the loop below runs exactly as before.
+        pack_hit = self._pack_image_candidate(team, name, img_type)
+        if pack_hit is not None:
+            file_path = pack_hit
+            content_type = 'image/png'
+
+        for root in (self._image_candidate_roots() if file_path is None else ()):
             for team_dir in team_dirs:
                 base_dir = root.joinpath(team_dir, *sub)
 
@@ -24285,6 +24476,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404, f"Unknown appicon file: {name}")
             return
 
+        # XACA-2016: deliberately NOT routed through theme packs. Appicons are
+        # the TEAM's identity (its home-screen icon), not its crew, so a team
+        # re-themed to another series keeps its own icon; only serve_image()'s
+        # avatars/logos follow board theme.series.
         base_team = self._resolve_base_team(LCARS_TEAM)
         appicons_root = (UI_DIR / "images" / "appicons").resolve()
         team_dir = (appicons_root / base_team).resolve()
@@ -24517,6 +24712,29 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             print(f"[LCARS] WARNING: Could not read registry.json for branding: {e}", file=sys.stderr)
         return None
 
+    # XACA-2016: board field <- pack.json field, filled only when the board has
+    # `theme` and the board field is absent/empty. `ship` is what the header's
+    # vessel line shows (renderShipInfo), and a pack's location IS its vessel.
+    _THEME_BRANDING_FIELDS = (('subtitle', 'subtitle'), ('location', 'location'),
+                              ('ship', 'location'))
+
+    def _hydrate_theme_branding(self, team, data):
+        """Fill missing header fields on `data` (a top-level COPY of the board)
+        from the bound pack. Assigns top-level keys only; never raises."""
+        if not isinstance(data.get('theme'), dict):
+            return
+        if all(data.get(field) for field, _ in self._THEME_BRANDING_FIELDS):
+            return
+        ctx = self._theme_pack_context(team, board=data)
+        if ctx is None:
+            return
+        _, packs, series, _ = ctx
+        manifest = packs[series][1]
+        for field, source in self._THEME_BRANDING_FIELDS:
+            value = manifest.get(source)
+            if not data.get(field) and isinstance(value, str) and value.strip():
+                data[field] = value
+
     def serve_kanban_data(self, team):
         """Serve kanban board data for a team.
 
@@ -24542,6 +24760,13 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 # from the shared cached board. Nested structures stay shared
                 # and are only serialized.
                 data = dict(_cached_board(board_file))
+
+                # XACA-2016: a themed board (kb-theme wrote `theme`) that lacks
+                # subtitle / location / ship takes them from its pack.json, so
+                # the header names the new series and vessel. Board fields stay
+                # overrides; runs BEFORE the registry fill so the pack's
+                # subtitle beats the registry's generic team name.
+                self._hydrate_theme_branding(team, data)
 
                 # XACA-0460-002: hydrate missing branding from registry.json.
                 missing_branding = any(not data.get(field) for field in self._BRANDING_FIELDS)

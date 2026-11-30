@@ -9,6 +9,9 @@ on any team id. The contract lives in kanban-plans/XACA-1802-theme-packs-design.
   * bind a team to a pack -> resolve_theme(team, board=..., conf=...)
   * find a pack asset, falling back to the old team-prefixed layout (the shim)
                          -> resolve_asset(team, kind, name)
+  * name a team's crew member from a terminal's developer string
+                         -> codename_for(team, developer)
+  * map a legacy URL name onto the pack -> pack_codename(), pack_terminal()
   * check a pack         -> validate_pack(), validate_all()
 
 Nothing here writes anything. Applying a theme to a live team is XACA-1803's
@@ -18,14 +21,21 @@ CLI (exit 0 = found / valid, 1 = not found / invalid, 2 = usage):
   theme_packs.py list
   theme_packs.py resolve-theme <team> [--board FILE] [--conf FILE]
   theme_packs.py asset <team> <kind> <name> [--board FILE] [--conf FILE]
+  theme_packs.py codename <team> <developer...> [--board FILE] [--conf FILE]
   theme_packs.py validate [--assets] [SERIES ...]
+Every command also takes --root DIR (repeatable, or colon-separated): an extra
+pack root, for callers that already know where an install keeps its packs
+(<install>/share/themes, <repo>/.claude/themes-master). "No packs found" is a
+plain miss (exit 1), never a crash.
 
 Roots (searched in order; each env var is colon-separated, ~ is expanded).
 <share> is the tap's share dir beside this script when installed, <tap> is the
-tap checkout inside the repo:
-  packs:   $AITEAMFORGE_THEMES_DIR, <repo>/.claude/themes-master, <share>/themes,
-           $HOMEBREW_TAP_ROOT/share/themes, <tap>/share/themes
-  legacy:  $AITEAMFORGE_PERSONAS_DIR, <share>/personas, <tap>/share/personas,
+tap checkout inside the repo, <extra> is --root / roots= (XACA-2016 D9: installed,
+this script sits at <install>/scripts/ and finds no <share> on its own):
+  packs:   $AITEAMFORGE_THEMES_DIR, <extra>..., <repo>/.claude/themes-master,
+           <share>/themes, $HOMEBREW_TAP_ROOT/share/themes, <tap>/share/themes
+  legacy:  $AITEAMFORGE_PERSONAS_DIR, then for each <extra> named 'themes' its
+           sibling personas/ and terminals/, <share>/personas, <tap>/share/personas,
            $HOMEBREW_TAP_ROOT/share/personas, then the terminals trees
            ($AITEAMFORGE_TERMINALS_DIR, <share>/terminals, <tap>/share/terminals,
            $HOMEBREW_TAP_ROOT/share/terminals), then <repo> (dev tree)
@@ -37,6 +47,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -79,8 +90,23 @@ def _env_paths(var: str) -> list[Path]:
     return [Path(p).expanduser() for p in os.environ.get(var, "").split(":") if p]
 
 
-def pack_roots() -> list[Path]:
+def _extra_paths(extra) -> list[Path]:
+    """Normalise caller-supplied roots: a Path, a str (colon-separated) or a list
+    of either. ~ is expanded; empty entries are dropped."""
+    if extra is None:
+        return []
+    items = [extra] if isinstance(extra, (str, Path)) else list(extra)
+    out: list[Path] = []
+    for item in items:
+        parts = str(item).split(":") if isinstance(item, str) else [item]
+        out += [Path(p).expanduser() for p in parts if str(p)]
+    return out
+
+
+def pack_roots(extra=None) -> list[Path]:
+    """Pack roots in search order. extra: roots a caller already knows (D9)."""
     roots = _env_paths("AITEAMFORGE_THEMES_DIR")
+    roots += _extra_paths(extra)
     roots.append(REPO_ROOT / ".claude" / "themes-master")
     if SHARE_ROOT:
         roots.append(SHARE_ROOT / "themes")
@@ -91,9 +117,17 @@ def pack_roots() -> list[Path]:
     return roots
 
 
-def legacy_roots() -> list[Path]:
-    """Roots holding the OLD layout: <root>/<team_prefix>/{agents,avatars,prompts}."""
+def legacy_roots(extra=None) -> list[Path]:
+    """Roots holding the OLD layout: <root>/<team_prefix>/{agents,avatars,prompts}.
+
+    extra: the same caller-known PACK roots given to pack_roots(); one named
+    'themes' (an installed <share>/themes) contributes its sibling personas/ and
+    terminals/ trees, exactly as SHARE_ROOT does for a share/-installed script.
+    """
     roots = _env_paths("AITEAMFORGE_PERSONAS_DIR")
+    for root in _extra_paths(extra):
+        if root.name == "themes":
+            roots += [root.parent / "personas", root.parent / "terminals"]
     if SHARE_ROOT:
         roots.append(SHARE_ROOT / "personas")
     roots.append(REPO_ROOT / "homebrew-tap" / "share" / "personas")
@@ -122,9 +156,13 @@ def load_packs(roots: list[Path] | None = None) -> dict[str, tuple[Path, dict]]:
     """
     packs: dict[str, tuple[Path, dict]] = {}
     for root in roots if roots is not None else pack_roots():
-        if not root.is_dir():
+        try:
+            if not root.is_dir():
+                continue
+            manifests = sorted(root.glob("*/pack.json"))
+        except OSError:
             continue
-        for manifest in sorted(root.glob("*/pack.json")):
+        for manifest in manifests:
             try:
                 data = json.loads(manifest.read_text())
             except (OSError, ValueError):
@@ -222,6 +260,71 @@ def _legacy_logo(manifest: dict, terminal: str) -> str:
     return old if isinstance(old, str) and SLUG_RE.match(old) else terminal
 
 
+def pack_codename(manifest: dict, name: str) -> str | None:
+    """The pack codename for a codename OR a legacy_codename ('pike' -> 'pike-snw').
+
+    LCARS URLs keep the old names (serve_image's regex admits no '-' in the name),
+    so a pack-first lookup must translate before building the pack path. A real
+    codename wins over another entry's legacy_codename. None if neither matches.
+    """
+    if not isinstance(name, str) or not name:
+        return None
+    for key in ("codename", "legacy_codename"):
+        entry = _terminal_entry(manifest, key, name)
+        if entry and isinstance(entry.get("codename"), str):
+            return entry["codename"]
+    return None
+
+
+def pack_terminal(manifest: dict, name: str) -> str | None:
+    """The pack terminal id for a terminal OR a legacy_logo name
+    ('stellar_cartography' -> 'stellar'). None if neither matches."""
+    if not isinstance(name, str) or not name:
+        return None
+    for key in ("terminal", "legacy_logo"):
+        entry = _terminal_entry(manifest, key, name)
+        if entry and isinstance(entry.get("terminal"), str):
+            return entry["terminal"]
+    return None
+
+
+def _norm_person(text: str) -> str:
+    """Developer-string comparison key: NFKC, curly apostrophes folded, case
+    folded, whitespace collapsed ("La’An  Noonien-Singh" == "la'an noonien-singh")."""
+    text = unicodedata.normalize("NFKC", text).replace("\u2019", "'").replace("\u2018", "'")
+    return " ".join(text.casefold().split())
+
+
+def codename_for(team: str, developer: str, board: Path | None = None,
+                 conf: Path | None = None, roots=None, packs: dict | None = None) -> str | None:
+    """Codename of the crew member a team's terminal shows for `developer`.
+
+    Binds the team to its pack (resolve_theme: board theme.series > conf
+    TEAM_THEME > legacy prefix), then matches terminals[].developer: exact
+    first, then case/whitespace/apostrophe-insensitive. roots: extra pack roots
+    (see pack_roots). Never raises; a bad team id, no packs or no match is None.
+    """
+    if not isinstance(team, str) or not SLUG_RE.match(team):
+        return None
+    if not isinstance(developer, str) or not developer.strip():
+        return None
+    packs = load_packs(pack_roots(roots)) if packs is None else packs
+    series = resolve_theme(team, board=board, conf=conf, packs=packs)
+    if series is None or series not in packs:
+        return None
+    terminals = [e for e in packs[series][1].get("terminals") or []
+                 if isinstance(e, dict) and isinstance(e.get("codename"), str)
+                 and isinstance(e.get("developer"), str)]
+    for entry in terminals:
+        if entry["developer"] == developer:
+            return entry["codename"]
+    want = _norm_person(developer)
+    for entry in terminals:
+        if _norm_person(entry["developer"]) == want:
+            return entry["codename"]
+    return None
+
+
 def _legacy_candidates(prefix: str, kind: str, name: str, manifest: dict):
     """(subdir, filename) pairs of the OLD team-prefixed layout for one asset."""
     if kind.startswith("avatar"):
@@ -250,13 +353,20 @@ def _legacy_candidates(prefix: str, kind: str, name: str, manifest: dict):
 
 def resolve_asset(team: str, kind: str, name: str = "", board: Path | None = None,
                   conf: Path | None = None, packs: dict | None = None,
-                  legacy: list[Path] | None = None, series: str | None = None) -> Path | None:
+                  legacy: list[Path] | None = None, series: str | None = None,
+                  roots=None) -> Path | None:
     """Path to one asset for a team: pack layout first, then the legacy layout.
 
     kind: avatar | avatar_thumb | avatar_panel | logo | logo_panel | pack_logo |
           pack_logo_thumb | pack_logo_panel | prompt | agent
-    name: codename (avatar*, agent) or terminal id (logo*, prompt); unused for pack_logo*.
+    name: codename (avatar*, agent) or terminal id (logo*, prompt); unused for
+          pack_logo*. A legacy name is accepted too and mapped onto the pack
+          (legacy_codename -> codename, legacy_logo -> terminal), so a caller
+          holding an old URL (snw_pike_avatar.png) finds avatars/pike-snw_avatar.png.
     series: skip team binding and read this pack directly (validator, kb-theme preview).
+    roots: extra pack roots (pack_roots(extra)); ignored when packs is given.
+    The team's BOUND pack is the only one read: a team re-themed by its board
+    gets the new series' file, never its old crew's.
     """
     if kind not in PACK_ASSETS and kind != "agent":
         raise PackError(f"unknown asset kind: {kind}")
@@ -265,12 +375,18 @@ def resolve_asset(team: str, kind: str, name: str = "", board: Path | None = Non
     if not SLUG_RE.match(team or ""):
         raise PackError(f"invalid team id: {team!r}")
 
-    packs = load_packs() if packs is None else packs
+    packs = load_packs(pack_roots(roots)) if packs is None else packs
+    if legacy is None and roots is not None:
+        legacy = legacy_roots(roots)
     if series is None:
         series = resolve_theme(team, board=board, conf=conf, packs=packs)
     if series is None or series not in packs:
         return None
     pack_dir, manifest = packs[series]
+    if kind.startswith("avatar") or kind == "agent":
+        name = pack_codename(manifest, name) or name
+    elif kind in ("logo", "logo_panel"):
+        name = pack_terminal(manifest, name) or name
 
     if kind == "agent":
         entry = _terminal_entry(manifest, "codename", name)
@@ -511,6 +627,18 @@ def _opt(argv: list[str], flag: str) -> Path | None:
     return None
 
 
+def _opt_all(argv: list[str], flag: str) -> list[str]:
+    """Every value of a repeatable flag, removed from argv."""
+    values = []
+    while flag in argv:
+        i = argv.index(flag)
+        if i + 1 >= len(argv) or not argv[i + 1]:
+            raise PackError(f"{flag} needs a value")
+        values.append(argv[i + 1])
+        del argv[i:i + 2]
+    return values
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -518,8 +646,10 @@ def main(argv: list[str]) -> int:
     cmd, args = argv[0], list(argv[1:])
     try:
         board, conf = _opt(args, "--board"), _opt(args, "--conf")
+        extra = _opt_all(args, "--root") or None
+        roots = pack_roots(extra)
         if cmd == "list":
-            packs = load_packs()
+            packs = load_packs(roots)
             if not packs:
                 print("theme_packs: no packs found", file=sys.stderr)
                 return 1
@@ -527,7 +657,7 @@ def main(argv: list[str]) -> int:
                 print(f"{series}\t{data.get('status', '?')}\t{data.get('title', '')}\t{pack_dir}")
             return 0
         if cmd == "resolve-theme" and len(args) == 1:
-            series = resolve_theme(args[0], board=board, conf=conf)
+            series = resolve_theme(args[0], board=board, conf=conf, packs=load_packs(roots))
             if series:
                 print(series)
                 return 0
@@ -535,15 +665,27 @@ def main(argv: list[str]) -> int:
         if cmd == "asset" and len(args) in (2, 3):
             team, kind = args[0], args[1]
             name = args[2] if len(args) == 3 else ""
-            hit = resolve_asset(team, kind, name, board=board, conf=conf)
+            hit = resolve_asset(team, kind, name, board=board, conf=conf, roots=extra)
             if hit:
                 print(hit)
+                return 0
+            return 1
+        if cmd == "codename" and len(args) >= 2:
+            if not SLUG_RE.match(args[0]):
+                raise PackError(f"invalid team id: {args[0]!r}")
+            # Unquoted shell words are joined, so `codename ios Jean-Luc Picard` works.
+            code = codename_for(args[0], " ".join(args[1:]), board=board, conf=conf,
+                                packs=load_packs(roots))
+            if code:
+                print(code)
                 return 0
             return 1
         if cmd == "validate":
             check_assets = "--assets" in args
             only = [a for a in args if a != "--assets"] or None
-            errors, warnings, checked = validate_all(only=only, check_assets=check_assets)
+            errors, warnings, checked = validate_all(
+                roots=roots, only=only, check_assets=check_assets,
+                legacy=legacy_roots(extra) if extra else None)
             for w in warnings:
                 print(f"WARN  {w}", file=sys.stderr)
             for e in errors:

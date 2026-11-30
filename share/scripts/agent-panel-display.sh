@@ -181,6 +181,96 @@ SCRIPT_MTIME=$(stat -f %m "$SCRIPT_PATH" 2>/dev/null)
 # Load shared tmp-dir helper (maps session → kanban/tmp/)
 source "${SCRIPT_DIR}/lcars-tmp-dir.sh"
 
+# ═══════════════════════════════════════
+# THEME-PACK LOOKUP (XACA-2016 P4a, plan D8/D9)
+# ═══════════════════════════════════════
+# The avatar, terminal-logo and crew-strip lookups below ask the team's theme
+# pack (scripts/theme_packs.py `asset`) BEFORE the flat AVATARS_DIR names, so
+# art moved into a pack (SNW first, P4c) and a board re-themed with
+# theme.series both still render. A miss of any kind (no python3, no
+# theme_packs.py, no packs, no match) leaves the flat lookup exactly as it was.
+# Installed, theme_packs.py finds no packs on its own (D9): pass the roots this
+# shell already knows.
+_APD_THEME_PACKS=""
+_APD_PACK_ROOT=""
+if command -v python3 >/dev/null 2>&1; then
+    for _tp_cand in "${AITEAMFORGE_THEME_PACKS_PY:-}" \
+                    "${SCRIPT_DIR}/theme_packs.py" \
+                    "${AITEAMFORGE_HOME:+${AITEAMFORGE_HOME}/scripts/theme_packs.py}" \
+                    "${AITEAMFORGE_DIR:+${AITEAMFORGE_DIR}/scripts/theme_packs.py}"; do
+        if [[ -n "$_tp_cand" && -f "$_tp_cand" ]]; then
+            _APD_THEME_PACKS="$_tp_cand"
+            break
+        fi
+    done
+    for _tp_cand in "${AITEAMFORGE_HOME:+${AITEAMFORGE_HOME}/share/themes}" \
+                    "${AITEAMFORGE_DIR:+${AITEAMFORGE_DIR}/.claude/themes-master}"; do
+        [[ -n "$_tp_cand" && -d "$_tp_cand" ]] && _APD_PACK_ROOT="${_APD_PACK_ROOT:+${_APD_PACK_ROOT}:}${_tp_cand}"
+    done
+    unset _tp_cand
+fi
+_panel_debug "theme packs: resolver='${_APD_THEME_PACKS:-<none: flat lookups only>}' roots='${_APD_PACK_ROOT:-<script defaults>}'"
+# Memo of lookups (hits AND misses): render_panel runs on every board/JSON
+# change, and each `asset` call is a ~25ms python3 start. Keys carry the
+# board's theme.series, re-read (one jq) only when the board's mtime changes,
+# so a re-theme is picked up on the next render without a periodic flush that
+# would re-spawn python3 for every tile at once (PR #1455 review). The memo is
+# still dropped every _APD_PACK_TTL seconds as a backstop for pack files that
+# change on disk (an upgrade), which no board write signals.
+_APD_PACK_CACHE=""
+_APD_PACK_CACHE_AT=0
+_APD_PACK_TTL=3600
+_APD_PACK_BOARD_MTIME=""
+_APD_PACK_SERIES=""
+
+# _panel_pack_asset <team> <kind> <name>
+# On a hit sets _PANEL_PACK_HIT to the file and returns 0; otherwise returns 1.
+# Sets a global instead of printing: a $(...) caller would run it in a
+# subshell and lose the memo. Plain POSIX-ish syntax on purpose (no zsh-only
+# expansions, no assoc arrays): scripts/tests/test-agent-panel-display.sh
+# extracts it and runs it under bash.
+_panel_pack_asset() {
+    _PANEL_PACK_HIT=""
+    [[ -n "${_APD_THEME_PACKS:-}" && -n "${1:-}" && -n "${3:-}" ]] || return 1
+    local _ppa_rest="" _ppa_out="" _ppa_mt=""
+    # Board theme check: one stat per lookup (lookups run only on a redraw),
+    # one jq per board write. No per-second gate: a write landing in the same
+    # second as the previous lookup must still be seen (PR #1455 test gate).
+    if [[ -n "${BOARD_FILE:-}" && -f "${BOARD_FILE}" ]]; then
+        # Sub-second mtime so two writes in one second still differ (PR #1455
+        # test gate). GNU first (`stat -f` means --file-system there and would
+        # "succeed" with a constant), then BSD/macOS.
+        _ppa_mt=$(stat -c %.9Y "$BOARD_FILE" 2>/dev/null) \
+            || _ppa_mt=$(stat -f %Fm "$BOARD_FILE" 2>/dev/null) || _ppa_mt=""
+        if [[ "$_ppa_mt" != "${_APD_PACK_BOARD_MTIME:-}" ]]; then
+            _APD_PACK_BOARD_MTIME="$_ppa_mt"
+            _APD_PACK_SERIES=$(jq -r '.theme.series // ""' "$BOARD_FILE" 2>/dev/null) || _APD_PACK_SERIES=""
+        fi
+    fi
+    local _ppa_key="${BOARD_FILE:-}|${_APD_PACK_SERIES:-}|$1|$2|$3"
+    if [[ -z "$_APD_PACK_CACHE" ]] || (( ${SECONDS:-0} - ${_APD_PACK_CACHE_AT:-0} >= ${_APD_PACK_TTL:-300} )); then
+        _APD_PACK_CACHE=$'\n'
+        _APD_PACK_CACHE_AT=${SECONDS:-0}
+    fi
+    case "$_APD_PACK_CACHE" in
+        *$'\n'"${_ppa_key}"$'\t'*)
+            _ppa_rest="${_APD_PACK_CACHE#*$'\n'"${_ppa_key}"$'\t'}"
+            _PANEL_PACK_HIT="${_ppa_rest%%$'\n'*}"
+            [[ -n "$_PANEL_PACK_HIT" ]]
+            return
+            ;;
+    esac
+    # Positional params are function-local in zsh and bash: build argv there.
+    set -- asset "$1" "$2" "$3"
+    [[ -n "${BOARD_FILE:-}" && -f "${BOARD_FILE}" ]] && set -- "$@" --board "$BOARD_FILE"
+    [[ -n "${_APD_PACK_ROOT:-}" ]] && set -- "$@" --root "$_APD_PACK_ROOT"
+    _ppa_out=$(python3 "$_APD_THEME_PACKS" "$@" 2>/dev/null) || _ppa_out=""
+    [[ -n "$_ppa_out" && -f "$_ppa_out" ]] || _ppa_out=""
+    _APD_PACK_CACHE="${_APD_PACK_CACHE}${_ppa_key}"$'\t'"${_ppa_out}"$'\n'
+    _PANEL_PACK_HIT="$_ppa_out"
+    [[ -n "$_PANEL_PACK_HIT" ]]
+}
+
 # Resolve per-team tmp directory once at startup.
 # Most LCARS temp files are session/team-scoped and live here.
 # Exceptions that stay in /tmp/:
@@ -872,7 +962,12 @@ render_crew_strip() {
         for (( i=idx; i <= total && i < idx+per_row; i++ )); do
             local agent="${agents[$i]}"
             # Glob across all team prefixes for this agent's avatar (prefer _panel.png)
-            local agent_files=(${AVATARS_DIR}/*_${agent}_avatar_panel.png(N))
+            # XACA-2016 D8: per size tier, this team's pack first (render_panel's
+            # $team), then the flat cross-team glob.
+            local agent_files=()
+            _panel_pack_asset "${team:-}" avatar_panel "$agent" && agent_files=("$_PANEL_PACK_HIT")
+            [[ ${#agent_files[@]} -eq 0 ]] && agent_files=(${AVATARS_DIR}/*_${agent}_avatar_panel.png(N))
+            [[ ${#agent_files[@]} -eq 0 ]] && _panel_pack_asset "${team:-}" avatar "$agent" && agent_files=("$_PANEL_PACK_HIT")
             [[ ${#agent_files[@]} -eq 0 ]] && agent_files=(${AVATARS_DIR}/*_${agent}_avatar.png(N))
             if [[ ${#agent_files[@]} -eq 0 ]]; then
                 # The (N) nullglob makes this indistinguishable from "no crew"
@@ -1426,7 +1521,18 @@ render_panel() {
     # Use pre-generated _panel.png (200x200) with fallback to full _avatar.png
     local avatar_panel="${AVATARS_DIR}/${team}_${avatar}_avatar_panel.png"
     local avatar_file="${avatar_panel}"
-    [[ ! -f "$avatar_file" ]] && avatar_file="${AVATARS_DIR}/${team}_${avatar}_avatar.png"
+    # XACA-2016 D8: per size tier, the team's pack first, then the flat file.
+    # (Panel tier before full tier keeps today's pre-made 200px panels for
+    # every crew whose pack holds no panel.)
+    if _panel_pack_asset "$team" avatar_panel "$avatar"; then
+        avatar_file="$_PANEL_PACK_HIT"
+    elif [[ ! -f "$avatar_file" ]]; then
+        if _panel_pack_asset "$team" avatar "$avatar"; then
+            avatar_file="$_PANEL_PACK_HIT"
+        else
+            avatar_file="${AVATARS_DIR}/${team}_${avatar}_avatar.png"
+        fi
+    fi
     # Guarded: the $(...) below would fork subshells on every poll otherwise.
     if _panel_debug_on; then
         _panel_debug "avatar: lookup AVATARS_DIR='${AVATARS_DIR:-<empty>}' team='$team' avatar='$avatar' tried='$avatar_panel' found=$([[ -f "$avatar_file" ]] && echo "yes ($avatar_file)" || echo no) IMGCAT=$([[ -x "$IMGCAT" ]] && echo "${IMGCAT} (executable)" || echo "${IMGCAT:-<empty>} (not executable)")"
@@ -1628,7 +1734,27 @@ render_panel() {
     # Full match: academy-engineering → academy_engineering_logo_panel.png
     # Team + last part: freelance-acme-starwords-command → freelance_command_logo_panel.png
     local logo_file=""
+    # XACA-2016 D8: the team's pack first in each size tier. The pack's
+    # terminal id is the session code after "<team>-" (dashes as
+    # underscores), else its last segment; legacy logo names are accepted
+    # (stellar_cartography -> stellar).
+    local _logo_term="" _logo_last="${SESSION_CODE##*-}" _logo_kind="" _logo_name=""
+    if [[ -n "${team:-}" && "$SESSION_CODE" == "${team}-"* ]]; then
+        _logo_term="${SESSION_CODE#"${team}"-}"
+        _logo_term="${_logo_term//-/_}"
+    fi
+    [[ "$_logo_last" == "$_logo_term" ]] && _logo_last=""
     for suffix in "_logo_panel.png" "_logo.png"; do
+        _logo_kind="${suffix#_}"
+        _logo_kind="${_logo_kind%.png}"
+        for _logo_name in "$_logo_term" "$_logo_last"; do
+            [[ -n "$_logo_name" ]] || continue
+            if _panel_pack_asset "${team:-}" "$_logo_kind" "$_logo_name"; then
+                logo_file="$_PANEL_PACK_HIT"
+                break
+            fi
+        done
+        [[ -n "$logo_file" ]] && break
         # Try full match
         local candidate="${AVATARS_DIR}/${SESSION_CODE//-/_}${suffix}"
         if [[ -f "$candidate" ]]; then

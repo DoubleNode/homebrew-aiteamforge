@@ -38,6 +38,79 @@ fi
 source "${SCRIPT_DIR}/lcars-tmp-dir.sh"
 # Captured now: callers reuse SCRIPT_DIR for their own paths.
 _DAA_SELF="${SCRIPT_DIR}/display-agent-avatar.sh"
+_DAA_DIR="${SCRIPT_DIR}"
+
+# XACA-2016 (P4a): the avatar codename for "<team> + <developer>" from the
+# team's theme pack (scripts/theme_packs.py), so a board re-themed with
+# theme.series switches the crew. Prints the codename and returns 0 on a hit;
+# returns 1 on ANY miss (no python3, no theme_packs.py, no packs, no match),
+# and the caller then uses the case table below exactly as before.
+#
+# It prints the pack's legacy_codename when it has one (SDK spock-sd -> spock,
+# SNW pike-snw -> pike), NOT the pack codename: this value is spliced into
+# /images/<team>_<codename>_avatar.png, whose serve_image regex admits no "-"
+# in the name, and the pack-aware lookups (LCARS serve_image, the terminal
+# panel via `theme_packs.py asset`) map a legacy name back onto the pack. That
+# also keeps every current crew's value byte-identical to its case-table arm
+# (tests/test-xaca-2016-terminal-pack-lookup.sh checks every arm).
+#
+# The theme_packs CLI `codename` prints only the pack codename, hence the
+# import below: ONE python3 process per pane start (measured 2026-11-30:
+# ~21ms with the aiteamforge venv python3, ~61ms with /usr/bin/python3).
+#
+# Locations: $AITEAMFORGE_THEME_PACKS_PY (tests/override), this script's dir
+# (dev tree, tap share/scripts), $AITEAMFORGE_HOME/scripts, $AITEAMFORGE_DIR/scripts.
+# Installed, theme_packs.py finds no packs on its own (XACA-2016 D9), so the
+# pack roots this shell already knows are passed in as --root equivalents.
+_daa_pack_codename() {
+    local _team="$1" _developer="$2" _tp="" _cand _roots="" _root _board=""
+    command -v python3 >/dev/null 2>&1 || return 1
+    for _cand in "${AITEAMFORGE_THEME_PACKS_PY:-}" \
+                 "${_DAA_DIR:-}/theme_packs.py" \
+                 "${AITEAMFORGE_HOME:+${AITEAMFORGE_HOME}/scripts/theme_packs.py}" \
+                 "${AITEAMFORGE_DIR:+${AITEAMFORGE_DIR}/scripts/theme_packs.py}"; do
+        if [[ -n "$_cand" && -f "$_cand" ]]; then
+            _tp="$_cand"
+            break
+        fi
+    done
+    [[ -n "$_tp" ]] || return 1
+    for _root in "${AITEAMFORGE_HOME:+${AITEAMFORGE_HOME}/share/themes}" \
+                 "${AITEAMFORGE_DIR:+${AITEAMFORGE_DIR}/.claude/themes-master}"; do
+        [[ -n "$_root" && -d "$_root" ]] && _roots="${_roots:+${_roots}:}${_root}"
+    done
+    # The team's board, found the way this file already finds the team's
+    # kanban dir for the panel JSON (KANBAN_DIR, else the team-path loader).
+    local _kdir="${KANBAN_DIR:-}"
+    if [[ -z "$_kdir" || ! -d "$_kdir" ]]; then
+        _kdir=""
+        if command -v _get_team_kanban_dir_for_tmp >/dev/null 2>&1; then
+            _kdir=$(_get_team_kanban_dir_for_tmp "$_team" 2>/dev/null) || _kdir=""
+        fi
+    fi
+    [[ -n "$_kdir" && -f "${_kdir}/${_team}-board.json" ]] && _board="${_kdir}/${_team}-board.json"
+
+    python3 -I -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+try:
+    import theme_packs as tp
+    team, dev = sys.argv[2], sys.argv[3]
+    board = Path(sys.argv[4]) if sys.argv[4] else None
+    packs = tp.load_packs(tp.pack_roots(sys.argv[5] or None))
+    code = tp.codename_for(team, dev, board=board, packs=packs)
+    series = tp.resolve_theme(team, board=board, packs=packs) if code else None
+    if not code or series not in packs:
+        sys.exit(1)
+    entry = next((e for e in packs[series][1].get("terminals") or []
+                  if isinstance(e, dict) and e.get("codename") == code), {})
+    legacy = entry.get("legacy_codename")
+    print(legacy if isinstance(legacy, str) and tp.SLUG_RE.match(legacy) else code)
+except Exception:
+    sys.exit(1)
+' "$_tp" "$_team" "$_developer" "$_board" "$_roots" 2>/dev/null
+}
 
 display_agent_avatar() {
     local team="${1}"
@@ -55,6 +128,13 @@ display_agent_avatar() {
     # Map developer names to avatar codenames
     local avatar_codename=""
     local amb_handle=""
+
+    # XACA-2016: theme pack first (see _daa_pack_codename). The case table
+    # below still runs: it is the fallback on a pack miss, and the source of
+    # amb_handle, which is kept only when the table names the SAME crew member
+    # (a re-themed board's crew is not the table's persona).
+    local pack_codename=""
+    pack_codename=$(_daa_pack_codename "$team" "$developer_name") || pack_codename=""
 
     case "${team}:${developer_name}" in
         # Academy team (32nd Century / Discovery)
@@ -212,12 +292,18 @@ display_agent_avatar() {
                     # the case guard just above already restricts it to
                     # [a-z0-9_-], none of which are ERE metacharacters.
                     if grep -Eq "^[[:space:]]*\"?${team}:.*\)" "${_DAA_SELF:-}" 2>/dev/null; then
-                        echo "display_agent_avatar: no avatar mapping for '${team}:${developer_name}' — panel will show initials (add an arm in scripts/display-agent-avatar.sh)" >&2
+                        # A pack hit (XACA-2016) named this crew member: no missing arm.
+                        [[ -z "$pack_codename" ]] && echo "display_agent_avatar: no avatar mapping for '${team}:${developer_name}' — panel will show initials (add an arm in scripts/display-agent-avatar.sh)" >&2
                     fi
                     ;;
             esac
             ;;
     esac
+
+    if [[ -n "$pack_codename" ]]; then
+        [[ "$pack_codename" != "$avatar_codename" ]] && amb_handle=""
+        avatar_codename="$pack_codename"
+    fi
 
     # Validate AMB handle — only include if agent is registered in centralized config
     if [[ -n "$amb_handle" ]]; then
