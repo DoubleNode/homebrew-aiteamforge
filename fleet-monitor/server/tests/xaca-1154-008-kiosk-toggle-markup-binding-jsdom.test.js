@@ -109,16 +109,10 @@ const DASHBOARDS = [
         configJs: path.join(PUBLIC_ROOT, 'lcars2/js/lcars-doublenode-config.js'),
         appJs: path.join(PUBLIC_ROOT, 'lcars2/js/lcars-fleet-dashboard-app.js'),
     },
-    {
-        label: 'lcars2/lcars-mainevent.html',
-        html: path.join(PUBLIC_ROOT, 'lcars2/lcars-mainevent.html'),
-        configJs: path.join(PUBLIC_ROOT, 'lcars2/js/lcars-mainevent-config.js'),
-        appJs: path.join(PUBLIC_ROOT, 'lcars2/js/lcars-fleet-dashboard-app.js'),
-    },
 ];
 
 // Guard against this array silently falling out of step with the product.
-// If a sixth dashboard gains the toggle (or one loses it), this fails loudly
+// If a fifth dashboard gains the toggle (or one loses it), this fails loudly
 // rather than leaving the new file uncovered the way three were before.
 test('[coverage] every production dashboard carrying #kiosk-mode-toggle is represented in DASHBOARDS', () => {
     const candidates = [];
@@ -138,7 +132,8 @@ test('[coverage] every production dashboard carrying #kiosk-mode-toggle is repre
         covered,
         'every dashboard shipping the kiosk toggle must have a DASHBOARDS entry'
     );
-    assert.equal(covered.length, 5, 'expected exactly 5 production dashboards');
+    // XACA-2014: was 5 -- lcars2/lcars-mainevent.html was removed.
+    assert.equal(covered.length, 4, 'expected exactly 4 production dashboards');
 });
 
 function wait(ms) {

@@ -8,6 +8,7 @@ Stdlib-only (the verifier imports this).
 from __future__ import annotations
 
 import fnmatch
+from glob import escape as _glob_escape  # default_rules() has a local named "glob"
 import json
 import os
 import warnings
@@ -277,7 +278,9 @@ def default_rules(team_config: dict, home: Path | None = None,
         if REPO_ROOT_TOKEN in raw:
             if rr is None:
                 return None
-            raw = raw.replace(REPO_ROOT_TOKEN, rr)
+            # glob.escape: a working_dir containing [ ] * ? (e.g. /tmp/re[po]) would
+            # otherwise be read as glob syntax and match nothing (XACA-2014-019).
+            raw = raw.replace(REPO_ROOT_TOKEN, _glob_escape(rr))
         return substitute_tokens(raw, tokens)
 
     rules: list[ChannelRule] = []

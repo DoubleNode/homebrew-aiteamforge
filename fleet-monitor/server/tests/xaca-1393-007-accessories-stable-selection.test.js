@@ -183,7 +183,7 @@ test('v1: readings keep refreshing while the select has focus', async () => {
 
 // UX gate (WCAG 4.1.2 / 2.4.6): every attach/detach control names its accessory.
 const A11Y_PAGES = [['v1', 'lcars/lcars-dashboard.html'], ['v2', 'lcars2/lcars-all.html'], ['v2', 'lcars2/lcars-index.html'],
-    ['v2', 'lcars2/lcars-doublenode.html'], ['v2', 'lcars2/lcars-mainevent.html']];
+    ['v2', 'lcars2/lcars-doublenode.html']]; // XACA-2014: lcars2/lcars-mainevent.html removed
 for (const [tree, page] of A11Y_PAGES) {
     test('a11y: ' + page + ' attach/detach controls have names that identify the accessory', async () => {
         const pg = await boot(tree, page);

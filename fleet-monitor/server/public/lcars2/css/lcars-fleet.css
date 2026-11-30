@@ -1103,12 +1103,10 @@ body {
 .bg-black { background: var(--lcars-black); }
 
 /* Organization-specific utilities */
-.org-mainevent { color: var(--org-mainevent); }
 .org-doublenode { color: var(--org-doublenode); }
 .org-devteam { color: var(--org-devteam); }
 .org-academy { color: var(--org-academy); }
 
-.bg-org-mainevent { background: var(--org-mainevent); }
 .bg-org-doublenode { background: var(--org-doublenode); }
 .bg-org-devteam { background: var(--org-devteam); }
 .bg-org-academy { background: var(--org-academy); }

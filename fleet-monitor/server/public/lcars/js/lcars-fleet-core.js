@@ -552,15 +552,6 @@ window.LCARS_CORE = window.LCARS_CORE || {};
             'sato': { name: 'Ensign Hoshi Sato', role: 'Documentation Expert - Freelance Team', team: 'Freelance' },
             'mayweather': { name: 'Ensign Travis Mayweather', role: 'UX/UI Developer - Freelance Team', team: 'Freelance' },
 
-            // MainEvent
-            'me_janeway': { name: 'Captain Kathryn Janeway', role: 'Strategic Development & Feature Architecture', team: 'MainEvent' },
-            'me_doctor': { name: 'The Doctor (EMH)', role: 'Bug Diagnosis & Rapid Resolution', team: 'MainEvent' },
-            'me_seven': { name: 'Seven of Nine', role: 'Code Optimization & Refactoring', team: 'MainEvent' },
-            'me_torres': { name: 'B\'Elanna Torres', role: 'Release Engineering & Deployment Systems', team: 'MainEvent' },
-            'me_paris': { name: 'Tom Paris', role: 'User Experience & Interface Design', team: 'MainEvent' },
-            'me_kim': { name: 'Harry Kim', role: 'Technical Documentation & API Design', team: 'MainEvent' },
-            'me_tuvok': { name: 'Tuvok', role: 'Security Validation & Quality Assurance', team: 'MainEvent' },
-
             // Command
             'vance': { name: 'Admiral Charles Vance', role: 'Commander, Starfleet / Supreme Commander', team: 'Command' },
             'janeway': { name: 'Admiral Kathryn Janeway', role: 'Strategic Operations Director', team: 'Command' },
@@ -1628,7 +1619,6 @@ window.LCARS_CORE = window.LCARS_CORE || {};
         // Route mappings: classic path -> LCARS path
         routeMap: {
             '/': '/lcars',
-            '/mainevent': '/lcars/mainevent',
             '/doublenode': '/lcars/doublenode',
             '/all': '/lcars/all'
         },
@@ -1636,7 +1626,6 @@ window.LCARS_CORE = window.LCARS_CORE || {};
         // Reverse route mappings: LCARS path -> classic path
         reverseRouteMap: {
             '/lcars': '/',
-            '/lcars/mainevent': '/mainevent',
             '/lcars/doublenode': '/doublenode',
             '/lcars/all': '/all'
         },

@@ -251,3 +251,91 @@ def test_server_export_leaves_other_teams_alone(server_mod, monkeypatch):
     monkeypatch.setitem(sys.modules, "aiteamforge_paths", fake)
     assert server_mod._team_transfer_repo_root_args("academy", "academy", "academy") == []
     assert calls == [], "registry must not be read for a team that needs no repo root"
+
+
+# ------------------------------------------------- glob metacharacters (019)
+@pytest.mark.parametrize("dirname", [
+    "re[po]", "re[!x]po", "star*dir", "q?mark", "with space", "br]acket", "[x]",
+])
+def test_repo_root_with_glob_metacharacters_routes(command_cfg, tmp_path, dirname):
+    repo = tmp_path / dirname
+    repo.mkdir()
+    cfg = build_config(home=tmp_path / "home", team_config=command_cfg, repo_root=repo)
+    assert cfg.resolve(str(repo / "README.md")) == "git"
+    assert cfg.resolve(str(repo / "kanban" / "b.json")) == "export_kanban"
+    assert cfg.resolve(str(repo / "secrets" / "k")) == "secrets_export"
+
+
+def test_repo_root_metacharacters_are_literal_not_glob(command_cfg, tmp_path):
+    # Unescaped, "re[po]" would be a character class matching "rep" / "reo"; the
+    # escaped root must match only its literal self.
+    repo = tmp_path / "re[po]"
+    repo.mkdir()
+    cfg = build_config(home=tmp_path / "home", team_config=command_cfg, repo_root=repo)
+    assert cfg.resolve(str(tmp_path / "rep" / "README.md")) == UNTAGGED
+    star = tmp_path / "s*"
+    cfg2 = build_config(home=tmp_path / "home", team_config=command_cfg, repo_root=star)
+    assert cfg2.resolve(str(tmp_path / "sXYZ" / "README.md")) == UNTAGGED
+
+
+# ---------------------------------------------- kb-team-export passthrough (020)
+def _kb_team_export(tmp_path, *extra):
+    script = Path(__file__).resolve().parents[3] / "scripts" / "kb-team-export"
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = {**os.environ, "HOME": str(home)}
+    return home, subprocess.run(["bash", str(script), "--team", "command", *extra],
+                                env=env, capture_output=True, text=True, timeout=180)
+
+
+def test_kb_team_export_passes_repo_root(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "kanban").mkdir(parents=True)
+    (repo / "README.md").write_text("x\n")
+    (repo / "kanban" / "command-board.json").write_text("{}\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    # The product dir is a configured domain root; without it the generator
+    # stops on MISSING DOMAIN ROOTS (exit 1), which is not what this tests.
+    (tmp_path / "home" / "dev-team" / "command").mkdir(parents=True)
+    out = tmp_path / "out.zip"
+    _, r = _kb_team_export(tmp_path, "--repo-root", str(repo), "--output", str(out))
+    combined = r.stdout + r.stderr
+    assert "unknown argument" not in combined, combined
+    # Past the generator: a refusal would be exit 3 with the --repo-root message.
+    assert "pass --repo-root" not in combined, combined
+    assert r.returncode == 0, combined
+    assert out.exists(), combined
+
+
+def test_kb_team_export_without_repo_root_names_the_flag(tmp_path):
+    _, r = _kb_team_export(tmp_path)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "--repo-root" in r.stderr
+
+
+def test_kb_team_export_repo_root_needs_a_value(tmp_path):
+    _, r = _kb_team_export(tmp_path, "--repo-root")
+    assert r.returncode == 1
+    assert "--repo-root needs a path" in r.stderr
+
+
+def test_checklist_rerun_hint_carries_repo_root_for_command(command_cfg):
+    from team_transfer.checklist import _render_section_secrets_export_zero
+    from team_transfer.manifest import new_manifest
+    m = new_manifest()
+    m.home = "/Users/x"
+    text = _render_section_secrets_export_zero(m, command_cfg)
+    assert "--team command --repo-root <repo-root>" in text
+    assert "<repo-root>/secrets/" in text
+    assert "/Users/x/secrets/" not in text
+
+
+def test_checklist_rerun_hint_unchanged_for_home_rooted_team():
+    from team_transfer.checklist import _render_section_secrets_export_zero
+    from team_transfer.manifest import new_manifest
+    m = new_manifest()
+    m.home = "/Users/x"
+    cfg = load_team_config("academy")
+    text = _render_section_secrets_export_zero(m, cfg)
+    assert "--repo-root" not in text

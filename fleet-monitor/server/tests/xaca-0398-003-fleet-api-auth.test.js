@@ -111,13 +111,13 @@ describe('wiring — every mutating browser fetch goes through fleetApiFetch', (
     }
     const callerPages = pages.filter((p) => CALLER_SCRIPTS.test(fs.readFileSync(path.join(PUBLIC_DIR, p), 'utf8')));
 
-    test('the 5 pages that load a caller script are the ones the design lists', () => {
+    // XACA-2014: was 5 pages -- lcars2/lcars-mainevent.html was removed.
+    test('the 4 pages that load a caller script are the ones the design lists', () => {
         assert.deepEqual(callerPages.sort(), [
             'lcars/lcars-dashboard.html',
             'lcars2/lcars-all.html',
             'lcars2/lcars-doublenode.html',
             'lcars2/lcars-index.html',
-            'lcars2/lcars-mainevent.html',
         ]);
     });
 

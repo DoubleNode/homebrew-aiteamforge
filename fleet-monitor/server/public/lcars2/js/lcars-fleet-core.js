@@ -1530,7 +1530,6 @@ window.LCARS_CORE = window.LCARS_CORE || {};
         // Route mappings: classic path -> LCARS path
         routeMap: {
             '/': '/lcars',
-            '/mainevent': '/lcars/mainevent',
             '/doublenode': '/lcars/doublenode',
             '/all': '/lcars/all'
         },
@@ -1538,7 +1537,6 @@ window.LCARS_CORE = window.LCARS_CORE || {};
         // Reverse route mappings: LCARS path -> classic path
         reverseRouteMap: {
             '/lcars': '/',
-            '/lcars/mainevent': '/mainevent',
             '/lcars/doublenode': '/doublenode',
             '/lcars/all': '/all'
         },

@@ -38,7 +38,7 @@
     var DIVISION_DISPLAY_NAMES = {
         academy:    'Academy',
         command:    'Command',
-        mainevent:  'Main Event',
+        doublenode: 'DoubleNode',
         dns:        'DNS',
         legal:      'Legal',
         medical:    'Medical'

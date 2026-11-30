@@ -33,9 +33,9 @@
        These are the dominant colors in the Fleet Monitor interface
        ═══════════════════════════════════════════════════════════════════════════ */
 
-    /* Red Spectrum - Used for Main Event organization, alerts, emphasis */
+    /* Red Spectrum - Used for alerts, emphasis */
     --lcars-red: #cc4444;           /* Deep red - headers, important elements */
-    --lcars-crimson: #ff4466;       /* Bright crimson - Main Event primary */
+    --lcars-crimson: #ff4466;       /* Bright crimson - alert primary */
     --lcars-rose: #ff6688;          /* Light rose - hover states on red */
 
     /* Blue Spectrum - Used for DoubleNode organization, info, navigation */
@@ -102,7 +102,6 @@
        ═══════════════════════════════════════════════════════════════════════════ */
 
     /* Organization colors - match sidebar dashboard buttons */
-    --org-mainevent: var(--lcars-crimson);    /* Main Event - Red/Crimson */
     --org-doublenode: var(--lcars-blue);      /* DoubleNode - Blue */
     --org-devteam: var(--lcars-cyan);         /* Dev Team/Academy - Cyan */
     --org-academy: var(--lcars-cyan);         /* Academy - Cyan (matches sidebar) */
@@ -116,7 +115,7 @@
        Unique colors for each division/team
        ═══════════════════════════════════════════════════════════════════════════ */
 
-    /* Main Event Divisions */
+    /* App Divisions */
     --div-ios: var(--lcars-blue);             /* iOS - TNG Blue */
     --div-android: var(--lcars-green);        /* Android - TOS Green */
     --div-firebase: var(--lcars-amber);       /* Firebase - DS9 Amber */
@@ -182,12 +181,6 @@
    ------------------------------------------------------------------------------- */
 
 /* Organization Classes - Set the --org-color variable */
-.org-mainevent {
-    --org-color: var(--org-mainevent);
-    --org-color-light: var(--lcars-rose);
-    --org-color-dark: var(--lcars-red);
-}
-
 .org-doublenode {
     --org-color: var(--org-doublenode);
     --org-color-light: var(--lcars-lavender);
@@ -1847,7 +1840,6 @@
     letter-spacing: var(--lcars-spacing-normal);
 }
 
-.org-nav-button.org-mainevent { background: var(--lcars-crimson); }
 .org-nav-button.org-doublenode { background: var(--lcars-blue); }
 .org-nav-button.org-academy { background: var(--lcars-cyan); }
 .org-nav-button.org-personal { background: var(--lcars-green); }
@@ -2374,7 +2366,7 @@
    have no effect on the header.
    ------------------------------------------------------------------------------- */
 
-/* Crimson - Main Event */
+/* Crimson */
 .org-color-crimson {
     --fleet-header-primary: var(--lcars-crimson);
     --fleet-header-accent:  var(--lcars-rose);
@@ -3310,7 +3302,6 @@
 .team-terminal-logo.div-firebase { border-color: var(--lcars-amber); }
 .team-terminal-logo.div-command { border-color: var(--lcars-lavender); }
 .team-terminal-logo.div-dns { border-color: var(--lcars-cyan); }
-.team-terminal-logo.div-mainevent { border-color: var(--lcars-crimson, #cc6666); }
 .team-terminal-logo.div-freelance { border-color: var(--lcars-teal, #66cccc); }
 .team-terminal-logo.div-spacedock { border-color: var(--div-spacedock); }
 .team-terminal-logo.div-snw { border-color: var(--div-snw); }
@@ -3333,7 +3324,6 @@
 .team-avatar-stack .team-avatar.div-firebase { border-color: var(--lcars-amber); }
 .team-avatar-stack .team-avatar.div-command { border-color: var(--lcars-lavender); }
 .team-avatar-stack .team-avatar.div-dns { border-color: var(--lcars-cyan); }
-.team-avatar-stack .team-avatar.div-mainevent { border-color: var(--lcars-crimson, #cc6666); }
 .team-avatar-stack .team-avatar.div-freelance { border-color: var(--lcars-teal, #66cccc); }
 .team-avatar-stack .team-avatar.div-spacedock { border-color: var(--div-spacedock); }
 .team-avatar-stack .team-avatar.div-snw { border-color: var(--div-snw); }
@@ -6866,17 +6856,6 @@
 }
 .lcars-avatar-tooltip.team-command .tooltip-divider {
     background: linear-gradient(90deg, var(--lcars-white) 0%, transparent 100%);
-}
-
-.lcars-avatar-tooltip.team-mainevent .tooltip-content {
-    border-color: var(--lcars-mauve);
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 15px rgba(204, 153, 204, 0.3);
-}
-.lcars-avatar-tooltip.team-mainevent .tooltip-name {
-    color: var(--lcars-mauve);
-}
-.lcars-avatar-tooltip.team-mainevent .tooltip-divider {
-    background: linear-gradient(90deg, var(--lcars-mauve) 0%, transparent 100%);
 }
 
 /* XACA-0970-012: a heading that carries a remediation tooltip should look

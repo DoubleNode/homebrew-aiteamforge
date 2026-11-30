@@ -274,7 +274,7 @@ test('XACA-0983-014 negative control: dispatch() on a card with no keydown liste
 });
 
 // ============================================================================
-// XACA-0983-013: .lcars-offline styling actually loaded by the 5 pages
+// XACA-0983-013: .lcars-offline styling actually loaded by the 4 pages
 // ============================================================================
 
 const OFFLINE_RULE_SELECTOR = '.team-card.lcars-terminal.lcars-offline';
@@ -292,8 +292,7 @@ const ALL_PAGES_AND_THEIR_CSS = {
     'lcars/lcars-dashboard.html': ['lcars/css/lcars-fleet.css', 'lcars/css/lcars-fleet-theme.css'],
     'lcars2/lcars-index.html': ['lcars2/css/lcars-fleet.css', 'lcars2/css/lcars-fleet-theme.css'],
     'lcars2/lcars-all.html': ['lcars2/css/lcars-fleet.css', 'lcars2/css/lcars-fleet-theme.css'],
-    'lcars2/lcars-doublenode.html': ['lcars2/css/lcars-fleet.css', 'lcars2/css/lcars-fleet-theme.css'],
-    'lcars2/lcars-mainevent.html': ['lcars2/css/lcars-fleet.css', 'lcars2/css/lcars-fleet-theme.css']
+    'lcars2/lcars-doublenode.html': ['lcars2/css/lcars-fleet.css', 'lcars2/css/lcars-fleet-theme.css']
 };
 const PAGES_AND_THEIR_CSS = Object.fromEntries(
     Object.entries(ALL_PAGES_AND_THEIR_CSS).filter(([htmlRelPath]) => fs.existsSync(path.join(PUBLIC_ROOT, htmlRelPath)))
@@ -339,9 +338,9 @@ for (const [htmlRelPath, expectedCss] of Object.entries(PAGES_AND_THEIR_CSS)) {
     });
 }
 
-test('XACA-0983-013 negative control: styles.css alone (the pre-fix reachable stylesheet) is not loaded by any of the 5 pages', () => {
+test('XACA-0983-013 negative control: styles.css alone (the pre-fix reachable stylesheet) is not loaded by any of the 4 pages', () => {
     // This is the actual pre-fix bug shape: styles.css DOES style
-    // .team-card.lcars-terminal.lcars-offline, but none of the 5 pages
+    // .team-card.lcars-terminal.lcars-offline, but none of the 4 pages
     // load styles.css -- so "the selector exists somewhere in the repo"
     // was never sufficient. Confirms the positive assertions above are
     // checking the right thing (stylesheets actually reachable from the

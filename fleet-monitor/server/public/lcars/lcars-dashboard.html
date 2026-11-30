@@ -36,13 +36,13 @@
 
          XACA-1030-004: lcars-dashboard.html is the ONE page under public/
          whose dashboard is chosen at RUNTIME via ?dashboard=<id>, not baked
-         in at author time. Every other page (the 4 root pages + 7 lcars/
+         in at author time. Every other page (the 3 root pages + 3 lcars/
          redirect stubs, XACA-1030-002/005) is wired to a single hardcoded
          dashboard= manifest variant because each one only ever serves that
-         one dashboard. This page serves all five, selected by query param
+         one dashboard. This page serves all four, selected by query param
          each load, so its correct manifest variant is unknowable when the
          HTML is written and must be resolved here instead.
-         /lcars/, /lcars/all, /lcars/mainevent and /lcars/doublenode all
+         /lcars/, /lcars/all and /lcars/doublenode all
          302-redirect to this file, so it is where nearly every real
          Add-to-Home-Screen actually happens — get this wrong and every one
          of those bookmarks launches the wrong dashboard.
@@ -59,7 +59,6 @@
         try {
             var DASHBOARDS = {
                 academy:    'Academy',
-                mainevent:  'Main Event',
                 doublenode: 'DoubleNode',
                 finance:    'Finance',
                 all:        'All Fleet'

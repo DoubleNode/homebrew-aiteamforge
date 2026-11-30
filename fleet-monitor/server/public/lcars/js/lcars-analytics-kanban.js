@@ -71,15 +71,15 @@ window.LCARSAnalyticsKanban = (function () {
     // -------------------------------------------------------------------------
     // Division mapping — maps team IDs to dashboard division IDs
     // Used for both display grouping and dashboard filtering.
-    // Dashboard configs (dashboards.json) use IDs like "mainevent", "academy".
+    // Dashboard configs (dashboards.json) use IDs like "doublenode", "academy".
     // -------------------------------------------------------------------------
 
     const DIVISION_MAP = {
         academy:    'academy',
-        command:    'mainevent',
-        android:    'mainevent',
-        firebase:   'mainevent',
-        ios:        'mainevent',
+        command:    'doublenode',
+        android:    'doublenode',
+        firebase:   'doublenode',
+        ios:        'doublenode',
         dns:        'dns',
     };
 
@@ -93,7 +93,7 @@ window.LCARSAnalyticsKanban = (function () {
 
     /** Legacy display-name grouping (used by renderDivisionSummary) */
     const DIVISION_DISPLAY = {
-        academy: 'DEVTEAM', mainevent: 'MAIN EVENT',
+        academy: 'DEVTEAM', doublenode: 'DOUBLENODE',
         dns: 'DOUBLENODE', legal: 'LEGAL', medical: 'MEDICAL'
     };
 
@@ -114,7 +114,7 @@ window.LCARSAnalyticsKanban = (function () {
             if (team.error) return;
             var teamId = (team.teamId || key).toLowerCase();
             // Match either: direct team ID in divisions OR mapped division group.
-            // Dashboard configs may contain team IDs ("android") or group IDs ("mainevent").
+            // Dashboard configs may contain team IDs ("android") or group IDs ("doublenode").
             if (activeDivisions.indexOf(teamId) !== -1 ||
                 activeDivisions.indexOf(getTeamDivision(teamId)) !== -1) {
                 filtered[key] = team;
@@ -667,7 +667,6 @@ window.LCARSAnalyticsKanban = (function () {
         // Division accent colors
         const DIVISION_COLORS = {
             'DEVTEAM':    '#99CCFF',
-            'MAIN EVENT': '#FF9900',
             'DOUBLENODE': '#CC99CC',
             'LEGAL':      '#FFCC99',
             'MEDICAL':    '#99CC99',

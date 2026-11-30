@@ -19,7 +19,7 @@ const { JSDOM } = require('jsdom');
 
 const PUB = path.join(__dirname, '..', 'public');
 const HOSTILE = '<img src=x onerror="window.__pwn=1">';
-const PAGES = ['lcars/lcars-dashboard.html', 'lcars2/lcars-all.html', 'lcars2/lcars-doublenode.html', 'lcars2/lcars-index.html', 'lcars2/lcars-mainevent.html'];
+const PAGES = ['lcars/lcars-dashboard.html', 'lcars2/lcars-all.html', 'lcars2/lcars-doublenode.html', 'lcars2/lcars-index.html']; // XACA-2014: lcars2/lcars-mainevent.html removed
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms) {
@@ -322,7 +322,7 @@ test('CSS: narrow-width rule keeps .notify-fr-table a real table; th[scope=row] 
     assert.match(css, /\.notify-fr-table th\[scope="row"\][^}]*border-bottom: 1px solid/);
 });
 
-test('XACA-1527-005: container on all 5 pages; ?v= cache-busters bumped and consistent', () => {
+test('XACA-1527-005: container on all 4 pages; ?v= cache-busters bumped and consistent', () => {
     const vers = new Set();
     for (const p of PAGES) {
         const h = fs.readFileSync(path.join(PUB, p), 'utf8');

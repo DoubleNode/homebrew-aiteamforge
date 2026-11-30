@@ -168,7 +168,8 @@ def _render_missing_roots_warning(manifest: "Manifest") -> str:
         "(or confirm the root is genuinely gone and remove the stale entry).",
         "2. Re-run the generator:",
         "   ```bash",
-        "   PYTHONPATH=lcars-ui python -m team_transfer.generator --team <team>",
+        "   PYTHONPATH=lcars-ui python -m team_transfer.generator --team <team>"
+        "  # plus --repo-root <path> for a team whose repo is outside $HOME",
         "   ```",
         "3. Confirm this section is gone from the regenerated checklist before exporting.",
         "",
@@ -281,11 +282,23 @@ def _render_section_export_database(
     return "\n".join(lines)
 
 
+def _needs_repo_root_flag(team_config: dict) -> bool:
+    """XACA-2014: a team whose repo is at a per-machine path ({repo_root} rules,
+    empty home_relative_root) is only exportable with --repo-root."""
+    return (not team_config.get("home_relative_root", "")
+            and channels_mod.config_needs_repo_root(team_config))
+
+
 def _render_section_secrets_export_zero(manifest: "Manifest", team_config: dict) -> str:
     home = manifest.home
     root = team_config.get("home_relative_root", "")
     team = team_config.get("team", "")
-    root_path = f"{home}/{root}" if root else home
+    needs_rr = _needs_repo_root_flag(team_config)
+    if needs_rr:
+        root_path = "<repo-root>"
+    else:
+        root_path = f"{home}/{root}" if root else home
+    rr_flag = " --repo-root <repo-root>" if needs_rr else ""
 
     lines = [
         "---",
@@ -309,7 +322,7 @@ def _render_section_secrets_export_zero(manifest: "Manifest", team_config: dict)
         "",
         "Re-run generator after seeding:",
         "```bash",
-        f"PYTHONPATH=lcars-ui python -m team_transfer.generator --team {team}",
+        f"PYTHONPATH=lcars-ui python -m team_transfer.generator --team {team}{rr_flag}",
         "```",
         "",
         "If this team genuinely has no secrets, no action is required. "

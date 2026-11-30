@@ -13,8 +13,8 @@
  * -- see git history / XACA-1110 for the originals). One module, driven by
  * `window.LCARS_DASHBOARD_CONFIG` (set by whichever per-org config script
  * the host page loads immediately before this one -- lcars-academy-config.js,
- * lcars-doublenode-config.js, lcars-mainevent-config.js, or
- * lcars-all-config.js). See
+ * lcars-doublenode-config.js, or lcars-all-config.js; the Main Event
+ * config/page were removed by XACA-2014). See
  * ~/dev-team/kanban/plans/XACA-1110/XACA-1110-design-decision.md for the
  * full rationale (D1-D8); do not reintroduce a per-org branch or registry
  * here (D5 -- the unified module must contain NO org registry).
@@ -1143,7 +1143,7 @@
         // D3: unmappedOrgColor is ALWAYS passed -- resolveColor's own `||`
         // chain already defaults to 'org-academy' when omitted, so academy
         // and 'all' (whose config sets the same default explicitly) are
-        // unaffected; doublenode/mainevent override it via their own config.
+        // unaffected; doublenode overrides it via its own config.
         return window.LCARS_ORG.resolveColor(group, CONFIG.unmappedOrgColor);
     }
 

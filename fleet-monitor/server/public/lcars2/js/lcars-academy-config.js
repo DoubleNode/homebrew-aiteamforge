@@ -16,7 +16,7 @@
  *
  * D5 hard constraint: the unified module contains NO org registry -- every
  * dashboard's identity lives in its own config file like this one, never in
- * the shared module. Do not add doublenode/mainevent data here.
+ * the shared module. Do not add doublenode data here.
  */
 
 window.LCARS_DASHBOARD_CONFIG = {

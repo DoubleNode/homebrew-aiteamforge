@@ -1334,7 +1334,6 @@
         // Handle special filename mappings where team name differs from logo filename
         const logoNameOverrides = {
             'ios': { 'stellar': 'stellar_cartography' },
-            'mainevent': { 'bridge': 'command', 'stellar': 'science', 'holodeck': 'helm', 'ops': 'comms' },
             'legal': { 'crane': 'chambers', 'shore': 'mediation', 'schmidt': 'timeline', 'chase': 'filings', 'sack': 'research', 'espenson': 'discovery' }
         };
 
@@ -1376,11 +1375,6 @@
                 'sisko': 'Ops Center', 'kira': 'Sickbay', 'dax': 'Stellar Cartography',
                 'obrien': 'Engineering', 'odo': 'Observation', 'bashir': 'Promenade',
                 'quark': 'Holodeck'
-            },
-            'mainevent': {
-                'bridge': 'Command', 'stellar': 'Science Lab', 'holodeck': 'Helm',
-                'ops': 'Communications', 'sickbay': 'Sickbay', 'engineering': 'Engineering',
-                'tactical': 'Tactical', 'helm': 'Helm'
             },
             'freelance': {
                 'archer': 'Command', 'phlox': 'Sickbay', 'tpol': 'Science Lab',

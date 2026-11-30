@@ -44,7 +44,6 @@ const UNIFIED_MODULE_REL_PATH = 'lcars2/js/lcars-fleet-dashboard-app.js';
 const DASHBOARD_TARGETS_ALL = [
     { label: 'academy', relPath: UNIFIED_MODULE_REL_PATH, configRelPath: 'lcars2/js/lcars-academy-config.js' },
     { label: 'doublenode', relPath: UNIFIED_MODULE_REL_PATH, configRelPath: 'lcars2/js/lcars-doublenode-config.js' },
-    { label: 'mainevent', relPath: UNIFIED_MODULE_REL_PATH, configRelPath: 'lcars2/js/lcars-mainevent-config.js' },
     { label: 'all', relPath: UNIFIED_MODULE_REL_PATH, configRelPath: 'lcars2/js/lcars-all-config.js' }
 ];
 // Same tap-mirroring existence filter every suite in this directory uses
@@ -56,13 +55,14 @@ const DASHBOARD_TARGETS = DASHBOARD_TARGETS_ALL
     .filter((t) => fs.existsSync(path.join(PUBLIC_ROOT, t.configRelPath)))
     .map((t) => Object.assign({}, t, { configGlobal: loadConfigGlobal(t.configRelPath) }));
 
-if (DASHBOARD_TARGETS.length !== 4 && DASHBOARD_TARGETS.length !== 2) {
-    // 4 in dev-team (all files present), 2 in the tap (academy + all only --
+if (DASHBOARD_TARGETS.length !== 3 && DASHBOARD_TARGETS.length !== 2) {
+    // 3 in dev-team (all files present; XACA-2014 removed mainevent), 2 in
+    // the tap (academy + all only --
     // see DASHBOARD_TARGETS_ALL comment). Anything else is a silent partial
     // discovery this harness must not paper over.
     throw new Error(
         'lcars-fleet-dashboard-matrix: DASHBOARD_TARGETS resolved to ' + DASHBOARD_TARGETS.length +
-            ' target(s) -- expected 4 (dev-team) or 2 (tap). Found: ' +
+            ' target(s) -- expected 3 (dev-team) or 2 (tap). Found: ' +
             JSON.stringify(DASHBOARD_TARGETS.map((t) => t.relPath))
     );
 }

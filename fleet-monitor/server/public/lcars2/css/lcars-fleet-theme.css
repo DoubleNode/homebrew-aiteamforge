@@ -33,9 +33,9 @@
        These are the dominant colors in the Fleet Monitor interface
        ═══════════════════════════════════════════════════════════════════════════ */
 
-    /* Red Spectrum - Used for Main Event organization, alerts, emphasis */
+    /* Red Spectrum - Used for alerts, emphasis */
     --lcars-red: #cc4444;           /* Deep red - headers, important elements */
-    --lcars-crimson: #ff4466;       /* Bright crimson - Main Event primary */
+    --lcars-crimson: #ff4466;       /* Bright crimson - alert primary */
     --lcars-rose: #ff6688;          /* Light rose - hover states on red */
 
     /* Blue Spectrum - Used for DoubleNode organization, info, navigation */
@@ -101,7 +101,6 @@
        Each organization has a primary color identity
        ═══════════════════════════════════════════════════════════════════════════ */
 
-    --org-mainevent: var(--lcars-crimson);    /* Main Event - Red/Crimson */
     --org-doublenode: var(--lcars-blue);      /* DoubleNode - Blue */
     --org-devteam: var(--lcars-cyan);         /* Dev Team - Cyan */
     --org-academy: var(--lcars-purple);       /* Academy - Purple */
@@ -132,12 +131,6 @@
    ------------------------------------------------------------------------------- */
 
 /* Organization Classes - Set the --org-color variable */
-.org-mainevent {
-    --org-color: var(--org-mainevent);
-    --org-color-light: var(--lcars-rose);
-    --org-color-dark: var(--lcars-red);
-}
-
 .org-doublenode {
     --org-color: var(--org-doublenode);
     --org-color-light: var(--lcars-lavender);
@@ -1466,7 +1459,6 @@
     letter-spacing: var(--lcars-spacing-normal);
 }
 
-.org-nav-button.org-mainevent { background: var(--lcars-crimson); }
 .org-nav-button.org-doublenode { background: var(--lcars-blue); }
 .org-nav-button.org-academy { background: var(--lcars-cyan); }
 .org-nav-button.org-personal { background: var(--lcars-green); }
@@ -1592,9 +1584,6 @@
 .sidebar-link[href*="index"] {
     background: var(--lcars-cyan);
 }
-.sidebar-link[href*="mainevent"] {
-    background: var(--lcars-crimson);
-}
 .sidebar-link[href*="doublenode"] {
     background: var(--lcars-blue);
 }
@@ -1610,10 +1599,6 @@
 .sidebar-link[href*="index"].active {
     background: var(--lcars-black);
     color: var(--lcars-cyan);
-}
-.sidebar-link[href*="mainevent"].active {
-    background: var(--lcars-black);
-    color: var(--lcars-crimson);
 }
 .sidebar-link[href*="doublenode"].active {
     background: var(--lcars-black);
@@ -1760,7 +1745,7 @@
    Applied to body element to affect header AND top-sidebar corner cutout
    ------------------------------------------------------------------------------- */
 
-/* Crimson - Main Event */
+/* Crimson */
 .org-color-crimson .top-bar,
 .org-color-crimson .top-sidebar,
 .org-color-crimson .top-bar-buttons {
@@ -1772,11 +1757,6 @@
         var(--lcars-black) 30px,
         var(--lcars-crimson) 30px
     );
-}
-/* Hide dashboard switcher on Main Event */
-.org-color-crimson .sidebar-link,
-.org-color-crimson .sidebar-label:nth-of-type(2) {
-    display: none;
 }
 
 /* Blue - DoubleNode */

@@ -111,15 +111,16 @@ function getActualResults() {
 // ============================================================================
 
 test('harness sanity: DASHBOARD_TARGETS resolves to a known-good count', () => {
-    // 4 in dev-team (all 4 files present), 2 in the tap (academy + all only
-    // -- XACA-0139 excludes doublenode + mainevent). Any other count is a
+    // 3 in dev-team (academy/doublenode/all -- XACA-2014 removed the
+    // mainevent dashboard), 2 in the tap (academy + all only -- XACA-0139
+    // excludes doublenode). Any other count is a
     // silent partial discovery this suite must not paper over -- see
     // lcars-fleet-dashboard-matrix.js's own throw for the same invariant,
     // asserted here too so a failure surfaces as a named test, not a
     // require()-time crash with a less discoverable stack.
     assert.ok(
-        DASHBOARD_TARGETS.length === 4 || DASHBOARD_TARGETS.length === 2,
-        'DASHBOARD_TARGETS must resolve to 4 (dev-team) or 2 (tap) targets, found ' + DASHBOARD_TARGETS.length
+        DASHBOARD_TARGETS.length === 3 || DASHBOARD_TARGETS.length === 2,
+        'DASHBOARD_TARGETS must resolve to 3 (dev-team) or 2 (tap) targets, found ' + DASHBOARD_TARGETS.length
     );
 });
 
@@ -410,8 +411,7 @@ test('filterData() filters divisions and machine sessions to CONFIG.divisions ex
     // CONFIG.divisions, rather than keeping it with an empty sessions array.
     const expectedByLabel = {
         academy: { divisions: ['academy'], machine1Divisions: ['academy'], machine2Divisions: null },
-        doublenode: { divisions: ['dns', 'freelance'], machine1Divisions: ['dns'], machine2Divisions: ['freelance'] },
-        mainevent: { divisions: ['android', 'command', 'firebase', 'ios'], machine1Divisions: ['android'], machine2Divisions: ['command'] }
+        doublenode: { divisions: ['dns', 'freelance'], machine1Divisions: ['dns'], machine2Divisions: ['freelance'] }
     };
 
     for (const target of DASHBOARD_TARGETS) {
@@ -454,7 +454,7 @@ test('filterData() filters divisions and machine sessions to CONFIG.divisions ex
 // getDivisionPriority(): D2 equivalence proof, run for real (not just read)
 // ============================================================================
 
-test('getDivisionPriority() returns IDENTICAL values across all 4 targets for every code (D2)', async () => {
+test('getDivisionPriority() returns IDENTICAL values across all targets for every code (D2)', async () => {
     const perTarget = {};
     for (const target of DASHBOARD_TARGETS) {
         perTarget[target.label] = await capturePriorities(target);
@@ -485,7 +485,7 @@ test('getDivisionPriority() returns IDENTICAL values across all 4 targets for ev
 // ============================================================================
 
 test('candyOptions.section matches the design decision table exactly', async () => {
-    const expected = { academy: 'overview', doublenode: 'overview', mainevent: 'organizations', all: 'overview' };
+    const expected = { academy: 'overview', doublenode: 'overview', all: 'overview' };
     for (const target of DASHBOARD_TARGETS) {
         const section = await captureCandySection(target);
         assert.ok(
@@ -520,7 +520,7 @@ test('candyOptions.section matches the design decision table exactly', async () 
 // branch being dead code.
 // ============================================================================
 
-const FILTERED_LABELS = ['academy', 'doublenode', 'mainevent'];
+const FILTERED_LABELS = ['academy', 'doublenode'];
 
 test('D1.4 pinning: the unified module\'s DOMContentLoaded handler is async for every dashboard (accepted non-change, realized)', () => {
     for (const target of DASHBOARD_TARGETS) {

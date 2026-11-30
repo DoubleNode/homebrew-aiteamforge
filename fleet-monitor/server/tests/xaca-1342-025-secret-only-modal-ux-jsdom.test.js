@@ -53,7 +53,7 @@ const PUBLIC_ROOT = path.join(__dirname, '..', 'public');
 
 const VARIANTS = [
     { name: 'lcars',  html: 'lcars/lcars-dashboard.html',    js: 'lcars/js/lcars-engines.js' },
-    { name: 'lcars2', html: 'lcars2/lcars-mainevent.html',   js: 'lcars2/js/lcars-engines.js' },
+    { name: 'lcars2', html: 'lcars2/lcars-doublenode.html',  js: 'lcars2/js/lcars-engines.js' }, // XACA-2014: was lcars-mainevent.html (removed)
 ];
 
 const SECRET_ENGINE = {

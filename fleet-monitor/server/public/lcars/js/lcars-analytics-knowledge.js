@@ -51,10 +51,10 @@ window.LCARSAnalyticsKnowledge = (function () {
 
     const DIVISION_MAP = {
         academy:    'academy',
-        command:    'mainevent',
-        android:    'mainevent',
-        firebase:   'mainevent',
-        ios:        'mainevent',
+        command:    'doublenode',
+        android:    'doublenode',
+        firebase:   'doublenode',
+        ios:        'doublenode',
         dns:        'dns',
     };
 

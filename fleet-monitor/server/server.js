@@ -127,10 +127,6 @@ const TAP_VERSION_FETCH_MIN_RETRY_MS = 60 * 1000; // 1 minute
 const HOME_DIR = process.env.HOME || '/Users/darrenehlers';
 const KANBAN_DIRS = [
     path.join(HOME_DIR, 'dev-team', 'kanban'),
-    path.join('/Users/Shared/Development/Main Event/MainEventApp-iOS', 'kanban'),
-    path.join('/Users/Shared/Development/Main Event/MainEventApp-Android', 'kanban'),
-    path.join('/Users/Shared/Development/Main Event/MainEventApp-Functions', 'kanban'),
-    path.join('/Users/Shared/Development/Main Event/dev-team', 'kanban'),
     path.join('/Users/Shared/Development/DNSFramework', 'kanban'),
     path.join(HOME_DIR, 'legal', 'coparenting', 'kanban'),
     path.join(HOME_DIR, 'medical', 'general', 'kanban'),
@@ -751,7 +747,6 @@ function setStaticCacheHeaders(res, filePath) {
 // back to the ui=lcars form for any dashboard id missing from this map.
 const MANIFEST_LCARS2_PATHS = {
     academy: '/lcars2/lcars-index.html',
-    mainevent: '/lcars2/lcars-mainevent.html',
     doublenode: '/lcars2/lcars-doublenode.html',
     all: '/lcars2/lcars-all.html',
 };
@@ -871,8 +866,8 @@ app.get('/appicons/fleet.webmanifest', (req, res) => {
  *
  * WHY THIS EXISTS, and why the inline head script in the page is not enough.
  * This is the ONE page whose dashboard is chosen at runtime, and it is where
- * nearly every real Add-to-Home-Screen happens -- /lcars/, /lcars/all,
- * /lcars/mainevent and /lcars/doublenode all 302 here, and the root and
+ * nearly every real Add-to-Home-Screen happens -- /lcars/, /lcars/all
+ * and /lcars/doublenode all 302 here, and the root and
  * lcars/ redirect stubs land here too.
  *
  * XACA-1030-004 handled it with an inline head script that rewrites
@@ -4091,7 +4086,7 @@ app.post('/api/epics/:team', requireAdminKey, (req, res) => {
         // Get team code for Epic ID
         const teamCodes = {
             'academy': 'ACA', 'ios': 'IOS', 'android': 'AND', 'firebase': 'FIR',
-            'freelance': 'FRE', 'dns': 'DNS', 'command': 'CMD', 'mainevent': 'MEV'
+            'freelance': 'FRE', 'dns': 'DNS', 'command': 'CMD'
         };
         const teamCode = teamCodes[team.toLowerCase()] || team.slice(0, 3).toUpperCase();
         const epicId = `E${teamCode}-${String(board.nextEpicId).padStart(4, '0')}`;
@@ -4231,15 +4226,6 @@ app.get('/all', (req, res) => {
 });
 
 /**
- * GET /mainevent
- * Serve Main Event filtered dashboard
- */
-app.get('/mainevent', (req, res) => {
-    res.set('Cache-Control', 'no-cache, must-revalidate');
-    res.sendFile(path.join(__dirname, 'public', 'mainevent.html'));
-});
-
-/**
  * GET /doublenode
  * Serve DoubleNode filtered dashboard (includes Academy)
  */
@@ -4265,14 +4251,6 @@ app.get('/lcars', (req, res, next) => {
 
 app.get('/lcars/', (req, res) => {
     res.redirect(302, '/lcars/lcars-dashboard.html?dashboard=academy');
-});
-
-/**
- * GET /lcars/mainevent
- * Redirect to unified Main Event dashboard
- */
-app.get('/lcars/mainevent', (req, res) => {
-    res.redirect(302, '/lcars/lcars-dashboard.html?dashboard=mainevent');
 });
 
 /**
@@ -4442,18 +4420,16 @@ app.listen(PORT, () => {
     console.log('');
     console.log('  Classic Dashboards:');
     console.log(`    🎓  Academy (default): http://localhost:${PORT}/`);
-    console.log(`    🎯  Main Event: http://localhost:${PORT}/mainevent`);
     console.log(`    🔷  DoubleNode: http://localhost:${PORT}/doublenode`);
     console.log(`    🌐  All Teams: http://localhost:${PORT}/all`);
     console.log('');
     console.log('  LCARS Unified Dashboard:');
     console.log(`    🖖  Academy: http://localhost:${PORT}/lcars/lcars-dashboard.html?dashboard=academy`);
-    console.log(`    🎯  Main Event: http://localhost:${PORT}/lcars/lcars-dashboard.html?dashboard=mainevent`);
     console.log(`    🔷  DoubleNode: http://localhost:${PORT}/lcars/lcars-dashboard.html?dashboard=doublenode`);
     console.log(`    🌐  All Fleet: http://localhost:${PORT}/lcars/lcars-dashboard.html?dashboard=all`);
     console.log('');
     console.log('  LCARS Shortcuts (redirect to unified):');
-    console.log(`    /lcars → Academy  |  /lcars/mainevent  |  /lcars/doublenode  |  /lcars/all`);
+    console.log(`    /lcars → Academy  |  /lcars/doublenode  |  /lcars/all`);
     console.log('');
     console.log('  Configuration:');
     console.log(`    - Offline threshold: ${OFFLINE_THRESHOLD_MS / 1000}s`);

@@ -98,16 +98,16 @@ window.LCARSAnalyticsPages = (function () {
     // =========================================================================
     // DIVISION FILTERING
     // Maps team IDs to dashboard division IDs (from dashboards.json).
-    // Dashboard configs use division IDs like "mainevent", "academy", etc.
+    // Dashboard configs use division IDs like "doublenode", "academy", etc.
     // Team IDs from the API are "android", "ios", "firebase", etc.
     // =========================================================================
 
     const DIVISION_MAP = {
         academy:  'academy',
-        command:  'mainevent',
-        android:  'mainevent',
-        firebase: 'mainevent',
-        ios:      'mainevent',
+        command:  'doublenode',
+        android:  'doublenode',
+        firebase: 'doublenode',
+        ios:      'doublenode',
         dns:      'dns'
     };
 
@@ -121,7 +121,7 @@ window.LCARSAnalyticsPages = (function () {
         if (!divisions) return true; // All Fleet — no filter
         var id = teamId.toLowerCase();
         // Match either: direct team ID or mapped division group.
-        // Dashboard configs may contain team IDs ("android") or group IDs ("mainevent").
+        // Dashboard configs may contain team IDs ("android") or group IDs ("doublenode").
         return divisions.indexOf(id) !== -1 ||
             divisions.indexOf(getTeamDivision(id)) !== -1;
     }

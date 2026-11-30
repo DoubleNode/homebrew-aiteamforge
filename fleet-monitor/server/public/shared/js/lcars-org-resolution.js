@@ -59,11 +59,14 @@
      */
     var STATIC_ORGS = {
         'academy':  'DEVTEAM',
-        'android':  'MAIN EVENT',
-        'command':  'MAIN EVENT',
+        // XACA-2014: android/command/firebase/ios moved from the retired
+        // MAIN EVENT org to DOUBLENODE (the default org) until a later
+        // XACA-1802 phase retires the teams themselves.
+        'android':  'DOUBLENODE',
+        'command':  'DOUBLENODE',
         'dns':      'DOUBLENODE',
-        'firebase': 'MAIN EVENT',
-        'ios':      'MAIN EVENT',
+        'firebase': 'DOUBLENODE',
+        'ios':      'DOUBLENODE',
         'finance':  'FINANCE',
         'legal':    'LEGAL',
         'medical':  'MEDICAL'
@@ -225,7 +228,6 @@
     var ORG_CLASSES = {
         'DEVTEAM':    'org-academy',
         'DOUBLENODE': 'org-doublenode',
-        'MAIN EVENT': 'org-mainevent',
         'LEGAL':      'org-legal',
         'MEDICAL':    'org-medical',
         'FINANCE':    'org-finance'

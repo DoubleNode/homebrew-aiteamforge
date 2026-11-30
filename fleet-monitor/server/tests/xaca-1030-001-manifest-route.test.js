@@ -81,7 +81,6 @@ function loadDashboardConfigOrRespond(res) { // eslint-disable-line no-unused-va
 
 const MANIFEST_LCARS2_PATHS = {
     academy: '/lcars2/lcars-index.html',
-    mainevent: '/lcars2/lcars-mainevent.html',
     doublenode: '/lcars2/lcars-doublenode.html',
     all: '/lcars2/lcars-all.html',
 };
@@ -176,15 +175,18 @@ function getStaticFirstApp() {
     return _staticFirstApp;
 }
 
-// Sanity: the real dashboards.json actually has the 5 ids this suite
+// Sanity: the real dashboards.json actually has the 4 ids this suite
 // exercises against, so a future removal of one fails loudly here instead
 // of these tests quietly asserting against dashboards that no longer exist.
 const REAL_DASHBOARD_IDS = new Set(
     (loadDashboardConfig().dashboards || []).map((d) => d.id)
 );
-for (const id of ['academy', 'mainevent', 'doublenode', 'finance', 'all']) {
+for (const id of ['academy', 'doublenode', 'finance', 'all']) {
     assert.ok(REAL_DASHBOARD_IDS.has(id), `expected dashboards.json to contain id "${id}"`);
 }
+// XACA-2014: the Main Event dashboard was retired -- its id must stay gone,
+// so every mainevent request below exercises the academy fallback.
+assert.ok(!REAL_DASHBOARD_IDS.has('mainevent'), 'dashboards.json must no longer contain id "mainevent" (XACA-2014)');
 
 // ============================================================================
 // CONTRACT TESTS (against the correctly-ordered app -- matches server.js)
@@ -220,7 +222,7 @@ test('dashboard=finance, ui=lcars2 -> falls back to lcars form (no lcars2 page e
 });
 
 test('ui=root -> "/" start_url, "Fleet Monitor"/"Fleet" name, dashboard ignored', async () => {
-    const res = await request(getRouteFirstApp()).get('/appicons/fleet.webmanifest?ui=root&dashboard=mainevent');
+    const res = await request(getRouteFirstApp()).get('/appicons/fleet.webmanifest?ui=root&dashboard=doublenode');
     assert.equal(res.status, 200);
     assert.equal(res.body.start_url, '/');
     assert.equal(res.body.name, 'Fleet Monitor');
@@ -651,7 +653,6 @@ describe('shadowing proof (e): the real server.js answers the manifest route (li
     // ========================================================================
     const PARSE_TIME_CASES = [
         ['all', 'All Fleet'],
-        ['mainevent', 'Main Event'],
         ['doublenode', 'DoubleNode'],
         ['academy', 'Academy'],
     ];
@@ -684,6 +685,26 @@ describe('shadowing proof (e): the real server.js answers the manifest route (li
         assert.ok(html.includes('<link rel="manifest" href="/appicons/fleet.webmanifest?dashboard=academy&amp;ui=lcars">'));
         assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="Academy">'));
         assert.ok(!html.includes('alert(1)'), 'the payload reached the served HTML');
+    });
+
+    // XACA-2014: the Main Event dashboard, its pages and its routes are gone.
+    test('XACA-2014: the retired /mainevent and /lcars/mainevent routes now 404 (no redirect, no page)', async () => {
+        for (const p of ['/mainevent', '/lcars/mainevent', '/mainevent.html', '/lcars/lcars-mainevent.html', '/lcars2/lcars-mainevent.html', '/lcars2/js/lcars-mainevent-config.js']) {
+            const res = await fetch(`${baseUrl}${p}`, { redirect: 'manual' });
+            assert.equal(res.status, 404, `${p} should be gone, got ${res.status}`);
+        }
+    });
+
+    test('XACA-2014: a stale ?dashboard=mainevent bookmark falls back to academy (page and manifest)', async () => {
+        const html = await (await fetch(`${baseUrl}/lcars/lcars-dashboard.html?dashboard=mainevent`)).text();
+        assert.ok(html.includes('<link rel="manifest" href="/appicons/fleet.webmanifest?dashboard=academy&amp;ui=lcars">'));
+        assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="Academy">'));
+        assert.ok(!html.includes('dashboard=mainevent'), 'the retired id leaked into the served HTML');
+        for (const ui of ['lcars', 'lcars2']) {
+            const m = await (await fetch(`${baseUrl}/appicons/fleet.webmanifest?dashboard=mainevent&ui=${ui}`)).json();
+            assert.equal(m.name, 'Academy', `ui=${ui}: retired id must resolve to the academy default`);
+            assert.ok(!String(m.start_url).includes('mainevent'), `ui=${ui}: start_url still names mainevent: ${m.start_url}`);
+        }
     });
 
     test('XACA-1030-029: the route is registered BEFORE express.static, or the static file wins', async () => {
