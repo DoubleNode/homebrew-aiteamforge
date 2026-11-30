@@ -523,22 +523,32 @@ def agent_files(group: str, team: str | None = None, board: Path | None = None,
 
 
 def _shim_lookup(manifest: dict, legacy: list[Path] | None, candidates) -> Path | None:
-    """First existing legacy file. candidates(prefix) yields (subdir, filename)."""
+    """First existing legacy file. candidates(prefix) yields (subdir, filename).
+
+    Agents: the dev-tree canonical `<root>/.claude/agents-master/<prefix>/` is
+    searched FIRST, across every root, before any `<prefix>/agents` or
+    `<prefix>/personas/agents` copy (XACA-2016-028). Those copies are stale
+    duplicates in a dev tree (e.g. android/personas/agents differs from
+    agents-master/android) or tap mirrors of agents-master, so letting them win
+    served an out-of-date persona. Non-agent kinds keep the plain root order.
+    """
     legacy_info = manifest.get("legacy")
     prefix = legacy_info.get("team_prefix") if isinstance(legacy_info, dict) else None
     if not isinstance(prefix, str) or not SLUG_RE.match(prefix):
         return None
     roots = legacy if legacy is not None else legacy_roots()
+    wanted = list(candidates(prefix))
     for root in roots:
-        bases = [root / prefix, root / prefix / "personas"]
-        for sub, fname in candidates(prefix):
-            for base in bases:
-                hit = _contained(base, *sub.split("/"), fname)
+        for sub, fname in wanted:
+            if sub == "agents":
+                hit = _contained(root / ".claude" / "agents-master", prefix, fname)
                 if hit and hit.is_file():
                     return hit
-            if sub == "agents":
-                # dev-tree canonical agents: <root>/.claude/agents-master/<prefix>/<file>
-                hit = _contained(root / ".claude" / "agents-master", prefix, fname)
+    for root in roots:
+        bases = [root / prefix, root / prefix / "personas"]
+        for sub, fname in wanted:
+            for base in bases:
+                hit = _contained(base, *sub.split("/"), fname)
                 if hit and hit.is_file():
                     return hit
     return None

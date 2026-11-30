@@ -73,6 +73,9 @@ const {
     getAuthPosture,
 } = require('./lib/auth-middleware');
 const { registerAuthRoutes } = require('./lib/auth-routes');
+// XACA-2016 P4c: crew art and team theme from theme packs (plan D3/D8).
+const { createThemePackIndex, normalizeThemeSeries, registerThemePackAvatarRoute } = require('./lib/theme-packs');
+const themePackIndex = createThemePackIndex({ serverDir: __dirname });
 
 // ============================================================================
 // CONFIGURATION
@@ -947,6 +950,11 @@ app.get('/lcars/lcars-dashboard.html', (req, res, next) => {
 // XACA-2014-023: retired dashboard URLs 301 to the default dashboard instead
 // of falling through to Express's bare "Cannot GET". Before the static mount.
 require('./lib/retired-routes').registerRetiredRedirects(app);
+
+// XACA-2016 P4c (plan D8): /avatars/<prefix>_<name>_<kind>.png for a crew whose
+// art moved into its theme pack is answered from the pack; a miss falls
+// through to the static mount below, so crews that have not moved are unchanged.
+registerThemePackAvatarRoute(app, themePackIndex, setStaticCacheHeaders);
 
 app.use(express.static(path.join(__dirname, 'public'), { redirect: false, setHeaders: setStaticCacheHeaders }));
 
@@ -2311,7 +2319,7 @@ const MACHINE_ID_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
  */
 app.post('/api/team-register', requireApiKey, (req, res) => {
     try {
-        const { team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals, machineSlug, machineId } = req.body;
+        const { team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals, machineSlug, machineId, theme } = req.body;
 
         // Validate required fields
         if (!team || !organization || !kanbanDir || !terminals) {
@@ -2418,7 +2426,9 @@ app.post('/api/team-register', requireApiKey, (req, res) => {
             terminals,
             registeredAt: existingTeam?.registeredAt || now,
             lastSeen: now,
-            machines: teamMachines
+            machines: teamMachines,
+            // XACA-2016 P4c: optional board theme.series ('SNW' or {series}); null when absent/invalid.
+            themeSeries: normalizeThemeSeries(theme)
         };
 
         // Store team data (idempotent - updates if already exists)
@@ -2747,7 +2757,9 @@ app.get('/api/registered-teams', (req, res) => {
                 registeredAt: team.registeredAt,
                 lastSeen: team.lastSeen,
                 machines: enrichedMachines,
-                machineCount: Object.keys(enrichedMachines).length
+                machineCount: Object.keys(enrichedMachines).length,
+                // XACA-2016 P4c: {series, title} or null; additive, old clients ignore it.
+                theme: themePackIndex.teamTheme(team.team, team.themeSeries)
             };
         }).sort((a, b) => a.team.localeCompare(b.team));
 

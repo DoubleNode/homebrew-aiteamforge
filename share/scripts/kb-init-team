@@ -1722,7 +1722,28 @@ _kbit_agent_roster_for_team() {
     local group
     group=$(_kbit_agents_master_group_for_team "$team_id")
     local master_dir="${HOME}/dev-team/.claude/agents-master/${group}"
-    [[ -d "$master_dir" ]] || return 1
+    # XACA-2016 P4c: a crew moved into its theme pack (SNW first) has no
+    # agents-master/<group> any more; its agents live in
+    # .claude/themes-master/<series>/agents, the pack whose pack.json
+    # legacy.team_prefix is <group> (same rule as kanban-helpers.sh
+    # _kb_persona_agent_dirs).
+    if [[ ! -d "$master_dir" ]]; then
+        local pj prefix
+        master_dir=""
+        for pj in "${HOME}/dev-team/.claude/themes-master"/*/pack.json; do
+            [[ -f "$pj" && -d "${pj%/pack.json}/agents" ]] || continue
+            prefix=$(python3 -c 'import json,sys
+try:
+    print((json.load(open(sys.argv[1])).get("legacy") or {}).get("team_prefix") or "")
+except Exception:
+    pass' "$pj" 2>/dev/null)
+            if [[ -n "$prefix" && "$prefix" == "$group" ]]; then
+                master_dir="${pj%/pack.json}/agents"
+                break
+            fi
+        done
+        [[ -n "$master_dir" ]] || return 1
+    fi
 
     local f name
     for f in "${master_dir}"/*.md; do

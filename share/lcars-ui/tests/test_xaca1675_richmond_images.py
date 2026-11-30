@@ -259,9 +259,11 @@ class TestRosterAndHarness(_ServeImageBase):
     def test_harness_control_resolves_a_known_good_team(self):
         """Positive control: the identical code path resolves an existing
         team (snw) to its own bytes. If this fails the harness is broken, so
-        a richmond failure cannot be trusted to mean 'files missing'."""
-        control = REPO_ROOT / "snw" / "personas" / "avatars" / "snw_pike_avatar.png"
-        self.assertTrue(control.is_file(), "control asset snw_pike_avatar.png missing")
+        a richmond failure cannot be trusted to mean 'files missing'.
+        XACA-2016 P4c: SNW's art lives in its theme pack now, so the legacy
+        URL name resolves to the pack file (legacy_codename pike -> pike-snw)."""
+        control = REPO_ROOT / ".claude" / "themes-master" / "snw" / "avatars" / "pike-snw_avatar.png"
+        self.assertTrue(control.is_file(), "control asset pike-snw_avatar.png missing")
         code, body, _ = self._serve("snw_pike_avatar.png")
         self.assertEqual(code, 200)
         self.assertEqual(body, control.read_bytes())

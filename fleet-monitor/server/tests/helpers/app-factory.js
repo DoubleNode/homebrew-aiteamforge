@@ -32,6 +32,8 @@ const vaultStore = require('../../lib/vault-store');
 // (shared, so tests exercise the shipping logic) and the ADMIN-tier gate is the real middleware.
 const { retireMachineSlug, createRetireAudit, writeTeamsFileAtomic } = require('../../lib/registered-teams-retire');
 const { requireAdminKey } = require('../../lib/auth-middleware');
+// XACA-2016 P4c: the SAME module server.js uses for the team theme.
+const { createThemePackIndex, normalizeThemeSeries } = require('../../lib/theme-packs');
 
 // ============================================================================
 // PURE HELPER FUNCTIONS (mirrored from server.js — must stay in sync)
@@ -432,6 +434,10 @@ function createApp(opts = {}) {
     const pushedBoards = opts.pushedBoards || new Map();
     const pushedKnowledge = opts.pushedKnowledge || new Map();
     const tmpDir = opts.tmpDir || fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-test-'));
+    // XACA-2016 P4c: pack roots for the registered-team `theme` field.
+    // Default: the same roots server.js uses (env, dev, tap); tests that
+    // assert on `theme` pass opts.themeRoots (a tmp fixture) instead.
+    const themePackIndex = createThemePackIndex(opts.themeRoots ? { roots: opts.themeRoots, ttlMs: 0 } : {});
 
     // XACA-1031-007: mirrors server.js's `latestTapVersion` module-level
     // cache variable, but WITHOUT the real network fetch/TTL machinery --
@@ -860,7 +866,7 @@ function createApp(opts = {}) {
     // copies of the same prose.
     app.post('/api/team-register', (req, res) => {
         try {
-            const { team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals, machineSlug, machineId } = req.body;
+            const { team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals, machineSlug, machineId, theme } = req.body;
 
             if (!team || !organization || !kanbanDir || !terminals) {
                 return res.status(400).json({
@@ -933,7 +939,9 @@ function createApp(opts = {}) {
                 terminals,
                 registeredAt: existingTeam?.registeredAt || now,
                 lastSeen: now,
-                machines: teamMachines
+                machines: teamMachines,
+                // XACA-2016 P4c: optional board theme.series ('SNW' or {series}); null when absent/invalid.
+                themeSeries: normalizeThemeSeries(theme)
             };
 
             registeredTeams.set(team, teamData);
@@ -1057,7 +1065,9 @@ function createApp(opts = {}) {
                     registeredAt: team.registeredAt,
                     lastSeen: team.lastSeen,
                     machines: enrichedMachines,
-                    machineCount: Object.keys(enrichedMachines).length
+                    machineCount: Object.keys(enrichedMachines).length,
+                    // XACA-2016 P4c: {series, title} or null; additive, old clients ignore it.
+                    theme: themePackIndex.teamTheme(team.team, team.themeSeries)
                 };
             }).sort((a, b) => a.team.localeCompare(b.team));
             res.json({ teams, total: teams.length, timestamp: new Date().toISOString() });
