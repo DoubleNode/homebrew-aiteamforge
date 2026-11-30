@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.32] - 2026-11-30
 - XACA-2019 ticket-lamp lane shows a board-blocked ticket as blocked, not stalled
 - Tap files updated in this publish: `share/claude-mods/ticket-lamp/README.md`,`share/claude-mods/ticket-lamp/hooks/lanes.test.tsx` `share/claude-mods/ticket-lamp/hooks/register.tsx`,`share/claude-mods/ticket-lamp/tests/gen_lanes_fixture.py` `share/claude-mods/ticket-lamp/tests/lanes.fixture.json`,`share/claude-mods/ticket-lamp/tests/lanes.fixture.ts` `share/claude-mods/ticket-lamp/types/index.d.ts`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2016 P4a - LCARS, agent panel and kb-init-team read crew art from theme packs
@@ -8390,7 +8392,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.31...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.32...HEAD
+[0.21.32]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.31...v0.21.32
 [0.21.31]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.30...v0.21.31
 [0.21.30]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.29...v0.21.30
 [0.21.29]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.28...v0.21.29
