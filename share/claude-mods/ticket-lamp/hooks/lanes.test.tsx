@@ -188,6 +188,13 @@ test('blocker ids: first one plus "(+N more)", invalid entries dropped, none rea
   expect(laneBlockers({ boardStatus: 'in_progress', blockedBy: ['A-1'] })).toBeNull()
 })
 
+test('laneVerdict(lane, false) is the orchestrator\'s own verdict, ignoring the board', async () => {
+  const blocked = { boardStatus: 'blocked', blockedBy: ['XACA-2015'] }
+  expect(laneVerdict(lane('STALLED', 'stalled', blocked), false).text).toBe('stalled !')
+  expect(laneVerdict(lane('IN_REVIEW', 'review', blocked), false).text).toBe('PR #7 gates')
+  expect(laneVerdict(lane('IN_REVIEW', 'review', blocked)).text).toBe('blocked by XACA-2015 ⊘')
+})
+
 test('missing or malformed board status keeps today\'s verdict; a malformed lane is still "?" even when blocked', async () => {
   for (const boardStatus of [undefined, null, 42, 'Blocked', 'in_progress', ['blocked']]) {
     expect(laneVerdict(lane('STALLED', 'stalled', { boardStatus, blockedBy: ['XACA-2015'] })).text, String(boardStatus)).toBe('stalled !')
@@ -206,7 +213,8 @@ test('the REAL jq pass carries board status and blockedBy into lane.current (fix
   expect(cur('board_blocked_malformed')).toEqual([
     ['XACA-9001', 'blocked', null], ['XACA-9002', 'blocked', ['XACA-9010']], ['XACA-9005', null, ['XACA-9010']],
   ])
-  // the valid id is 10th on the board, behind a number and 8 invalid strings: jq filters BEFORE the cap of 8, so it is not lost
+  // the valid id is 11th on the board, behind a number, 8 invalid strings and "XACA-9099\n" (a trailing newline: jq anchors with
+  // \A…\z, since ^…$ would match before it): jq filters BEFORE the cap of 8, so it is not lost
   expect((view('board_blocked_malformed').lanes as Json[])[1].current.blockedByTotal).toBe(1)
   expect((view('board_blocked_many').lanes as Json[])[0].current).toEqual(expect.objectContaining({
     blockedBy: ['XACA-9101', 'XACA-9102', 'XACA-9103', 'XACA-9104', 'XACA-9105', 'XACA-9106', 'XACA-9107', 'XACA-9108'], blockedByTotal: 10,
@@ -233,14 +241,16 @@ test('lane lines draw a board-blocked STALLED ticket as blocked with its blocker
 test('/ticket lane details list the blockers of a board-blocked lane ticket, then "+N more" past the cap', async () => {
   const text = laneDetails(view('board_blocked_stalled')).join('\n')
   expect(text).toContain('        blocked by XACA-9010 ⊘   subs 3/5')
-  expect(text).toContain('        board: blocked by XACA-9010\n')
-  expect(text).toContain('        board: blocked by XACA-9010, XACA-9011')
+  // the board line also names the orchestrator's own verdict the board overrode (stalled vs implementing)
+  expect(text).toContain('        board: blocked by XACA-9010 (run: stalled !)\n')
+  expect(text).toContain('        board: blocked by XACA-9010, XACA-9011 (run: implementing)')
   expect(text).toContain('        stalled !   subs 1/3')
   expect(text.match(/board: blocked/g)).toHaveLength(2)
   const odd = laneDetails(view('board_blocked_malformed')).join('\n')
-  expect(odd).toContain('board: blocked, no readable blocker id')
+  expect(odd).toContain('board: blocked, no readable blocker id (run: stalled !)')
+  expect(odd).not.toContain('XACA-9099')
   const many = laneDetails(view('board_blocked_many')).join('\n')
-  expect(many).toContain('board: blocked by XACA-9101, XACA-9102, XACA-9103, XACA-9104, XACA-9105, XACA-9106, XACA-9107, XACA-9108, +2 more')
+  expect(many).toContain('board: blocked by XACA-9101, XACA-9102, XACA-9103, XACA-9104, XACA-9105, XACA-9106, XACA-9107, XACA-9108, +2 more (run: stalled !)')
   expect(odd).toContain('board: blocked by XACA-9010')
   expect(odd).not.toContain('bad id')
   // a blocked ticket that keeps its own verdict (crashed, question, failed) gets no "board: blocked" line

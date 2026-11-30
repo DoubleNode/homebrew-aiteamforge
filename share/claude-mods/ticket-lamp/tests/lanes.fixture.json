@@ -3905,7 +3905,7 @@
       }
     },
     "board_blocked_malformed": {
-      "note": "blockedBy a string (blocked, no id), a mixed list whose only valid id is 10th, behind 8 invalid strings and a number (still found: filtered before the cap), a numeric board status (not blocked: stalled as before)",
+      "note": "blockedBy a string (blocked, no id), a mixed list whose only valid id is 11th, behind 8 invalid strings, a number and an id with a trailing newline (still found: filtered before the cap), a numeric board status (not blocked: stalled as before)",
       "synthetic": true,
       "orchestration": {
         "activeRunId": "RUN-REL-2026-Q4-070-20261113T193800",

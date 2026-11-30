@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2019 follow-up - /ticket shows the overridden run verdict, jq blocker ids anchor \A..\z
+- Tap files updated in this publish: `share/claude-mods/ticket-lamp/README.md`,`share/claude-mods/ticket-lamp/hooks/lanes.test.tsx` `share/claude-mods/ticket-lamp/hooks/register.tsx`,`share/claude-mods/ticket-lamp/tests/gen_lanes_fixture.py` `share/claude-mods/ticket-lamp/tests/lanes.fixture.json`,`share/claude-mods/ticket-lamp/tests/lanes.fixture.ts`. Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.32] - 2026-11-30
 - XACA-2019 ticket-lamp lane shows a board-blocked ticket as blocked, not stalled

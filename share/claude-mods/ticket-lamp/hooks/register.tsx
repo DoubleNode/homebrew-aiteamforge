@@ -102,7 +102,7 @@ const RELEASE_FILTER = `. as $b
     def badcur: {id: null, status: null, stage: null, prNumber: null, title: "", subsDone: 0, subsTotal: 0, tokens: null,
                  boardStatus: null, blockedBy: null, blockedByTotal: null};
     def str: if type == "string" then . else null end;
-    def blocker_id: strings | select(test("^[A-Za-z0-9._-]{1,40}$"));
+    def blocker_id: strings | select(test("\\\\A[A-Za-z0-9._-]{1,40}\\\\z"));
     def lane_no($k): (.lane | if type == "number" and . >= 1 and . == floor then . else null end) // ($k + 1);
     { found: true, kind: "release", name: ($r.name // ""), short: ($r.shortTitle // ""),
       status: ($r.status // ""), stage: ($r.stage // ""),
@@ -256,7 +256,9 @@ export function blockerTotal(cur: unknown, ids: readonly string[]): number {
 // glyph, so colour is never the only signal. Unknown, unrecognised, mismatched or malformed input is a dim "?".
 // A ticket the board says is blocked, in a BLOCKABLE stage, reads "blocked by <first blocker> [(+N more)] ⊘" (XACA-2019), in AMBER
 // with stalled and question (waiting on a human), not RED, which on a lane means a dead worker (crashed, failed).
-export function laneVerdict(lane: unknown): { text: string; color: string } {
+// useBoard=false gives the orchestrator's own verdict, which /ticket shows beside the board's "blocked" so a parked worker can
+// still be told from a dead one.
+export function laneVerdict(lane: unknown, useBoard = true): { text: string; color: string } {
   if (!isObj(lane)) return LANE_UNKNOWN
   const cur = lane.current
   if (cur === null) return { text: 'idle', color: '' }
@@ -264,7 +266,7 @@ export function laneVerdict(lane: unknown): { text: string; color: string } {
   const { status, stage, prNumber } = cur
   if (typeof status !== 'string' || typeof stage !== 'string') return LANE_UNKNOWN
   if (!Object.prototype.hasOwnProperty.call(LANE_STAGE, status) || LANE_STAGE[status] !== stage) return LANE_UNKNOWN
-  const blockers = laneBlockers(cur)
+  const blockers = useBoard ? laneBlockers(cur) : null
   if (blockers !== null && BLOCKABLE_STAGES.has(stage)) {
     const first = blockers[0]
     const more = blockerTotal(cur, blockers) - 1
@@ -608,13 +610,14 @@ export function laneDetails(v: ReleaseView): string[] {
           const subs = isCount(cur.subsTotal) && cur.subsTotal > 0 ? `   subs ${cur.subsDone}/${cur.subsTotal}` : ''
           out.push(`        ${lv.text}${subs}   ${tokenDetail(cur.tokens)}`)
           // The blockers (up to 8, then "+N more"), not just the first the lane line has room for (only when the verdict is the
-          // board's "blocked").
+          // board's "blocked"), and the orchestrator's own verdict the board overrode: stalled vs PR gates still matters here.
           const blockers = laneBlockers(cur)
           if (blockers !== null && lv.text.startsWith('blocked')) {
             const extra = blockerTotal(cur, blockers) - blockers.length
+            const run = ` (run: ${laneVerdict(l, false).text})`
             out.push(blockers.length > 0
-              ? `        board: blocked by ${blockers.join(', ')}${extra > 0 ? `, +${extra} more` : ''}`
-              : '        board: blocked, no readable blocker id')
+              ? `        board: blocked by ${blockers.join(', ')}${extra > 0 ? `, +${extra} more` : ''}${run}`
+              : `        board: blocked, no readable blocker id${run}`)
           }
         }
         const n = isCount(l.queueLen) ? l.queueLen : queue.length

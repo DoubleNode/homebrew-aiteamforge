@@ -327,13 +327,13 @@ def build_scenarios(tmp):
 
     # Board shapes kb-block never writes: blockedBy a bare string, a mixed list, a non-string status.
     s = Scenario(tmp, "board_blocked_malformed", 3, backlog=board_blocked(BACKLOG, {
-        "XACA-9001": ("blocked", "XACA-9010"), "XACA-9002": ("blocked", [7, "bad id", "x y", "a b", "c d", "e f", "g h", "i j", "k l", "XACA-9010"]), "XACA-9005": (42, ["XACA-9010"])}))
+        "XACA-9001": ("blocked", "XACA-9010"), "XACA-9002": ("blocked", [7, "bad id", "x y", "a b", "c d", "e f", "g h", "i j", "k l", "XACA-9099\n", "XACA-9010"]), "XACA-9005": (42, ["XACA-9010"])}))
     s.assign("XACA-9001")
     s.assign("XACA-9002")
     s.assign("XACA-9005")
     for iid in ("XACA-9001", "XACA-9002", "XACA-9005"):
         s.state(iid, "STALLED")
-    put("board_blocked_malformed", s, "blockedBy a string (blocked, no id), a mixed list whose only valid id is 10th, behind 8 invalid strings and a number (still found: filtered before the cap), a numeric board status "
+    put("board_blocked_malformed", s, "blockedBy a string (blocked, no id), a mixed list whose only valid id is 11th, behind 8 invalid strings, a number and an id with a trailing newline (still found: filtered before the cap), a numeric board status "
         "(not blocked: stalled as before)", synthetic=True)
 
     # /ticket "open tickets" de-dupe: every open ticket of the release is already a lane's current or in a queue.
