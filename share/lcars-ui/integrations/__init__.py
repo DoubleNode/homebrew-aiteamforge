@@ -34,7 +34,10 @@ from .ticket_links import (
     get_primary_ticket_link,
     has_ticket_link,
     migrate_jira_id_to_ticket_links,
-    get_ticket_links_summary
+    get_ticket_links_summary,
+    resolve_legacy_jira_integration,
+    build_legacy_jira_link,
+    LEGACY_JIRA_INTEGRATION_ID
 )
 from .sync_service import (
     SyncService,
@@ -74,6 +77,9 @@ __all__ = [
     'has_ticket_link',
     'migrate_jira_id_to_ticket_links',
     'get_ticket_links_summary',
+    'resolve_legacy_jira_integration',
+    'build_legacy_jira_link',
+    'LEGACY_JIRA_INTEGRATION_ID',
     # Sync service
     'SyncService',
     'SyncDirection',

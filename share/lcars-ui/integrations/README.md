@@ -41,12 +41,12 @@ Integrations are configured in `config/integrations.json`:
 {
   "integrations": [
     {
-      "id": "jira-mainevent",
+      "id": "jira-example",
       "type": "jira",
-      "name": "Main Event JIRA",
+      "name": "Example JIRA",
       "enabled": true,
-      "baseUrl": "https://mainevent.atlassian.net",
-      "browseUrl": "https://mainevent.atlassian.net/browse/{ticketId}",
+      "baseUrl": "https://example.atlassian.net",
+      "browseUrl": "https://example.atlassian.net/browse/{ticketId}",
       "apiVersion": "3",
       "ticketPattern": "^[A-Z]{1,10}-[0-9]+$",
       "auth": {
@@ -103,9 +103,9 @@ The new `ticketLinks` array replaces the legacy `jiraId` field:
   "title": "My Task",
   "ticketLinks": [
     {
-      "integrationId": "jira-mainevent",
-      "ticketId": "ME-123",
-      "ticketUrl": "https://mainevent.atlassian.net/browse/ME-123",
+      "integrationId": "jira-example",
+      "ticketId": "EX-123",
+      "ticketUrl": "https://example.atlassian.net/browse/EX-123",
       "summary": "Ticket summary",
       "status": "In Progress",
       "linkedAt": "2025-01-15T10:30:00Z"
@@ -134,11 +134,11 @@ if has_ticket_link(item):
     primary = get_primary_ticket_link(item)
 
 # Add a new link
-link = TicketLink(integrationId='jira-mainevent', ticketId='ME-456')
+link = TicketLink(integrationId='jira-example', ticketId='EX-456')
 add_ticket_link(item, link)
 
 # Remove a specific link
-remove_ticket_link(item, 'jira-mainevent', 'ME-456')
+remove_ticket_link(item, 'jira-example', 'EX-456')
 ```
 
 ## Migration
@@ -157,7 +157,16 @@ python3 migrate_jira_to_ticketlinks.py --remove-legacy
 
 # Migrate specific board
 python3 migrate_jira_to_ticketlinks.py --board ios
+
+# Attribute migrated links to a specific integration
+python3 migrate_jira_to_ticketlinks.py --integration-id jira-example
 ```
+
+A legacy `jiraId` carries no information about which Jira site it belongs to.
+Without `--integration-id`, migrated links use the first enabled
+`type: "jira"` integration in the integrations config (and its `browseUrl`
+for `ticketUrl`). With no Jira integration configured they get the neutral
+integration ID `jira` and no `ticketUrl`. There is no hard-coded Jira site.
 
 ## API Endpoints
 
@@ -168,7 +177,7 @@ List all configured integrations.
 Search for tickets across integrations.
 ```json
 {
-  "integrationId": "jira-mainevent",
+  "integrationId": "jira-example",
   "query": "search term"
 }
 ```
@@ -177,8 +186,8 @@ Search for tickets across integrations.
 Verify a ticket ID exists.
 ```json
 {
-  "integrationId": "jira-mainevent",
-  "ticketId": "ME-123"
+  "integrationId": "jira-example",
+  "ticketId": "EX-123"
 }
 ```
 
@@ -186,7 +195,7 @@ Verify a ticket ID exists.
 Test connection to an integration.
 ```json
 {
-  "integrationId": "jira-mainevent"
+  "integrationId": "jira-example"
 }
 ```
 
@@ -360,7 +369,7 @@ from integrations.sync_service import SyncService, SyncDirection
 sync = SyncService()
 
 # Required: configure the status mapping for the integration
-sync.configure_status_mapping('jira-mainevent', {
+sync.configure_status_mapping('jira-example', {
     'To Do': 'backlog',
     'In Progress': 'in_progress',
     'Done': 'completed',
@@ -384,6 +393,11 @@ board_results = sync.sync_board(board_data, direction=SyncDirection.BIDIRECTIONA
 ## Backward Compatibility
 
 The system maintains backward compatibility with legacy `jiraId` fields:
-- `get_ticket_links()` automatically converts legacy fields
+- `get_ticket_links()` automatically converts legacy fields, attributing them
+  to the configured Jira integration via `resolve_legacy_jira_integration()`
+  (first enabled `type: "jira"` integration, else the neutral ID `jira` with
+  no `ticketUrl`)
+- The LCARS UI builds legacy Jira chip links from the same integration's
+  `browseUrl`; with no Jira integration configured the chip is edit-only
 - Old data continues to work without migration
 - Migration is recommended but not required

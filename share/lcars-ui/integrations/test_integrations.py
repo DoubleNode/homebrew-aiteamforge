@@ -18,6 +18,7 @@ import unittest
 import os
 import sys
 import json
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -34,7 +35,10 @@ from integrations.ticket_links import (
     remove_ticket_link,
     migrate_jira_id_to_ticket_links,
     has_ticket_link,
-    get_ticket_links_summary
+    get_ticket_links_summary,
+    resolve_legacy_jira_integration,
+    build_legacy_jira_link,
+    LEGACY_JIRA_INTEGRATION_ID
 )
 from integrations.jira_provider import JiraProvider
 from integrations.monday_provider import MondayProvider
@@ -89,37 +93,37 @@ class TestTicketLink(unittest.TestCase):
     def test_create_ticket_link(self):
         """Test creating a ticket link."""
         link = TicketLink(
-            integrationId='jira-mainevent',
-            ticketId='ME-123'
+            integrationId='jira-example',
+            ticketId='EX-123'
         )
 
-        self.assertEqual(link.integrationId, 'jira-mainevent')
-        self.assertEqual(link.ticketId, 'ME-123')
+        self.assertEqual(link.integrationId, 'jira-example')
+        self.assertEqual(link.ticketId, 'EX-123')
         self.assertIsNotNone(link.linkedAt)
 
     def test_from_dict(self):
         """Test creating ticket link from dictionary."""
         data = {
-            'integrationId': 'jira-mainevent',
-            'ticketId': 'ME-456',
+            'integrationId': 'jira-example',
+            'ticketId': 'EX-456',
             'summary': 'Test ticket',
             'status': 'Open'
         }
         link = TicketLink.from_dict(data)
 
-        self.assertEqual(link.ticketId, 'ME-456')
+        self.assertEqual(link.ticketId, 'EX-456')
         self.assertEqual(link.summary, 'Test ticket')
 
     def test_to_dict(self):
         """Test converting to dictionary."""
         link = TicketLink(
-            integrationId='jira-mainevent',
-            ticketId='ME-789',
+            integrationId='jira-example',
+            ticketId='EX-789',
             summary='Test'
         )
         data = link.to_dict()
 
-        self.assertEqual(data['ticketId'], 'ME-789')
+        self.assertEqual(data['ticketId'], 'EX-789')
         self.assertIn('linkedAt', data)
 
 
@@ -131,60 +135,60 @@ class TestTicketLinkHelpers(unittest.TestCase):
         item = {
             'id': 'TEST-001',
             'ticketLinks': [
-                {'integrationId': 'jira', 'ticketId': 'ME-123'},
+                {'integrationId': 'jira', 'ticketId': 'EX-123'},
                 {'integrationId': 'github', 'ticketId': 'lcars#42'}
             ]
         }
         links = get_ticket_links(item)
 
         self.assertEqual(len(links), 2)
-        self.assertEqual(links[0].ticketId, 'ME-123')
+        self.assertEqual(links[0].ticketId, 'EX-123')
         self.assertEqual(links[1].ticketId, 'lcars#42')
 
     def test_get_ticket_links_from_legacy_jiraId(self):
         """Test getting links from legacy jiraId field."""
         item = {
             'id': 'TEST-002',
-            'jiraId': 'ME-456'
+            'jiraId': 'EX-456'
         }
         links = get_ticket_links(item)
 
         self.assertEqual(len(links), 1)
-        self.assertEqual(links[0].ticketId, 'ME-456')
+        self.assertEqual(links[0].ticketId, 'EX-456')
 
     def test_get_ticket_links_from_legacy_jiraKey(self):
         """Test getting links from legacy jiraKey field."""
         item = {
             'id': 'TEST-003',
-            'jiraKey': 'ME-789'
+            'jiraKey': 'EX-789'
         }
         links = get_ticket_links(item)
 
         self.assertEqual(len(links), 1)
-        self.assertEqual(links[0].ticketId, 'ME-789')
+        self.assertEqual(links[0].ticketId, 'EX-789')
 
     def test_add_ticket_link(self):
         """Test adding a ticket link."""
         item = {'id': 'TEST-004'}
-        link = TicketLink(integrationId='jira', ticketId='ME-111')
+        link = TicketLink(integrationId='jira', ticketId='EX-111')
 
         add_ticket_link(item, link)
 
         self.assertIn('ticketLinks', item)
         self.assertEqual(len(item['ticketLinks']), 1)
-        self.assertEqual(item['ticketLinks'][0]['ticketId'], 'ME-111')
+        self.assertEqual(item['ticketLinks'][0]['ticketId'], 'EX-111')
 
     def test_add_ticket_link_no_duplicate(self):
         """Test that duplicates are updated, not added."""
         item = {
             'id': 'TEST-005',
             'ticketLinks': [
-                {'integrationId': 'jira', 'ticketId': 'ME-222'}
+                {'integrationId': 'jira', 'ticketId': 'EX-222'}
             ]
         }
         link = TicketLink(
             integrationId='jira',
-            ticketId='ME-222',
+            ticketId='EX-222',
             summary='Updated summary'
         )
 
@@ -198,12 +202,12 @@ class TestTicketLinkHelpers(unittest.TestCase):
         item = {
             'id': 'TEST-006',
             'ticketLinks': [
-                {'integrationId': 'jira', 'ticketId': 'ME-333'},
+                {'integrationId': 'jira', 'ticketId': 'EX-333'},
                 {'integrationId': 'github', 'ticketId': 'issue#1'}
             ]
         }
 
-        remove_ticket_link(item, 'jira', 'ME-333')
+        remove_ticket_link(item, 'jira', 'EX-333')
 
         self.assertEqual(len(item['ticketLinks']), 1)
         self.assertEqual(item['ticketLinks'][0]['ticketId'], 'issue#1')
@@ -212,27 +216,27 @@ class TestTicketLinkHelpers(unittest.TestCase):
         """Test checking for ticket links."""
         item = {
             'ticketLinks': [
-                {'integrationId': 'jira', 'ticketId': 'ME-444'}
+                {'integrationId': 'jira', 'ticketId': 'EX-444'}
             ]
         }
 
         self.assertTrue(has_ticket_link(item))
         self.assertTrue(has_ticket_link(item, integration_id='jira'))
-        self.assertTrue(has_ticket_link(item, ticket_id='ME-444'))
+        self.assertTrue(has_ticket_link(item, ticket_id='EX-444'))
         self.assertFalse(has_ticket_link(item, integration_id='github'))
 
     def test_migrate_jira_id_to_ticket_links(self):
         """Test migrating jiraId to ticketLinks."""
         item = {
             'id': 'TEST-007',
-            'jiraId': 'ME-555'
+            'jiraId': 'EX-555'
         }
 
         migrate_jira_id_to_ticket_links(item)
 
         self.assertIn('ticketLinks', item)
         self.assertEqual(len(item['ticketLinks']), 1)
-        self.assertEqual(item['ticketLinks'][0]['ticketId'], 'ME-555')
+        self.assertEqual(item['ticketLinks'][0]['ticketId'], 'EX-555')
         # Legacy field should be preserved by default
         self.assertIn('jiraId', item)
 
@@ -240,7 +244,7 @@ class TestTicketLinkHelpers(unittest.TestCase):
         """Test migration removes legacy fields when requested."""
         item = {
             'id': 'TEST-008',
-            'jiraId': 'ME-666'
+            'jiraId': 'EX-666'
         }
 
         migrate_jira_id_to_ticket_links(item, preserve_legacy=False)
@@ -252,13 +256,80 @@ class TestTicketLinkHelpers(unittest.TestCase):
         """Test getting summary string."""
         item = {
             'ticketLinks': [
-                {'integrationId': 'jira', 'ticketId': 'ME-777'},
+                {'integrationId': 'jira', 'ticketId': 'EX-777'},
                 {'integrationId': 'github', 'ticketId': 'issue#99'}
             ]
         }
         summary = get_ticket_links_summary(item)
 
-        self.assertEqual(summary, 'ME-777, issue#99')
+        self.assertEqual(summary, 'EX-777, issue#99')
+
+
+class TestLegacyJiraResolution(unittest.TestCase):
+    """XACA-2014: legacy jiraId links resolve their integration and URL from
+    config, never from a hard-coded client Jira site."""
+
+    def _manager(self, integrations):
+        temp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp_dir, True)
+        config_path = Path(temp_dir) / 'integrations.json'
+        config_path.write_text(json.dumps({'integrations': integrations}))
+        return IntegrationManager(config_path=str(config_path))
+
+    def _jira(self, int_id, site, enabled=True):
+        return {
+            'id': int_id,
+            'type': 'jira',
+            'name': int_id,
+            'enabled': enabled,
+            'baseUrl': f'https://{site}.atlassian.net',
+            'browseUrl': f'https://{site}.atlassian.net/browse/{{ticketId}}'
+        }
+
+    def test_no_jira_integration_gives_neutral_id_and_no_url(self):
+        manager = self._manager([])
+        link = build_legacy_jira_link('EX-1', manager=manager)
+        self.assertEqual(LEGACY_JIRA_INTEGRATION_ID, 'jira')
+        self.assertEqual(link.integrationId, LEGACY_JIRA_INTEGRATION_ID)
+        self.assertIsNone(link.ticketUrl)
+
+    def test_first_enabled_jira_integration_is_used(self):
+        manager = self._manager([
+            self._jira('jira-disabled', 'disabled', enabled=False),
+            self._jira('jira-example', 'example'),
+            self._jira('jira-second', 'second'),
+        ])
+        int_id, provider = resolve_legacy_jira_integration(manager=manager)
+        self.assertEqual(int_id, 'jira-example')
+        self.assertIsNotNone(provider)
+        link = build_legacy_jira_link('EX-2', manager=manager)
+        self.assertEqual(link.integrationId, 'jira-example')
+        self.assertEqual(link.ticketUrl, 'https://example.atlassian.net/browse/EX-2')
+
+    def test_explicit_integration_id_wins(self):
+        manager = self._manager([
+            self._jira('jira-example', 'example'),
+            self._jira('jira-other', 'other'),
+        ])
+        link = build_legacy_jira_link('EX-3', 'jira-other', manager=manager)
+        self.assertEqual(link.integrationId, 'jira-other')
+        self.assertEqual(link.ticketUrl, 'https://other.atlassian.net/browse/EX-3')
+
+    def test_explicit_unknown_integration_id_has_no_url(self):
+        manager = self._manager([self._jira('jira-example', 'example')])
+        link = build_legacy_jira_link('EX-4', 'jira-missing', manager=manager)
+        self.assertEqual(link.integrationId, 'jira-missing')
+        self.assertIsNone(link.ticketUrl)
+
+    def test_migrate_uses_configured_integration_and_is_idempotent(self):
+        manager = self._manager([self._jira('jira-example', 'example')])
+        item = {'id': 'TEST-010', 'jiraId': 'EX-10'}
+        migrate_jira_id_to_ticket_links(item, manager=manager)
+        migrate_jira_id_to_ticket_links(item, manager=manager)
+        self.assertEqual(len(item['ticketLinks']), 1)
+        self.assertEqual(item['ticketLinks'][0]['integrationId'], 'jira-example')
+        self.assertEqual(item['ticketLinks'][0]['ticketUrl'],
+                         'https://example.atlassian.net/browse/EX-10')
 
 
 class TestJiraProvider(unittest.TestCase):
@@ -278,9 +349,15 @@ class TestJiraProvider(unittest.TestCase):
         )
         self.provider = JiraProvider(config)
 
+    def test_to_dict_exposes_browse_url(self):
+        """XACA-2014-029: /api/integrations must carry browseUrl for the UI."""
+        data = self.provider.to_dict()
+        self.assertEqual(data['browseUrl'], 'https://test.atlassian.net/browse/{ticketId}')
+        self.assertEqual(data['type'], 'jira')
+
     def test_validate_ticket_format_valid(self):
         """Test valid ticket formats."""
-        self.assertTrue(self.provider.validate_ticket_format('ME-123'))
+        self.assertTrue(self.provider.validate_ticket_format('EX-123'))
         self.assertTrue(self.provider.validate_ticket_format('ABC-1'))
         self.assertTrue(self.provider.validate_ticket_format('LONGPROJ-99999'))
 
@@ -293,8 +370,8 @@ class TestJiraProvider(unittest.TestCase):
 
     def test_get_ticket_url(self):
         """Test URL generation."""
-        url = self.provider.get_ticket_url('ME-123')
-        self.assertEqual(url, 'https://test.atlassian.net/browse/ME-123')
+        url = self.provider.get_ticket_url('EX-123')
+        self.assertEqual(url, 'https://test.atlassian.net/browse/EX-123')
 
     def test_has_credentials_false_without_env(self):
         """Test credentials check without env vars."""
@@ -474,20 +551,20 @@ class TestSyncService(unittest.TestCase):
         """Test creating a SyncResult."""
         result = SyncResult(
             integration_id='jira-test',
-            ticket_id='ME-123',
+            ticket_id='EX-123',
             status=SyncStatus.SUCCESS,
             message='Synced successfully'
         )
         self.assertEqual(result.integration_id, 'jira-test')
-        self.assertEqual(result.ticket_id, 'ME-123')
+        self.assertEqual(result.ticket_id, 'EX-123')
         self.assertEqual(result.status, SyncStatus.SUCCESS)
 
     def test_item_sync_result_counters(self):
         """Test ItemSyncResult counter properties."""
         result = ItemSyncResult(item_id='TEST-001')
         result.link_results = [
-            SyncResult('jira', 'ME-1', SyncStatus.SUCCESS, 'ok'),
-            SyncResult('jira', 'ME-2', SyncStatus.ERROR, 'fail', error='test'),
+            SyncResult('jira', 'EX-1', SyncStatus.SUCCESS, 'ok'),
+            SyncResult('jira', 'EX-2', SyncStatus.ERROR, 'fail', error='test'),
             SyncResult('monday', 'MON-1', SyncStatus.SKIPPED, 'skip')
         ]
 
@@ -511,7 +588,7 @@ class TestSyncService(unittest.TestCase):
             'ticketLinks': [
                 {
                     'integrationId': 'jira-test',
-                    'ticketId': 'ME-123',
+                    'ticketId': 'EX-123',
                     'syncEnabled': False
                 }
             ]
@@ -527,7 +604,7 @@ class TestSyncService(unittest.TestCase):
         item = {
             'id': 'TEST-003',
             'title': 'Legacy Item',
-            'jiraId': 'ME-456'
+            'jiraId': 'EX-456'
         }
         result = self.sync_service.sync_item(item)
 
@@ -554,11 +631,11 @@ class TestSyncService(unittest.TestCase):
         """Test creating TicketLinkConfig from TicketLink."""
         link = TicketLink(
             integrationId='jira-test',
-            ticketId='ME-789'
+            ticketId='EX-789'
         )
         link_data = {
             'integrationId': 'jira-test',
-            'ticketId': 'ME-789',
+            'ticketId': 'EX-789',
             'syncEnabled': True,
             'syncDirection': 'bidirectional'
         }
@@ -566,7 +643,7 @@ class TestSyncService(unittest.TestCase):
         config = TicketLinkConfig.from_ticket_link(link, link_data)
 
         self.assertEqual(config.integration_id, 'jira-test')
-        self.assertEqual(config.ticket_id, 'ME-789')
+        self.assertEqual(config.ticket_id, 'EX-789')
         self.assertTrue(config.sync_enabled)
         self.assertEqual(config.sync_direction, SyncDirection.BIDIRECTIONAL)
 
@@ -582,12 +659,12 @@ class TestMultiProviderScenarios(unittest.TestCase):
         config_data = {
             'integrations': [
                 {
-                    'id': 'jira-me',
+                    'id': 'jira-example',
                     'type': 'jira',
-                    'name': 'Main Event JIRA',
+                    'name': 'Example JIRA',
                     'enabled': True,
-                    'baseUrl': 'https://mainevent.atlassian.net',
-                    'browseUrl': 'https://mainevent.atlassian.net/browse/{ticketId}',
+                    'baseUrl': 'https://example.atlassian.net',
+                    'browseUrl': 'https://example.atlassian.net/browse/{ticketId}',
                     'ticketPattern': '^[A-Z]{1,10}-[0-9]+$'
                 },
                 {
@@ -641,8 +718,8 @@ class TestMultiProviderScenarios(unittest.TestCase):
             'title': 'Multi-linked Item',
             'ticketLinks': [
                 {
-                    'integrationId': 'jira-me',
-                    'ticketId': 'ME-123',
+                    'integrationId': 'jira-example',
+                    'ticketId': 'EX-123',
                     'syncEnabled': True
                 },
                 {
@@ -658,7 +735,7 @@ class TestMultiProviderScenarios(unittest.TestCase):
 
         # Verify both types are represented
         integration_ids = {link.integrationId for link in links}
-        self.assertIn('jira-me', integration_ids)
+        self.assertIn('jira-example', integration_ids)
         self.assertIn('monday-pm', integration_ids)
 
     def test_sync_item_with_multiple_links(self):
@@ -670,8 +747,8 @@ class TestMultiProviderScenarios(unittest.TestCase):
             'title': 'Multi-linked Item',
             'ticketLinks': [
                 {
-                    'integrationId': 'jira-me',
-                    'ticketId': 'ME-789',
+                    'integrationId': 'jira-example',
+                    'ticketId': 'EX-789',
                     'syncEnabled': True
                 },
                 {

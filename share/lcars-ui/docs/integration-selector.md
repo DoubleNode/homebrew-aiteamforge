@@ -30,7 +30,7 @@ Two modes for ticket operations:
 
 ### 3. Dynamic Placeholders
 Input placeholder changes based on selected integration and mode:
-- **Jira (Link):** 📋 ME-123
+- **Jira (Link):** 📋 EX-123
 - **GitHub (Link):** 🐙 owner/repo#123
 - **Monday (Link):** 📊 Item ID or URL
 - **Create Mode:** 🔗 New ticket title...
@@ -55,7 +55,7 @@ Fired when linking to an existing ticket.
 {
   detail: {
     integration: { id, name, type, pattern },
-    ticketId: "ME-123",
+    ticketId: "EX-123",
     summary: "Ticket summary",
     mode: "link",
     item: { kanban item object },
@@ -107,7 +107,7 @@ Fired when creating a new ticket (future implementation).
 ## API Integration
 
 The selector communicates with these backend endpoints:
-- `GET /api/integrations/list` - Fetch configured integrations
+- `GET /api/integrations` - Fetch configured integrations (`GET /api/integrations/list` is an alias)
 - `POST /api/integrations/verify` - Verify ticket exists (includes integrationId)
 - `POST /api/integrations/search` - Search for tickets
 - `POST /api/integrations/create` - Create new ticket (coming soon)
@@ -119,12 +119,12 @@ Integrations are defined in `config/integrations.json`:
 {
   "integrations": [
     {
-      "id": "jira-mainevent",
+      "id": "jira-example",
       "type": "jira",
-      "name": "Main Event Jira",
+      "name": "Example Jira",
       "enabled": true,
-      "baseUrl": "https://mainevent.atlassian.net",
-      "browseUrl": "https://mainevent.atlassian.net/browse/{ticketId}",
+      "baseUrl": "https://example.atlassian.net",
+      "browseUrl": "https://example.atlassian.net/browse/{ticketId}",
       "icon": "📋"
     }
   ]

@@ -38,7 +38,12 @@ from enum import Enum
 
 from .provider import IntegrationProvider, UpdateTicketResult, VerifyResult
 from .manager import IntegrationManager, get_manager
-from .ticket_links import TicketLink, get_ticket_links, add_ticket_link
+from .ticket_links import (
+    TicketLink,
+    get_ticket_links,
+    add_ticket_link,
+    resolve_legacy_jira_integration,
+)
 
 # Configure logging with integration ID support
 logger = logging.getLogger(__name__)
@@ -149,7 +154,7 @@ class SyncService:
             mapping: Dict mapping external status -> kanban status
 
         Example:
-            sync.configure_status_mapping('jira-mainevent', {
+            sync.configure_status_mapping('jira-example', {
                 'To Do': 'backlog',
                 'In Progress': 'in_progress',
                 'Done': 'completed'
@@ -497,8 +502,13 @@ class SyncService:
             jira_id = item.get('jiraId') or item.get('jiraKey')
             if jira_id:
                 # Create synthetic link data for legacy format
+                # Integration resolved from config, never a hard-coded
+                # client site (XACA-2014).
+                legacy_integration_id, _ = resolve_legacy_jira_integration(
+                    manager=self.manager
+                )
                 ticket_links_data = [{
-                    'integrationId': 'jira-mainevent',
+                    'integrationId': legacy_integration_id,
                     'ticketId': jira_id,
                     'syncEnabled': True
                 }]

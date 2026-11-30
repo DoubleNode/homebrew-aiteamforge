@@ -468,6 +468,9 @@ class IntegrationProvider(ABC):
             'icon': self.icon,
             'hasCredentials': self.has_credentials(),
             'baseUrl': self.config.base_url,
+            # XACA-2014-029: the LCARS UI builds legacy Jira chip links from
+            # this template; without it /api/integrations gave the UI nothing.
+            'browseUrl': self.config.browse_url,
             'ticketPattern': self.config.ticket_pattern,
             'teams': self.config.teams if self.config.teams else None
         }

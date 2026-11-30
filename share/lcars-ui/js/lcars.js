@@ -37,7 +37,7 @@ function getBasePath() {
     const path = window.location.pathname;
     const knownPrefixes = [
         '/academy', '/firebase', '/dns', '/freelance',
-        '/command', '/ios', '/android', '/mainevent',
+        '/command', '/ios', '/android',
         '/legal', '/legal-coparenting', '/spacedock'
     ];
 
@@ -2332,7 +2332,6 @@ function renderShipInfo() {
 
     // Priority 2: Legacy fallback logic for teams without these fields
     if (!displayGroupName) {
-        const mainEventTeams = ['command', 'ios', 'android', 'firebase', 'mainevent'];
         const academyTeams = ['academy', 'spacedock'];
 
         if (CONFIG.team === 'freelance' && CONFIG.sessionName) {
@@ -2348,8 +2347,6 @@ function renderShipInfo() {
                     titleDisplayName = projectName;
                 }
             }
-        } else if (mainEventTeams.includes(CONFIG.team)) {
-            displayGroupName = 'MAIN EVENT';
         } else if (academyTeams.includes(CONFIG.team)) {
             displayGroupName = 'DEVTEAM';
         } else if (CONFIG.team && CONFIG.team.startsWith('legal-')) {
@@ -4020,11 +4017,10 @@ function createBacklogItem(item, index) {
     if (jiraTicket) {
         const jiraLink = document.createElement('a');
         jiraLink.className = isCompleted ? 'backlog-jira readonly' : 'backlog-jira editable';
-        jiraLink.href = getJiraUrl(jiraTicket);
+        setJiraHref(jiraLink, jiraTicket);
         jiraLink.target = '_blank';
         jiraLink.rel = 'noopener noreferrer';
         jiraLink.textContent = jiraTicket;
-        jiraLink.title = isCompleted ? `${jiraTicket} - Cmd+Click to open` : `${jiraTicket} - Click to edit, Cmd+Click to open`;
         jiraLink.setAttribute('aria-label', `JIRA ticket: ${jiraTicket}`);
 
         if (!isCompleted) {
@@ -4621,11 +4617,10 @@ function createSubitemElement(subitem, parentItem, parentIndex, subIndex) {
     if (jiraTicket) {
         const jiraLink = document.createElement('a');
         jiraLink.className = 'backlog-jira subitem-jira editable';
-        jiraLink.href = getJiraUrl(jiraTicket);
+        setJiraHref(jiraLink, jiraTicket);
         jiraLink.target = '_blank';
         jiraLink.rel = 'noopener noreferrer';
         jiraLink.textContent = jiraTicket;
-        jiraLink.title = `${jiraTicket} - Click to edit, Cmd+Click to open`;
 
         jiraLink.addEventListener('click', (e) => {
             // Cmd/Ctrl+Click opens the link normally
@@ -5733,7 +5728,7 @@ function showJiraEditor(element, item, index, isSubitem = false, parentIndex = n
     // Load available integrations
     const loadIntegrations = async () => {
         try {
-            const response = await fetch(apiUrl('/api/integrations/list'));
+            const response = await fetch(apiUrl(INTEGRATIONS_LIST_PATH));
             const data = await response.json();
 
             integrationSelect.innerHTML = '';
@@ -6489,14 +6484,17 @@ async function updateItemJira(item, newJira, element) {
         if (newJira) {
             element.className = 'backlog-jira editable';
             element.textContent = newJira;
-            element.title = `${newJira} - Click to edit, Cmd+Click to open`;
-            element.href = getJiraUrl(newJira);
+            setJiraHref(element, newJira);
         } else {
             // Transform into "add" button
             element.className = 'backlog-jira add-jira editable';
             element.textContent = '+LINK';
             element.title = 'Click to link ticket';
             element.removeAttribute('href');
+            element.classList.remove('no-link');
+            // Keyboard-operable like a freshly rendered +LINK (XACA-2014-026)
+            element.setAttribute('role', 'button');
+            element.setAttribute('tabindex', '0');
         }
 
         console.log('Successfully updated Jira ID for', item.id, 'to', newJira);
@@ -6566,14 +6564,17 @@ async function updateSubitemJira(subitem, newJira, element, parentIndex, subInde
         if (newJira) {
             element.className = 'backlog-jira subitem-jira editable';
             element.textContent = newJira;
-            element.title = `${newJira} - Click to edit, Cmd+Click to open`;
-            element.href = getJiraUrl(newJira);
+            setJiraHref(element, newJira);
         } else {
             // Transform into "add" button
             element.className = 'backlog-jira subitem-jira add-jira editable';
             element.textContent = '+LINK';
             element.title = 'Click to link ticket';
             element.removeAttribute('href');
+            element.classList.remove('no-link');
+            // Keyboard-operable like a freshly rendered +LINK (XACA-2014-026)
+            element.setAttribute('role', 'button');
+            element.setAttribute('tabindex', '0');
         }
 
         console.log('Successfully updated subitem Jira ID to', newJira);
@@ -7021,11 +7022,111 @@ async function updateSubitemDueDate(subitem, parentIndex, subIndex, newDueDate, 
     }
 }
 
-// Generate JIRA URL from ticket ID
+// XACA-2014: the Jira browse URL comes from the integrations config (the
+// first enabled `type: "jira"` integration's browseUrl), never a hard-coded
+// client site. Loaded lazily on the first getJiraUrl() call; until it resolves
+// (or when no Jira integration is configured) legacy jiraId chips have no
+// href: editable chips act as a click-to-edit button, completed chips are
+// plain read-only labels (XACA-2014-026/027).
+let jiraBrowseUrlTemplate = null;   // e.g. 'https://example.atlassian.net/browse/{ticketId}'
+let jiraBrowseUrlRequested = false;
+
+// GET route served by server.py do_GET (XACA-2014-029: '/api/integrations/list'
+// was never routed, so this lookup always 404'd).
+const INTEGRATIONS_LIST_PATH = '/api/integrations';
+
+// Pick the browse-URL template from an /api/integrations payload ('' if none)
+function pickJiraBrowseUrl(data) {
+    const list = (data && Array.isArray(data.integrations)) ? data.integrations : [];
+    const jira = list.find(i => i && i.type === 'jira' && i.enabled !== false && i.browseUrl);
+    return jira ? jira.browseUrl : '';
+}
+
+function loadJiraBrowseUrlTemplate() {
+    if (jiraBrowseUrlRequested) return;
+    jiraBrowseUrlRequested = true;
+    fetch(apiUrl(INTEGRATIONS_LIST_PATH))
+        .then(response => {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return response.json();
+        })
+        .then(data => {
+            const template = pickJiraBrowseUrl(data);
+            if (!template) return;
+            jiraBrowseUrlTemplate = template;
+            // Back-fill links rendered before the config arrived.
+            document.querySelectorAll('a.backlog-jira:not(.add-jira)').forEach(el => {
+                setJiraHref(el, el.textContent.trim());
+            });
+        })
+        .catch(error => console.warn('Could not load Jira integration config:', error));
+}
+
+// Build a Jira URL from a browse-URL template ('' when either is missing)
+function buildJiraUrl(template, jiraId) {
+    if (!template || !jiraId) return '';
+    const encoded = encodeURIComponent(jiraId);
+    return template.includes('{ticketId}')
+        ? template.replace('{ticketId}', encoded)
+        : `${template.replace(/\/+$/, '')}/${encoded}`;
+}
+
+// Generate JIRA URL from ticket ID ('' when no Jira integration is configured)
 function getJiraUrl(jiraId) {
-    // Configure your JIRA base URL here
-    const JIRA_BASE_URL = 'https://mainevent.atlassian.net/browse';
-    return `${JIRA_BASE_URL}/${jiraId}`;
+    loadJiraBrowseUrlTemplate();
+    return buildJiraUrl(jiraBrowseUrlTemplate, jiraId);
+}
+
+// Attributes a Jira chip should carry (XACA-2014-026/027). Pure, so every
+// variant is table-testable: {href, role, tabindex, title}; null = remove.
+//   link + editable : native link, Click to edit / Cmd+Click to open
+//   link + readonly : native link, Cmd+Click to open
+//   none + editable : role=button, focusable, Enter/Space opens the editor
+//   none + readonly : plain label, not focusable, no "open" promise
+function jiraChipState(jiraId, url, readonly) {
+    if (url) {
+        return {
+            href: url, role: null, tabindex: null,
+            title: readonly ? `${jiraId} - Cmd+Click to open`
+                            : `${jiraId} - Click to edit, Cmd+Click to open`,
+        };
+    }
+    return readonly
+        ? { href: null, role: null, tabindex: null,
+            title: `${jiraId} - no Jira site configured` }
+        : { href: null, role: 'button', tabindex: '0',
+            title: `${jiraId} - Click to edit (no Jira site configured)` };
+}
+
+// Enter/Space on a href-less editable chip: <a> without href has no native
+// activation, so forward the key to the chip's click (edit) handler.
+function jiraChipKeydown(e) {
+    const el = e.currentTarget;
+    // A converted +LINK button keeps its own Enter/Space handler, which runs
+    // first and calls preventDefault: never open the editor twice.
+    if (e.defaultPrevented) return;
+    if (el.hasAttribute('href') || el.getAttribute('role') !== 'button') return;
+    if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        el.click();
+    }
+}
+
+// Set (or clear) a Jira chip's link, role, focusability and tooltip
+function setJiraHref(element, jiraId) {
+    const readonly = element.classList.contains('readonly');
+    const state = jiraChipState(jiraId, getJiraUrl(jiraId), readonly);
+    for (const attr of ['href', 'role', 'tabindex']) {
+        if (state[attr] === null) element.removeAttribute(attr);
+        else element.setAttribute(attr, state[attr]);
+    }
+    element.title = state.title;
+    element.classList.toggle('no-link', !state.href);
+    if (!element.dataset.jiraKeydown) {
+        element.dataset.jiraKeydown = '1';
+        element.addEventListener('keydown', jiraChipKeydown);
+    }
 }
 
 // Team default GitHub repos for shorthand issue format (#123)
@@ -11422,7 +11523,7 @@ const COMMANDS = [
     },
     { section: 'miscellaneous', cmd: 'cc-<team>-<location>', color: 'coding', cat: 'Claude', short: 'Team-specific Claude',
       usage: 'cc-<team>-<location>',
-      desc: 'Launch Claude Code with a specific team persona. Each command loads a specialized system prompt tailored to that team and terminal role. Teams: ios, firebase, android, freelance, mainevent, dns, academy, command. Locations vary by team (bridge, engineering, sickbay, etc.).',
+      desc: 'Launch Claude Code with a specific team persona. Each command loads a specialized system prompt tailored to that team and terminal role. Teams: ios, firebase, android, freelance, dns, academy, command. Locations vary by team (bridge, engineering, sickbay, etc.).',
       subcommands: [
         { sub: 'cc-ios-bridge', desc: 'iOS Lead Feature Development (Captain Picard)' },
         { sub: 'cc-ios-engineering', desc: 'iOS Release Engineer (Geordi La Forge)' },
@@ -13130,7 +13231,6 @@ const ITEM_PREFIX_TO_TEAM = {
     'XCMD': 'command',
     'XDNS': 'dns',
     'XFRE': 'freelance',
-    'XMEV': 'mainevent',
     'XSDK': 'spacedock',
 };
 
@@ -14956,8 +15056,8 @@ function createEpicModals() {
                         </select>
                     </div>
                     <div class="modal-field">
-                        <label class="modal-label">TAGS (OPTIONAL) <span class="modal-label-hint">Comma-separated, e.g. main-event, admin, ios</span></label>
-                        <input type="text" class="modal-input" id="new-epic-tags" placeholder="e.g. main-event, admin (comma-separated)" autocomplete="off" data-lpignore="true" data-form-type="other" data-1p-ignore="true">
+                        <label class="modal-label">TAGS (OPTIONAL) <span class="modal-label-hint">Comma-separated, e.g. release-1, admin, ios</span></label>
+                        <input type="text" class="modal-input" id="new-epic-tags" placeholder="e.g. release-1, admin (comma-separated)" autocomplete="off" data-lpignore="true" data-form-type="other" data-1p-ignore="true">
                     </div>
                     <div class="modal-error" id="epic-create-error" style="display: none;"></div>
                 </div>
@@ -15011,8 +15111,8 @@ function createEpicModals() {
                         </select>
                     </div>
                     <div class="modal-field">
-                        <label class="modal-label">TAGS (OPTIONAL) <span class="modal-label-hint">Comma-separated, e.g. main-event, admin, ios</span></label>
-                        <input type="text" class="modal-input" id="edit-epic-tags" placeholder="e.g. main-event, admin (comma-separated)" autocomplete="off" data-lpignore="true" data-form-type="other" data-1p-ignore="true">
+                        <label class="modal-label">TAGS (OPTIONAL) <span class="modal-label-hint">Comma-separated, e.g. release-1, admin, ios</span></label>
+                        <input type="text" class="modal-input" id="edit-epic-tags" placeholder="e.g. release-1, admin (comma-separated)" autocomplete="off" data-lpignore="true" data-form-type="other" data-1p-ignore="true">
                     </div>
                     <div class="modal-error" id="epic-edit-error" style="display: none;"></div>
                 </div>
@@ -19326,11 +19426,11 @@ function applyTeamTheme() {
     // Team color mapping - org and div colors for each team
     // Matches the color definitions in lcars-fleet-theme.css
     const TEAM_COLORS = {
-        // Main Event Organization (crimson) teams
-        'ios':      { org: '#ff4466', div: '#9999ff' },  // crimson / blue
-        'android':  { org: '#ff4466', div: '#99ff99' },  // crimson / green
-        'firebase': { org: '#ff4466', div: '#ffcc00' },  // crimson / amber
-        'command':  { org: '#ff4466', div: '#ff6688' },  // crimson / rose
+        // Platform teams: DoubleNode org (blue), matching lcars.css (XACA-2014)
+        'ios':      { org: '#9999ff', div: '#9999ff' },  // blue / blue
+        'android':  { org: '#9999ff', div: '#99ff99' },  // blue / green
+        'firebase': { org: '#9999ff', div: '#ffcc00' },  // blue / amber
+        'command':  { org: '#9999ff', div: '#ff6688' },  // blue / rose
 
         // DoubleNode Organization (blue) teams
         // Per-client freelance teams (freelance-<client>-<project>) are not

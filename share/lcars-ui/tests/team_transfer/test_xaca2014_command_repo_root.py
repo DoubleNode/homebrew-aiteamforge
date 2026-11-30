@@ -235,11 +235,41 @@ def test_server_export_passes_registry_working_dir(server_mod, tmp_path, monkeyp
     {"command": {"working_dir": "/nonexistent/xaca2014"}},  # registered but absent
     {"command": {}},                                      # no working_dir
 ])
-def test_server_export_omits_repo_root_when_unknown(server_mod, monkeypatch, teams):
+def test_server_export_flags_repo_root_unknown(server_mod, monkeypatch, teams):
     monkeypatch.setattr(server_mod, "_AITEAMFORGE_PATHS_AVAILABLE", True)
     monkeypatch.setitem(sys.modules, "aiteamforge_paths", _FakePaths(teams))
-    # [] -> the generator's own exit-2 message reaches the export job.
-    assert server_mod._team_transfer_repo_root_args("command", "command", "command") == []
+    # None -> generate_export fails the job up front (XACA-2014-021).
+    assert server_mod._team_transfer_repo_root_args("command", "command", "command") is None
+
+
+def test_server_export_flags_repo_root_when_registry_unavailable(server_mod, monkeypatch):
+    monkeypatch.setattr(server_mod, "_AITEAMFORGE_PATHS_AVAILABLE", False)
+    assert server_mod._team_transfer_repo_root_args("command", "command", "command") is None
+
+
+def test_generate_export_fails_up_front_with_operator_copy(server_mod, tmp_path, monkeypatch):
+    """XACA-2014-021: no registered working_dir -> actionable job failure, and
+    the generator subprocess never runs (its hint is CLI-only)."""
+    import subprocess
+    updates = []
+    ran = []
+    monkeypatch.setattr(server_mod, "EXPORT_DIR", tmp_path / "exports")
+    monkeypatch.setattr(server_mod, "_export_job_update",
+                        lambda job_id, fields: updates.append(dict(fields)))
+    monkeypatch.setattr(server_mod, "_AITEAMFORGE_PATHS_AVAILABLE", True)
+    monkeypatch.setitem(sys.modules, "aiteamforge_paths", _FakePaths({}))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(
+        AssertionError("generator must not run")))
+    server_mod.generate_export("job-021", "command")
+    assert ran == []
+    failed = [u for u in updates if u.get("status") == "failed"]
+    assert len(failed) == 1, updates
+    assert failed[0]["message"] == "Export needs the command repository location"
+    err = failed[0]["error"]
+    assert "working_dir" in err and "team registry" in err
+    assert "kb-team-export --team command --repo-root" in err
+    assert not (tmp_path / "home" / "team-transfers").exists(), \
+        "no staging dir may be created before the up-front failure"
 
 
 def test_server_export_leaves_other_teams_alone(server_mod, monkeypatch):

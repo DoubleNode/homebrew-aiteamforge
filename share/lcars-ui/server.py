@@ -274,6 +274,7 @@ except ImportError as e:  # pragma: no cover
 try:
     from integrations import get_manager, IntegrationManager
     from integrations import get_sync_service, SyncDirection, SyncStatus
+    from integrations import resolve_legacy_jira_integration
     INTEGRATIONS_AVAILABLE = True
     SYNC_AVAILABLE = True
 except ImportError:
@@ -2607,6 +2608,11 @@ def _resolve_team_transfer_team(team_id, base_team):
     return None
 
 
+# GET paths that serve the integrations list (XACA-2014-029). The canonical
+# path is '/api/integrations'; '/api/integrations/list' is an alias.
+INTEGRATIONS_LIST_GET_PATHS = ('/api/integrations', '/api/integrations/list')
+
+
 def _team_transfer_repo_root_args(tt_team, team_id, base_team):
     """Extra generator args for a team whose repo lives at a per-machine path.
 
@@ -2614,16 +2620,22 @@ def _team_transfer_repo_root_args(tt_team, team_id, base_team):
     {repo_root} token (command.yaml) cannot be exported without --repo-root; the
     generator refuses with exit 2. Supply the team registry's working_dir
     (team_id first, then base_team, then the config key). Returns [] when the
-    config does not need it or no working_dir is registered, in which case the
-    generator's own exit-2 message reaches the export job. Never raises.
+    config does not need it (or cannot be read: the generator then reports the
+    config error itself). Returns None when the config needs a repo root but no
+    existing working_dir is registered, so generate_export can fail the job up
+    front with LCARS-actionable copy instead of the generator's CLI-only
+    "--repo-root" hint (XACA-2014-021). Never raises.
     """
     try:
         from team_transfer.channels import config_needs_repo_root, load_team_config
         cfg = load_team_config(tt_team)
         if cfg.get("home_relative_root") or not config_needs_repo_root(cfg):
             return []
+    except Exception:
+        return []
+    try:
         if not _AITEAMFORGE_PATHS_AVAILABLE:
-            return []
+            return None
         import aiteamforge_paths as _ap
         teams = (_ap.read_config_view() or {}).get("teams", {}) or {}
         for key in (team_id, base_team, tt_team):
@@ -2631,8 +2643,28 @@ def _team_transfer_repo_root_args(tt_team, team_id, base_team):
             if wd and Path(wd).expanduser().is_dir():
                 return ["--repo-root", str(Path(wd).expanduser())]
     except Exception:
-        return []
-    return []
+        return None
+    return None
+
+
+def _repo_root_unresolved_job_failure(team_id):
+    """Export-job failure fields for a {repo_root} team with no usable working_dir.
+
+    XACA-2014-021: worded for the LCARS operator, who cannot pass --repo-root
+    from the Export button; points at the registry fix and the CLI fallback.
+    """
+    return {
+        'status': 'failed',
+        'progress': 0,
+        'message': f'Export needs the {team_id} repository location',
+        'error': (
+            f'Team {team_id!r} exports files from its repository, but no existing '
+            f'working_dir is registered for it on this machine. Set the team\'s '
+            f'working_dir in the AITeamForge team registry (re-run the team setup '
+            f'for {team_id}), then retry Export. From a terminal you can instead run: '
+            f'kb-team-export --team {team_id} --repo-root <path-to-repo>'
+        ),
+    }
 
 
 def generate_export(job_id, team_id):
@@ -2694,6 +2726,14 @@ def generate_export(job_id, team_id):
             })
             return
 
+        # XACA-2014-021: a {repo_root} team with no registered working_dir would
+        # only fail later inside the generator with a CLI-only hint; fail now,
+        # before any staging dir is created, with copy an operator can act on.
+        repo_root_args = _team_transfer_repo_root_args(tt_team, team_id, base_team)
+        if repo_root_args is None:
+            _export_job_update(job_id, _repo_root_unresolved_job_failure(team_id))
+            return
+
         # Step 1: Generate manifest + checklist into a persistent staging dir
         # under $HOME so the generator's home-guard emits PRE_EXPORT_CHECKLIST.md.
         staging_dir = Path.home() / "team-transfers" / f"{team_id}-{timestamp}"
@@ -2708,7 +2748,7 @@ def generate_export(job_id, team_id):
              "--team", tt_team,
              "--output", str(tt_manifest_path),
              "--allow-untagged",
-             *_team_transfer_repo_root_args(tt_team, team_id, base_team)],
+             *repo_root_args],
             cwd=str(lcars_ui_dir),
             env={**os.environ, "PYTHONPATH": str(lcars_ui_dir)},
             capture_output=True, text=True, timeout=120,
@@ -7902,6 +7942,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         try:
             manager = get_manager()
             integrations = manager.list_integrations()
+            # Legacy jiraId items are attributed to the configured Jira
+            # integration (no hard-coded client site; XACA-2014).
+            legacy_jira_integration_id, _ = resolve_legacy_jira_integration(
+                manager=manager
+            )
 
             # Count items with ticket links that can be synced
             items_with_links = 0
@@ -7919,7 +7964,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                         ticket_links = item.get('ticketLinks', [])
                         # Also check legacy jiraId
                         if not ticket_links and (item.get('jiraId') or item.get('jiraKey')):
-                            ticket_links = [{'integrationId': 'jira-mainevent'}]
+                            ticket_links = [{'integrationId': legacy_jira_integration_id}]
 
                         if ticket_links:
                             items_with_links += 1
@@ -23492,7 +23537,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             self.serve_auth_key()
         elif path == '/api/backup-status':
             self.serve_backup_status()
-        elif path == '/api/integrations':
+        elif path in INTEGRATIONS_LIST_GET_PATHS:
+            # XACA-2014-029: '/api/integrations/list' is the documented path and
+            # older UI builds call it; it was never routed (404 fell through to
+            # static serving). Both now serve the same list.
             self.serve_integrations_list()
         elif path == '/api/rag-engines':
             self.serve_rag_engines_list()

@@ -995,6 +995,74 @@ class TestServeAgentPanelData(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Tests: integrations list GET routes (XACA-2014-029)
+# ---------------------------------------------------------------------------
+
+class TestIntegrationsListRoutes(unittest.TestCase):
+    """Every integrations GET path the UI fetches must be routed by do_GET.
+
+    XACA-2014-029: lcars.js fetched '/api/integrations/list', which do_GET never
+    routed (only '/api/integrations' was), so the request fell through to static
+    serving and 404'd. The paths are EXTRACTED from lcars.js (plus the documented
+    path in docs/integration-selector.md) so a new unrouted GET fails here.
+    """
+
+    import re as _re
+    _JS = LCARS_UI_DIR / "js" / "lcars.js"
+    _DOC = LCARS_UI_DIR / "docs" / "integration-selector.md"
+    # Option-less fetch(apiUrl(...)) is a GET; POSTs go through apiFetch(.., {..}).
+    _GET_LITERAL = _re.compile(r"\bfetch\(apiUrl\('(/api/integrations[^'?]*)'\)\)")
+    _GET_CONST = _re.compile(r"\bfetch\(apiUrl\(INTEGRATIONS_LIST_PATH\)\)")
+    _CONST_DEF = _re.compile(r"const INTEGRATIONS_LIST_PATH = '([^']+)';")
+    _DOC_GET = _re.compile(r"`GET (/api/integrations[^`\s]*)`")
+
+    @classmethod
+    def ui_get_paths(cls):
+        src = cls._JS.read_text(encoding="utf-8")
+        paths = set(cls._GET_LITERAL.findall(src))
+        if cls._GET_CONST.search(src):
+            m = cls._CONST_DEF.search(src)
+            assert m, "INTEGRATIONS_LIST_PATH is fetched but not defined"
+            paths.add(m.group(1))
+        return paths
+
+    @classmethod
+    def doc_get_paths(cls):
+        return set(cls._DOC_GET.findall(cls._DOC.read_text(encoding="utf-8")))
+
+    def _routes_to_list(self, path):
+        handler, _ = _make_handler(path=path)
+        with patch.object(handler, "serve_integrations_list") as mock_list, \
+             patch("http.server.SimpleHTTPRequestHandler.do_GET") as mock_static:
+            handler.do_GET()
+        return mock_list.call_count == 1 and not mock_static.called
+
+    def test_extraction_is_not_vacuous(self):
+        ui = self.ui_get_paths()
+        # The Jira chip loader and the integration selector both use the
+        # constant; the settings panel uses the literal.
+        self.assertIn("/api/integrations", ui)
+        self.assertTrue(self._GET_CONST.search(self._JS.read_text(encoding="utf-8")),
+                        "expected the INTEGRATIONS_LIST_PATH GET call sites")
+        self.assertIn("/api/integrations/list", self.doc_get_paths())
+
+    def test_every_ui_and_documented_get_path_is_routed(self):
+        paths = sorted(self.ui_get_paths() | self.doc_get_paths())
+        unrouted = [p for p in paths if not self._routes_to_list(p)]
+        self.assertEqual(unrouted, [], f"unrouted integrations GET paths: {unrouted}")
+
+    def test_both_list_paths_route_with_team_prefix(self):
+        for path in ("/api/integrations", "/api/integrations/list",
+                     "/academy/api/integrations/list"):
+            with self.subTest(path=path):
+                self.assertTrue(self._routes_to_list(path))
+
+    def test_unknown_integrations_get_is_not_the_list(self):
+        # Control: the matcher is exact, not a prefix match.
+        self.assertFalse(self._routes_to_list("/api/integrations/bogus"))
+
+
+# ---------------------------------------------------------------------------
 # Tests: LCARSHandler — path prefix stripping (Tailscale funnel routing)
 # ---------------------------------------------------------------------------
 
@@ -1781,8 +1849,8 @@ class TestHandleCreateReleaseTagsValidation(unittest.TestCase):
         return handler, _response_json(buf)
 
     def test_valid_tags_persisted(self):
-        _, data = self._run_create({"name": "Test Release", "tags": ["main-event", "ios"]})
-        self.assertEqual(sorted(data["tags"]), ["ios", "main-event"])
+        _, data = self._run_create({"name": "Test Release", "tags": ["release-1", "ios"]})
+        self.assertEqual(sorted(data["tags"]), ["ios", "release-1"])
 
     def test_blank_string_tags_filtered_out(self):
         _, data = self._run_create({"name": "Blank Tag Release", "tags": ["valid", "", "  "]})

@@ -434,10 +434,9 @@ function _envChips(environments) {
  */
 const _KANBAN_ID_PREFIXES = [
     'XACA',     // Academy
-    'MEAPP',    // Main Event app
-    'IOSAPP',   // iOS Main Event
-    'ANDAPP',   // Android Main Event
-    'FBAPP',    // Firebase Main Event
+    'IOSAPP',   // iOS platform team app
+    'ANDAPP',   // Android platform team app
+    'FBAPP',    // Firebase platform team app
     'DNS',      // DNS Framework
     'EPIC',     // Cross-team epics
     'REL',      // Releases

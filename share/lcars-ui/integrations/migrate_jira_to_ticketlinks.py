@@ -28,7 +28,7 @@ import sys
 import argparse
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -40,7 +40,11 @@ try:
     )
 except ImportError:
     # Fallback if running standalone
-    def migrate_jira_id_to_ticket_links(item, default_integration_id='jira-mainevent', preserve_legacy=True):
+    # Standalone fallback has no integrations config to resolve a Jira site
+    # from, so it records the neutral 'jira' ID and no ticketUrl unless the
+    # caller passes --integration-id (XACA-2014: no hard-coded client site).
+    def migrate_jira_id_to_ticket_links(item, default_integration_id=None, preserve_legacy=True, manager=None):
+        default_integration_id = default_integration_id or 'jira'
         jira_id = item.get('jiraId') or item.get('jiraKey') or item.get('jira')
         if not jira_id:
             return item
@@ -56,7 +60,6 @@ except ImportError:
         item['ticketLinks'].append({
             'integrationId': default_integration_id,
             'ticketId': jira_id,
-            'ticketUrl': f"https://mainevent.atlassian.net/browse/{jira_id}",
             'linkedAt': datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         })
 
@@ -87,7 +90,7 @@ def find_legacy_jira_fields(item: Dict[str, Any]) -> List[str]:
 def migrate_item(
     item: Dict[str, Any],
     preserve_legacy: bool = True,
-    default_integration_id: str = 'jira-mainevent'
+    default_integration_id: Optional[str] = None
 ) -> Tuple[Dict[str, Any], bool]:
     """
     Migrate a single item.
@@ -113,7 +116,8 @@ def migrate_item(
 def migrate_board(
     board_path: Path,
     dry_run: bool = False,
-    preserve_legacy: bool = True
+    preserve_legacy: bool = True,
+    integration_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Migrate a single board file.
@@ -143,7 +147,7 @@ def migrate_board(
         stats['items_scanned'] += 1
 
         # Migrate main item
-        item, was_modified = migrate_item(item, preserve_legacy)
+        item, was_modified = migrate_item(item, preserve_legacy, integration_id)
         if was_modified:
             stats['items_migrated'] += 1
             modified = True
@@ -151,7 +155,7 @@ def migrate_board(
         # Migrate subitems
         subitems = item.get('subitems', [])
         for subitem in subitems:
-            subitem, sub_modified = migrate_item(subitem, preserve_legacy)
+            subitem, sub_modified = migrate_item(subitem, preserve_legacy, integration_id)
             if sub_modified:
                 stats['subitems_migrated'] += 1
                 modified = True
@@ -183,7 +187,8 @@ def migrate_all_boards(
     kanban_dir: Path = KANBAN_DIR,
     dry_run: bool = False,
     preserve_legacy: bool = True,
-    board_filter: str = None
+    board_filter: str = None,
+    integration_id: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
     Migrate all board files in the kanban directory.
@@ -204,7 +209,7 @@ def migrate_all_boards(
 
     for board_path in sorted(board_files):
         print(f"Processing: {board_path.name}")
-        stats = migrate_board(board_path, dry_run, preserve_legacy)
+        stats = migrate_board(board_path, dry_run, preserve_legacy, integration_id)
         results.append(stats)
 
     return results
@@ -281,6 +286,14 @@ def main():
         help='Only migrate specific board (e.g., "ios")'
     )
     parser.add_argument(
+        '--integration-id',
+        type=str,
+        default=None,
+        help=('Integration ID for migrated links (e.g. "jira-example"). '
+              'Default: the first enabled Jira integration in the '
+              'integrations config, else the neutral "jira" with no ticketUrl')
+    )
+    parser.add_argument(
         '--kanban-dir',
         type=str,
         help=f'Kanban directory path (default: {KANBAN_DIR})'
@@ -303,13 +316,16 @@ def main():
     print(f"Preserve Legacy: {preserve_legacy}")
     if args.board:
         print(f"Board Filter: {args.board}")
+    if args.integration_id:
+        print(f"Integration ID: {args.integration_id}")
     print()
 
     results = migrate_all_boards(
         kanban_dir=kanban_dir,
         dry_run=args.dry_run,
         preserve_legacy=preserve_legacy,
-        board_filter=args.board
+        board_filter=args.board,
+        integration_id=args.integration_id
     )
 
     print_results(results, args.dry_run)

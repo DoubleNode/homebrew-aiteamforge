@@ -143,17 +143,17 @@
   "_examples": {
     "multipleIntegrations": [
       {
-        "id": "jira-mainevent",
+        "id": "jira-example",
         "type": "jira",
-        "name": "Main Event Jira",
+        "name": "Example Jira",
         "enabled": true,
-        "baseUrl": "https://mainevent.atlassian.net",
-        "browseUrl": "https://mainevent.atlassian.net/browse/{ticketId}"
+        "baseUrl": "https://example.atlassian.net",
+        "browseUrl": "https://example.atlassian.net/browse/{ticketId}"
       },
       {
-        "id": "github-mainevent",
+        "id": "github-example",
         "type": "github",
-        "name": "Main Event GitHub",
+        "name": "Example GitHub",
         "enabled": true,
         "baseUrl": "https://api.github.com",
         "browseUrl": "https://github.com/{owner}/{repo}/issues/{ticketId}",
@@ -182,23 +182,23 @@
       "before": {
         "id": "XACA-0016",
         "title": "Multi-Platform Integration",
-        "jiraId": "ME-456"
+        "jiraId": "EX-456"
       },
       "after": {
         "id": "XACA-0016",
         "title": "Multi-Platform Integration",
         "ticketLinks": [
           {
-            "integrationId": "jira-mainevent",
-            "ticketId": "ME-456",
-            "ticketUrl": "https://mainevent.atlassian.net/browse/ME-456",
+            "integrationId": "jira-example",
+            "ticketId": "EX-456",
+            "ticketUrl": "https://example.atlassian.net/browse/EX-456",
             "summary": "Multi-Platform Integration System",
             "linkedAt": "2026-01-17T10:30:00Z"
           },
           {
-            "integrationId": "github-mainevent",
+            "integrationId": "github-example",
             "ticketId": "lcars-ui#42",
-            "ticketUrl": "https://github.com/mainevent/lcars-ui/issues/42",
+            "ticketUrl": "https://github.com/example-org/lcars-ui/issues/42",
             "summary": "Add multi-integration support",
             "linkedAt": "2026-01-17T10:35:00Z"
           }

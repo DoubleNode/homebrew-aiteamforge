@@ -69,7 +69,12 @@ var RESOLVE_SRC = slice(LCARS_SRC, 'function resolveTeamColors(', '\n/**\n * App
 var THEME_SRC = slice(LCARS_SRC, 'function applyTeamTheme() {', '\n// ═', 'applyTeamTheme');
 var BASEPATH_SRC = slice(LCARS_SRC, 'function getBasePath() {', '\n/**\n * Convert an API path', 'getBasePath');
 
-var IOS = '#ff4466';          // ios org (crimson)
+// XACA-2014: the platform teams (ios/android/firebase/command) moved from the
+// former client org colour to the DoubleNode org (blue), so ios and freelance
+// now SHARE an org colour. The "not ios" guard therefore discriminates on the
+// division colour, which still differs (ios blue vs freelance purple).
+var IOS = '#9999ff';          // ios org (DoubleNode blue)
+var IOS_DIV = '#9999ff';      // ios division (blue)
 var FREELANCE_ORG = '#9999ff';
 var FREELANCE_DIV = '#cc99ff';
 var SYNTHETIC = 'freelance-acme-app';
@@ -126,18 +131,20 @@ test('resolveTeamColors: unknown team and empty team get the fallback team', fun
     assert.equal(sandbox.resolveTeamColors(map, undefined, 'ios').org, 'ios');
 });
 
-test('applyTeamTheme: synthetic freelance team renders freelance colors, NOT ios crimson', function () {
+test('applyTeamTheme: synthetic freelance team renders freelance colors, NOT the ios fallback', function () {
     var t = themeFor(SYNTHETIC);
     assert.equal(t.vars['--current-org-color'], FREELANCE_ORG);
     assert.equal(t.vars['--current-div-color'], FREELANCE_DIV);
-    assert.notEqual(t.vars['--current-org-color'], IOS);
+    assert.notEqual(t.vars['--current-div-color'], IOS_DIV);
     assert.deepEqual(t.classes, ['team-' + SYNTHETIC]);
 });
 
 test('applyTeamTheme: plain freelance, ios and an unknown team keep their colors', function () {
     assert.equal(themeFor('freelance').vars['--current-div-color'], FREELANCE_DIV);
     assert.equal(themeFor('ios').vars['--current-org-color'], IOS);
+    assert.equal(themeFor('ios').vars['--current-div-color'], IOS_DIV);
     assert.equal(themeFor('nonesuch').vars['--current-org-color'], IOS);
+    assert.equal(themeFor('nonesuch').vars['--current-div-color'], IOS_DIV);
 });
 
 function basePathFor(pathname) {

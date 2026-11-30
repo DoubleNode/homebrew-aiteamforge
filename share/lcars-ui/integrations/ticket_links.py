@@ -14,7 +14,14 @@ Replaces the single jiraId field with a flexible array of ticket links.
 
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
+
+
+# Generic integration ID recorded on links built from a legacy jiraId/jiraKey/
+# jira field when NO Jira integration is configured. A legacy field carries no
+# information about which Jira site it belongs to, so the link gets this
+# neutral ID and no ticketUrl rather than a hard-coded site URL (XACA-2014).
+LEGACY_JIRA_INTEGRATION_ID = 'jira'
 
 
 @dataclass
@@ -53,6 +60,72 @@ class TicketLink:
         return {k: v for k, v in result.items() if v is not None}
 
 
+def resolve_legacy_jira_integration(
+    integration_id: Optional[str] = None,
+    manager: Any = None
+) -> Tuple[str, Any]:
+    """
+    Resolve which integration a legacy jiraId/jiraKey/jira field belongs to.
+
+    Resolution order:
+      1. ``integration_id`` if the caller passes one (its provider is looked
+         up so the ticket URL can be built; it may legitimately be absent).
+      2. The FIRST enabled ``type: "jira"`` integration in the integrations
+         config (``config/integrations.json`` or the team override).
+      3. ``LEGACY_JIRA_INTEGRATION_ID`` with no provider (so no ticketUrl).
+
+    There is deliberately no hard-coded Jira site: the base URL always comes
+    from configuration.
+
+    Args:
+        integration_id: Explicit integration ID to use, if known.
+        manager: IntegrationManager to query. Uses the global manager if None.
+
+    Returns:
+        Tuple of (integration_id, provider_or_None).
+    """
+    try:
+        if manager is None:
+            from .manager import get_manager
+            manager = get_manager()
+        if integration_id:
+            return integration_id, manager.get_provider(integration_id)
+        providers = manager.get_providers_by_type('jira')
+        if providers:
+            return providers[0].id, providers[0]
+    except Exception:
+        # Config unreadable / package imported standalone: fall through to
+        # the neutral default rather than failing a read path.
+        pass
+    return integration_id or LEGACY_JIRA_INTEGRATION_ID, None
+
+
+def build_legacy_jira_link(
+    jira_id: str,
+    integration_id: Optional[str] = None,
+    manager: Any = None
+) -> TicketLink:
+    """
+    Build a TicketLink for a legacy jiraId value.
+
+    The integration and browse URL come from the integrations config via
+    resolve_legacy_jira_integration(); ticketUrl is None when no configured
+    provider can build one.
+    """
+    resolved_id, provider = resolve_legacy_jira_integration(integration_id, manager)
+    ticket_url = None
+    if provider is not None:
+        try:
+            ticket_url = provider.get_ticket_url(jira_id) or None
+        except Exception:
+            ticket_url = None
+    return TicketLink(
+        integrationId=resolved_id,
+        ticketId=jira_id,
+        ticketUrl=ticket_url
+    )
+
+
 def get_ticket_links(item: Dict[str, Any]) -> List[TicketLink]:
     """
     Get all ticket links from a kanban item.
@@ -76,11 +149,7 @@ def get_ticket_links(item: Dict[str, Any]) -> List[TicketLink]:
     elif 'jiraId' in item or 'jiraKey' in item or 'jira' in item:
         jira_id = item.get('jiraId') or item.get('jiraKey') or item.get('jira')
         if jira_id:
-            links.append(TicketLink(
-                integrationId='jira-mainevent',  # Default JIRA integration
-                ticketId=jira_id,
-                ticketUrl=f"https://mainevent.atlassian.net/browse/{jira_id}"
-            ))
+            links.append(build_legacy_jira_link(jira_id))
 
     return links
 
@@ -208,16 +277,22 @@ def has_ticket_link(
 
 def migrate_jira_id_to_ticket_links(
     item: Dict[str, Any],
-    default_integration_id: str = 'jira-mainevent',
-    preserve_legacy: bool = True
+    default_integration_id: Optional[str] = None,
+    preserve_legacy: bool = True,
+    manager: Any = None
 ) -> Dict[str, Any]:
     """
     Migrate legacy jiraId field to new ticketLinks array.
 
     Args:
         item: Kanban item dictionary
-        default_integration_id: Integration ID to use for migrated links
+        default_integration_id: Integration ID to use for migrated links.
+            If None, the first enabled Jira integration in the integrations
+            config is used, else LEGACY_JIRA_INTEGRATION_ID (see
+            resolve_legacy_jira_integration()).
         preserve_legacy: If True, keep original jiraId field
+        manager: IntegrationManager used to resolve the integration and its
+            browse URL. Uses the global manager if None.
 
     Returns:
         Updated item dictionary
@@ -231,19 +306,15 @@ def migrate_jira_id_to_ticket_links(
     if 'ticketLinks' not in item:
         item['ticketLinks'] = []
 
+    # Create link from legacy field (integration + URL resolved from config)
+    link = build_legacy_jira_link(jira_id, default_integration_id, manager)
+
     # Check if already migrated
-    for link in item['ticketLinks']:
-        if (link.get('integrationId') == default_integration_id and
-            link.get('ticketId') == jira_id):
+    for existing in item['ticketLinks']:
+        if (existing.get('integrationId') == link.integrationId and
+            existing.get('ticketId') == jira_id):
             # Already migrated
             return item
-
-    # Create link from legacy field
-    link = TicketLink(
-        integrationId=default_integration_id,
-        ticketId=jira_id,
-        ticketUrl=f"https://mainevent.atlassian.net/browse/{jira_id}"
-    )
 
     item['ticketLinks'].append(link.to_dict())
 
