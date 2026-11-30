@@ -143,6 +143,15 @@
 
     /* Organization Colors */
     --org-doublenode: var(--lcars-blue);
+    /* XACA-2014-028: interim org colour for the four platform teams that
+       XACA-1802 retires (ios/android/firebase/command). Plain DoubleNode blue
+       equals --div-ios, so the iOS frame lost its two-tone org/division
+       contrast. XACA-2014-037: tan is the one palette colour that is NOT any
+       team's division colour (lavender was --div-dns, which made the iOS
+       frame the colour-swapped DNS frame), and black top-bar / top-sidebar
+       labels on it measure 8.3:1 (navy #6666cc measured 4.34:1 and failed
+       WCAG AA). Enforced by test-xaca-1337-015-freelance-fallback.js. */
+    --org-platform-interim: var(--lcars-tan);
     --org-devteam: var(--lcars-cyan);
     --org-academy: var(--lcars-purple);
     --org-personal: var(--lcars-green);
@@ -180,21 +189,21 @@
    Apply to .lcars-container to set org/div colors for each team
    ───────────────────────────────────────────────────────────────────────────── */
 
-/* Platform teams (ios/android/firebase/command): DoubleNode org colour (XACA-2014) */
+/* Platform teams (ios/android/firebase/command): interim DoubleNode org colour (XACA-2014-028) */
 .team-ios {
-    --current-org-color: var(--org-doublenode);
+    --current-org-color: var(--org-platform-interim);
     --current-div-color: var(--div-ios);
 }
 .team-android {
-    --current-org-color: var(--org-doublenode);
+    --current-org-color: var(--org-platform-interim);
     --current-div-color: var(--div-android);
 }
 .team-firebase {
-    --current-org-color: var(--org-doublenode);
+    --current-org-color: var(--org-platform-interim);
     --current-div-color: var(--div-firebase);
 }
 .team-command {
-    --current-org-color: var(--org-doublenode);
+    --current-org-color: var(--org-platform-interim);
     --current-div-color: var(--div-command);
 }
 
@@ -5199,6 +5208,27 @@ body {
 
 .backlog-jira:active {
     transform: scale(0.98);
+}
+
+/* XACA-2014-031: no Jira site configured -> nothing to open. Outline instead of
+   a filled chip so it does not read as a link. Blue on the board ground is
+   8.35:1; opacity 0.85 keeps it above WCAG AA (about 6:1).
+   XACA-2014-036: drawn with an inset OUTLINE, not a border, so the chip keeps
+   the exact size of a linked chip in every variant (.subitem-jira and the
+   mobile .tracking-zone set their own padding). A focused chip shows the
+   standard 2px focus ring instead. */
+.backlog-jira.no-link {
+    background: transparent;
+    color: var(--lcars-blue);
+    outline: 1px dashed var(--lcars-blue);
+    outline-offset: -1px;
+    opacity: 0.85;
+}
+
+.backlog-jira.no-link:hover {
+    background: transparent;
+    color: var(--lcars-cyan);
+    outline-color: var(--lcars-cyan);
 }
 
 .backlog-github {
@@ -11233,6 +11263,22 @@ body {
 .backlog-jira.readonly:hover {
     background: inherit;
     opacity: 0.5;
+}
+
+/* XACA-2014-036: .backlog-jira.readonly (above, same specificity, later) would
+   drop a no-link label to opacity 0.5 (about 2.7:1, fails AA). */
+.backlog-jira.readonly.no-link {
+    opacity: 0.85;
+}
+
+/* XACA-2014-035: a read-only chip with no link is a plain label (not focusable,
+   nothing to open), so hover must not grow it or light it cyan. */
+.backlog-jira.readonly.no-link:hover {
+    background: transparent;
+    color: var(--lcars-blue);
+    outline-color: var(--lcars-blue);
+    transform: none;
+    opacity: 0.85;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════════

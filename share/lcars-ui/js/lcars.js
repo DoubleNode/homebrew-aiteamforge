@@ -7035,6 +7035,12 @@ let jiraBrowseUrlRequested = false;
 // was never routed, so this lookup always 404'd).
 const INTEGRATIONS_LIST_PATH = '/api/integrations';
 
+// XACA-2014-033: a failed lookup (network error, non-2xx, non-JSON body) is
+// retried on a later getJiraUrl() call, but not before this backoff, so a
+// board of chips cannot turn one outage into a request per chip.
+const JIRA_CONFIG_RETRY_MS = 30000;
+let jiraBrowseUrlRetryAt = 0;
+
 // Pick the browse-URL template from an /api/integrations payload ('' if none)
 function pickJiraBrowseUrl(data) {
     const list = (data && Array.isArray(data.integrations)) ? data.integrations : [];
@@ -7043,7 +7049,7 @@ function pickJiraBrowseUrl(data) {
 }
 
 function loadJiraBrowseUrlTemplate() {
-    if (jiraBrowseUrlRequested) return;
+    if (jiraBrowseUrlRequested || Date.now() < jiraBrowseUrlRetryAt) return;
     jiraBrowseUrlRequested = true;
     fetch(apiUrl(INTEGRATIONS_LIST_PATH))
         .then(response => {
@@ -7059,7 +7065,11 @@ function loadJiraBrowseUrlTemplate() {
                 setJiraHref(el, el.textContent.trim());
             });
         })
-        .catch(error => console.warn('Could not load Jira integration config:', error));
+        .catch(error => {
+            jiraBrowseUrlRequested = false;
+            jiraBrowseUrlRetryAt = Date.now() + JIRA_CONFIG_RETRY_MS;
+            console.warn('Could not load Jira integration config (will retry):', error);
+        });
 }
 
 // Build a Jira URL from a browse-URL template ('' when either is missing)
@@ -19426,11 +19436,13 @@ function applyTeamTheme() {
     // Team color mapping - org and div colors for each team
     // Matches the color definitions in lcars-fleet-theme.css
     const TEAM_COLORS = {
-        // Platform teams: DoubleNode org (blue), matching lcars.css (XACA-2014)
-        'ios':      { org: '#9999ff', div: '#9999ff' },  // blue / blue
-        'android':  { org: '#9999ff', div: '#99ff99' },  // blue / green
-        'firebase': { org: '#9999ff', div: '#ffcc00' },  // blue / amber
-        'command':  { org: '#9999ff', div: '#ff6688' },  // blue / rose
+        // Platform teams: interim org (tan), matching lcars.css
+        // --org-platform-interim (XACA-2014-028: blue org == blue iOS div;
+        // XACA-2014-037: lavender == --div-dns)
+        'ios':      { org: '#cc9966', div: '#9999ff' },  // tan / blue
+        'android':  { org: '#cc9966', div: '#99ff99' },  // tan / green
+        'firebase': { org: '#cc9966', div: '#ffcc00' },  // tan / amber
+        'command':  { org: '#cc9966', div: '#ff6688' },  // tan / rose
 
         // DoubleNode Organization (blue) teams
         // Per-client freelance teams (freelance-<client>-<project>) are not

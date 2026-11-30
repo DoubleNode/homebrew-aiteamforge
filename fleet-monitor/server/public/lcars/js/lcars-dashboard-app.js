@@ -219,10 +219,33 @@
     /**
      * Load dashboard configuration from API and apply it to the page
      */
+    // XACA-2014-023: a saved link or home-screen app can carry the id of a
+    // dashboard that no longer exists. Without this the 404 only warned and the
+    // page showed the UNFILTERED fleet under a generic title. Returns the id to
+    // fall back to, or null when there is nothing to do.
+    const DEFAULT_DASHBOARD_ID = 'academy';
+    function dashboardFallbackId(status, dashboardId) {
+        if (status !== 404 || dashboardId === DEFAULT_DASHBOARD_ID) return null;
+        return DEFAULT_DASHBOARD_ID;
+    }
+
     async function loadDashboardConfig() {
         try {
             const response = await fetch(CONFIG.apiBase + '/api/dashboards/' + CONFIG.dashboardId);
             if (!response.ok) {
+                const fallbackId = dashboardFallbackId(response.status, CONFIG.dashboardId);
+                if (fallbackId) {
+                    console.warn('[LCARS] Dashboard "' + CONFIG.dashboardId +
+                        '" no longer exists; showing "' + fallbackId + '"');
+                    CONFIG.dashboardId = fallbackId;
+                    // Heal the address so a bookmark re-saved from here is valid.
+                    try {
+                        const url = new URL(window.location.href);
+                        url.searchParams.set('dashboard', fallbackId);
+                        window.history.replaceState(null, '', url.toString());
+                    } catch (e) { /* history unavailable: the fallback still applies */ }
+                    return loadDashboardConfig();
+                }
                 console.warn('[LCARS] Dashboard not found, using defaults');
                 return;
             }

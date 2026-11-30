@@ -70,10 +70,9 @@ var THEME_SRC = slice(LCARS_SRC, 'function applyTeamTheme() {', '\n// ═', 'app
 var BASEPATH_SRC = slice(LCARS_SRC, 'function getBasePath() {', '\n/**\n * Convert an API path', 'getBasePath');
 
 // XACA-2014: the platform teams (ios/android/firebase/command) moved from the
-// former client org colour to the DoubleNode org (blue), so ios and freelance
-// now SHARE an org colour. The "not ios" guard therefore discriminates on the
-// division colour, which still differs (ios blue vs freelance purple).
-var IOS = '#9999ff';          // ios org (DoubleNode blue)
+// former client org colour to an interim org colour (tan, XACA-2014-028/037). The "not ios" guard discriminates on the division colour,
+// which differs from freelance (ios blue vs freelance purple).
+var IOS = '#cc9966';          // ios org (interim tan, XACA-2014-028/037)
 var IOS_DIV = '#9999ff';      // ios division (blue)
 var FREELANCE_ORG = '#9999ff';
 var FREELANCE_DIV = '#cc99ff';
@@ -137,6 +136,41 @@ test('applyTeamTheme: synthetic freelance team renders freelance colors, NOT the
     assert.equal(t.vars['--current-div-color'], FREELANCE_DIV);
     assert.notEqual(t.vars['--current-div-color'], IOS_DIV);
     assert.deepEqual(t.classes, ['team-' + SYNTHETIC]);
+});
+
+// XACA-2014-028: each retiring platform team keeps a two-tone frame (org != div)
+// and the JS theme matches what lcars.css resolves for .team-<id>.
+test('applyTeamTheme: platform teams are two-tone and match lcars.css', function () {
+    var css = fs.readFileSync(path.join(__dirname, '../css/lcars.css'), 'utf8');
+    function cssVar(name) {
+        var m = css.match(new RegExp('\\n\\s*' + name + ':\\s*([^;]+);'));
+        assert.ok(m, 'lcars.css defines ' + name);
+        var v = m[1].trim();
+        var ref = v.match(/^var\((--[a-z0-9-]+)\)$/);
+        return ref ? cssVar(ref[1]) : v.toLowerCase();
+    }
+    function teamVar(team, prop) {
+        var m = css.match(new RegExp('\\.team-' + team + ' \\{[^}]*' + prop + ':\\s*var\\((--[a-z0-9-]+)\\)'));
+        assert.ok(m, '.team-' + team + ' sets ' + prop);
+        return cssVar(m[1]);
+    }
+    ['ios', 'android', 'firebase', 'command'].forEach(function (team) {
+        var vars = themeFor(team).vars;
+        var org = vars['--current-org-color'];
+        var div = vars['--current-div-color'];
+        assert.notEqual(org, div, team + ': org and division colours must differ');
+        assert.equal(org, teamVar(team, '--current-org-color'), team + ': JS org == lcars.css org');
+        assert.equal(div, teamVar(team, '--current-div-color'), team + ': JS div == lcars.css div');
+    });
+    // XACA-2014-037: the interim org colour must not be ANY team's division
+    // colour (lavender was --div-dns, making iOS the colour-swapped DNS frame).
+    var interim = cssVar('--org-platform-interim');
+    var divs = css.match(/\n\s*--div-[a-z0-9-]+:\s*[^;]+;/g) || [];
+    assert.ok(divs.length >= 8, 'found the --div-* palette');
+    divs.forEach(function (line) {
+        var name = line.trim().split(':')[0];
+        assert.notEqual(cssVar(name), interim, '--org-platform-interim equals ' + name);
+    });
 });
 
 test('applyTeamTheme: plain freelance, ios and an unknown team keep their colors', function () {

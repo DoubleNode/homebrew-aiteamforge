@@ -270,8 +270,24 @@
         'the entry to add. Register the team, or add it to STATIC_ORGS in ' +
         'shared/js/lcars-org-resolution.js.';
 
+    /*
+     * XACA-2014-024: interim notes for a RESOLVED org whose grouping would
+     * otherwise mislead. ios/android/firebase/command resolve to DOUBLENODE
+     * (STATIC_ORGS above) until XACA-1802 retires them, but they are not
+     * divisions of the DoubleNode dashboard (client divisions live only in the
+     * per-machine overlay, XACA-1337-016), so an operator who sees them under
+     * DOUBLENODE on All Fleet cannot find them there. Delete the entry when the
+     * teams retire.
+     */
+    var INTERIM_NOTES = {
+        'DOUBLENODE': 'Interim grouping: the iOS, Android, Firebase and Command ' +
+            'teams are listed under DoubleNode until they are retired (XACA-1802). ' +
+            'They are not on the DoubleNode dashboard; use All Fleet to see them.'
+    };
+
     function remediationHint(org) {
-        return org === 'UNKNOWN' ? UNKNOWN_HINT : '';
+        if (org === 'UNKNOWN') { return UNKNOWN_HINT; }
+        return own(INTERIM_NOTES, org) ? INTERIM_NOTES[org] : '';
     }
 
     /**
@@ -326,6 +342,7 @@
         Object.freeze(STATIC_ORGS);
         Object.freeze(ORG_CLASSES);
         Object.freeze(PREFIX_ORGS);
+        Object.freeze(INTERIM_NOTES);
     }
 
     var API = {

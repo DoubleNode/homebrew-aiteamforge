@@ -14,6 +14,8 @@
  *   026  a chip with no link stays keyboard-operable (role=button, Enter/Space
  *        opens the editor); a completed chip with no link is not focusable
  *   027  the tooltip only promises "Cmd+Click to open" when there is a link
+ *   033  a failed lookup (404, network, non-JSON body) is retried after a
+ *        backoff instead of latching "no link" until a page reload
  *
  * lcars.js is a browser-only script, so the block from the INTEGRATIONS_LIST_PATH
  * comment to the GitHub-repos table is extracted by markers and run in a fresh
@@ -85,26 +87,38 @@ function fakeChip(classes) {
 }
 
 // Fresh context per test. `payload` is what GET /api/integrations returns.
+// opts.responses: per-call overrides, each {status} | {badJson: true} |
+// {network: true} | {payload}; the last one repeats.
 function load(payload, opts) {
     var fetched = [];
     var chips = (opts && opts.chips) || [];
+    var responses = (opts && opts.responses)
+        || [{ status: (opts && opts.status) || 200, payload: payload }];
     var sandbox = {
         console: { warn: function () {} },
         apiUrl: function (p) { return 'http://lcars.test' + p; },
         fetch: function (url) {
             fetched.push(url);
-            var ok = !(opts && opts.status && opts.status !== 200);
+            var r = responses[Math.min(fetched.length - 1, responses.length - 1)];
+            if (r.network) return Promise.reject(new Error('network down'));
+            var status = r.status || 200;
             return Promise.resolve({
-                ok: ok,
-                status: (opts && opts.status) || 200,
-                json: function () { return Promise.resolve(payload); },
+                ok: status >= 200 && status < 300,
+                status: status,
+                json: function () {
+                    return r.badJson ? Promise.reject(new SyntaxError('Unexpected token <'))
+                                     : Promise.resolve('payload' in r ? r.payload : payload);
+                },
             });
         },
         document: { querySelectorAll: function () { return chips; } },
     };
     var ctx = vm.createContext(sandbox);
     vm.runInContext(BLOCK, ctx, { filename: 'lcars.js#jira-chip' });
-    return { ctx: ctx, fetched: fetched, run: function (c) { return vm.runInContext(c, ctx); } };
+    var env = { ctx: ctx, fetched: fetched, run: function (c) { return vm.runInContext(c, ctx); } };
+    env.setNow = function (ms) { env.run('Date.now = function () { return ' + ms + '; };'); };
+    env.setNow(1000000);
+    return env;
 }
 
 function flush() { return new Promise(function (r) { setImmediate(r); }); }
@@ -155,6 +169,42 @@ test('chips rendered before the config arrived are back-filled', async function 
     assert.equal(chip.getAttribute('tabindex'), null);
     assert.equal(chip.title, 'ABC-9 - Click to edit, Cmd+Click to open');
     assert.equal(chip.hasClass('no-link'), false);
+});
+
+// ------------------------------------------------------- 033: retry/backoff
+test('a non-JSON body (HTML error page) leaves chips without a link, no throw', async function () {
+    var env = load({}, { responses: [{ badJson: true }] });
+    assert.equal(env.ctx.getJiraUrl('ABC-1'), '');
+    await flush();
+    assert.equal(env.ctx.getJiraUrl('ABC-1'), '');
+});
+
+[['404', { status: 404 }], ['network error', { network: true }], ['non-JSON body', { badJson: true }]]
+    .forEach(function (c) {
+        test('after a ' + c[0] + ' the lookup is retried once the backoff passes', async function () {
+            var env = load({}, { responses: [c[1], { payload: { integrations: [JIRA] } }] });
+            env.ctx.getJiraUrl('ABC-1');
+            await flush();
+            env.ctx.getJiraUrl('ABC-1');
+            env.ctx.getJiraUrl('ABC-2');
+            assert.equal(env.fetched.length, 1, 'no retry inside the backoff window');
+            env.setNow(1000000 + 30000);
+            env.ctx.getJiraUrl('ABC-1');
+            await flush();
+            assert.equal(env.fetched.length, 2, 'retried after the backoff');
+            assert.equal(env.ctx.getJiraUrl('ABC-1'), 'https://x/browse/ABC-1');
+            env.ctx.getJiraUrl('ABC-3');
+            assert.equal(env.fetched.length, 2, 'a success latches: no more requests');
+        });
+    });
+
+test('a successful lookup with no Jira integration is not retried', async function () {
+    var env = load({ integrations: [] });
+    env.ctx.getJiraUrl('ABC-1');
+    await flush();
+    env.setNow(1000000 + 10 * 60000);
+    env.ctx.getJiraUrl('ABC-1');
+    assert.equal(env.fetched.length, 1);
 });
 
 // ------------------------------------------------------------- pure helpers
@@ -220,6 +270,46 @@ CHIP_CASES.forEach(function (c) {
         assert.equal(/Cmd\+Click to open/.test(chip.title), !!want.href,
             'tooltip promises opening only when there is a link (027)');
     });
+});
+
+// 031: setJiraHref toggles .no-link; lcars.css must style it differently from
+// the filled link chip, or the class is invisible (only the tooltip differs).
+// 035: a read-only no-link chip is a label; hover must not scale it or turn it
+// cyan. The rule must out-rank .backlog-jira:hover and .backlog-jira.no-link:hover.
+test('lcars.css: a read-only no-link chip has no hover affordance', function () {
+    var css = fs.readFileSync(path.join(__dirname, '../css/lcars.css'), 'utf8');
+    var m = css.match(/\n\.backlog-jira\.readonly\.no-link:hover\s*\{([^}]*)\}/);
+    assert.ok(m, 'lcars.css has a .backlog-jira.readonly.no-link:hover rule');
+    assert.match(m[1], /transform:\s*none/);
+    assert.match(m[1], /(^|[\s;])color:\s*var\(--lcars-blue\)/);
+    assert.match(m[1], /outline-color:\s*var\(--lcars-blue\)/);
+    assert.match(m[1], /opacity:\s*0\.85/);
+    assert.ok(css.indexOf(m[0]) > css.indexOf('\n.backlog-jira.no-link:hover'),
+        'must come after .backlog-jira.no-link:hover');
+});
+
+test('lcars.css styles .backlog-jira.no-link as an outline, not a filled chip', function () {
+    var css = fs.readFileSync(path.join(__dirname, '../css/lcars.css'), 'utf8');
+    var m = css.match(/\n\.backlog-jira\.no-link\s*\{([^}]*)\}/);
+    assert.ok(m, 'lcars.css has a .backlog-jira.no-link rule');
+    assert.match(m[1], /background:\s*transparent/);
+    assert.match(m[1], /outline:\s*1px dashed/);
+});
+
+// 036: the outline must not change the chip's box (a border or padding here
+// resized .subitem-jira / .tracking-zone chips), and .backlog-jira.readonly
+// must not drop a no-link label below AA.
+test('lcars.css: a no-link chip keeps the linked chip size and AA opacity when read-only', function () {
+    var css = fs.readFileSync(path.join(__dirname, '../css/lcars.css'), 'utf8');
+    var base = css.match(/\n\.backlog-jira\.no-link\s*\{([^}]*)\}/);
+    assert.ok(base, 'no-link rule present');
+    assert.doesNotMatch(base[1], /(^|[\s;])(border|padding)\s*:/, 'no-link must not set border or padding');
+    assert.match(base[1], /outline-offset:\s*-1px/);
+    var ro = css.match(/\n\.backlog-jira\.readonly\.no-link\s*\{([^}]*)\}/);
+    assert.ok(ro, 'lcars.css has a .backlog-jira.readonly.no-link rule');
+    assert.match(ro[1], /opacity:\s*0\.85/);
+    assert.ok(css.indexOf(ro[0]) > css.indexOf('\n.backlog-jira.readonly {'),
+        'must come after .backlog-jira.readonly or the 0.5 opacity wins');
 });
 
 // ------------------------------------------------------ 026: keyboard access

@@ -687,12 +687,21 @@ describe('shadowing proof (e): the real server.js answers the manifest route (li
         assert.ok(!html.includes('alert(1)'), 'the payload reached the served HTML');
     });
 
-    // XACA-2014: the Main Event dashboard, its pages and its routes are gone.
-    test('XACA-2014: the retired /mainevent and /lcars/mainevent routes now 404 (no redirect, no page)', async () => {
-        for (const p of ['/mainevent', '/lcars/mainevent', '/mainevent.html', '/lcars/lcars-mainevent.html', '/lcars2/lcars-mainevent.html', '/lcars2/js/lcars-mainevent-config.js']) {
+    // XACA-2014: the Main Event dashboard and its pages are gone. Its PAGE URLs
+    // live on in bookmarks and home-screen apps, so they 301 to the default
+    // dashboard (XACA-2014-023, lib/retired-routes.js) on the REAL server; its
+    // non-page assets stay 404.
+    test('XACA-2014-023: retired /mainevent page URLs 301 to the academy dashboard on the real server', async () => {
+        for (const p of ['/mainevent', '/lcars/mainevent', '/mainevent.html', '/lcars/lcars-mainevent.html', '/lcars2/lcars-mainevent.html']) {
             const res = await fetch(`${baseUrl}${p}`, { redirect: 'manual' });
-            assert.equal(res.status, 404, `${p} should be gone, got ${res.status}`);
+            assert.equal(res.status, 301, `${p} should redirect, got ${res.status}`);
+            assert.equal(res.headers.get('location'), '/lcars/lcars-dashboard.html?dashboard=academy', `${p} Location`);
         }
+    });
+
+    test('XACA-2014: retired Main Event assets (not pages) still 404', async () => {
+        const res = await fetch(`${baseUrl}/lcars2/js/lcars-mainevent-config.js`, { redirect: 'manual' });
+        assert.equal(res.status, 404, `config script should be gone, got ${res.status}`);
     });
 
     test('XACA-2014: a stale ?dashboard=mainevent bookmark falls back to academy (page and manifest)', async () => {

@@ -944,6 +944,10 @@ app.get('/lcars/lcars-dashboard.html', (req, res, next) => {
     res.type('html').send(html);
 });
 
+// XACA-2014-023: retired dashboard URLs 301 to the default dashboard instead
+// of falling through to Express's bare "Cannot GET". Before the static mount.
+require('./lib/retired-routes').registerRetiredRedirects(app);
+
 app.use(express.static(path.join(__dirname, 'public'), { redirect: false, setHeaders: setStaticCacheHeaders }));
 
 // Request logging
