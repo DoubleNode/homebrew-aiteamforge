@@ -406,7 +406,7 @@ _deploy_personas_to_one_target() {
   # k501: hoist loop-locals before the inner loops.
   local copied=0 skipped=0 replaced=0
   local src_file src_file_name bname target_file master_sha deployed_sha
-  local tgt_file tbasename found sf sf_name git_state_rc
+  local tgt_file tbasename found sf_name git_state_rc
   while IFS=$'\t' read -r src_file src_file_name; do
     [ -z "$src_file" ] && continue
     bname="$src_file_name"
@@ -458,7 +458,7 @@ _deploy_personas_to_one_target() {
       tbasename=$(basename "$tgt_file")
       [[ "$tbasename" == .* ]] && continue
       found=false
-      while IFS=$'\t' read -r sf sf_name; do
+      while IFS=$'\t' read -r _ sf_name; do
         [ "$sf_name" = "$tbasename" ] && found=true && break
       done < <(_source_files_for_deployment "$deploy_idx")
       if [ "$found" = false ]; then
@@ -1866,7 +1866,7 @@ _kbsp_check() {
         tbasename=$(basename "$tgt_file")
         [[ "$tbasename" == .* ]] && continue  # skip dot files like .synced-from-master
         local found=false
-        while IFS=$'\t' read -r sf sf_name; do
+        while IFS=$'\t' read -r _ sf_name; do
           [ "$sf_name" = "$tbasename" ] && found=true && break
         done < <(_source_files_for_deployment "$i")
         if [ "$found" = false ]; then
@@ -2304,7 +2304,7 @@ _kbsp_sync() {
         tbasename=$(basename "$tgt_file")
         [[ "$tbasename" == .* ]] && continue
         local found=false
-        while IFS=$'\t' read -r sf sf_name; do
+        while IFS=$'\t' read -r _ sf_name; do
           [ "$sf_name" = "$tbasename" ] && found=true && break
         done < <(_source_files_for_deployment "$i")
         if [ "$found" = false ]; then
@@ -2411,6 +2411,15 @@ _kbsp_diff() {
       fi
     fi
   done < <(_source_files_for_deployment "$idx")
+
+  # XACA-2016-035: an unresolved crew has no known source, so "no
+  # differences" would be a false all-clear. Report it as check does.
+  local unresolved_groups
+  unresolved_groups=$(_kbsp_deployment_unresolved_groups "$idx" | tr '\n' ' ')
+  if [ -n "$unresolved_groups" ]; then
+    _warn "[$team] UNRESOLVED-CREW ${unresolved_groups}— crew source unknown, deployed files were not compared"
+    return 1
+  fi
 
   if [ "$found_diff" = false ]; then
     _info "[$team] No differences found."

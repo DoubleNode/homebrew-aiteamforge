@@ -792,8 +792,9 @@ def main(argv: list[str]) -> int:
             if missing or not files:
                 # Fail closed (XACA-2016-032): an empty or incomplete crew is
                 # never an authoritative source, or sync --prune would delete
-                # the deployed agents. Exit 2: the caller warns and keeps its
-                # old layout.
+                # the deployed agents. Exit 2 (XACA-2016-033): the caller
+                # deploys nothing for the group and skips its orphan check
+                # and --prune (no fallback to any other crew).
                 print(f"theme_packs: crew for group {args[0]} is incomplete "
                       f"({len(files)} found, {len(missing)} missing)", file=sys.stderr)
                 return 2
