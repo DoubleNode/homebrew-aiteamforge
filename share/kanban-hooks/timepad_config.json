@@ -71,13 +71,6 @@
       "projectId": "<fetch-from-timepad.io>",
       "tagId": "<fetch-from-timepad.io>"
     },
-    "mainevent": {
-      "apiBaseUrl": "https://timepad.io/api",
-      "tokenRef": "TIMEPAD_API_KEY",
-      "clientId": "<fetch-from-timepad.io>",
-      "projectId": "<fetch-from-timepad.io>",
-      "tagId": "<fetch-from-timepad.io>"
-    },
     "legal": {
       "apiBaseUrl": "https://timepad.io/api",
       "tokenRef": "TIMEPAD_API_KEY",

@@ -26,7 +26,7 @@ Naming conventions (LOCKED — hard rebrand from TIMEAPP/liquidstyle, XACA-0619)
   env var (per-team):     TEAM_<TEAM_CODE>_TIMEPAD_API_KEY
   env var (global):       TIMEPAD_API_KEY
   vault engine slug:      "timepad"
-  vault account slug:     <team-slug>  (e.g. "academy", "mainevent")
+  vault account slug:     <team-slug>  (e.g. "academy", "dns")
   vault key stored as:    TEAM_<TEAM_CODE>_TIMEPAD_API_KEY  (conventional name in vault record)
   secrets file (human):   ~/.timepad-secrets  (shell sourcing convenience; NOT read here)
 
@@ -101,7 +101,7 @@ def env_var_for_team(team_slug: str, team_code: Optional[str] = None) -> str:
     derivation used by vault-migrate-env-keys.js for anthropic keys.
 
     Args:
-        team_slug:  Canonical team slug (e.g. "academy", "mainevent").
+        team_slug:  Canonical team slug (e.g. "academy", "dns").
         team_code:  Optional explicit short code.  When None, derived from slug.
 
     Returns:

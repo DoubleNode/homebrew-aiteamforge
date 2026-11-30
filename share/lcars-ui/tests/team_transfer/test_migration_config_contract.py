@@ -21,10 +21,12 @@ from team_transfer import channels as ch
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "team_transfer" / "config"
 
 # Symlinked aliases (a team shares config + working_dir with another team --
-# see the "Freelance alias" / "Command alias" comments inside the target
-# files). Intentional, not accidental duplication -- excluded from the
-# "9 canonical configs" count and separately pinned as symlinks below.
-_SYMLINK_ALIASES = {"command.yaml", "freelance.yaml", "medical.yaml"}
+# see the "Freelance alias" comment inside the target file). Intentional, not
+# accidental duplication -- excluded from the "9 canonical configs" count and
+# separately pinned as symlinks below. XACA-2014: command.yaml was an alias of
+# the former client's channel config; that channel was removed and command.yaml
+# became a real canonical config, so the canonical count stays 9.
+_SYMLINK_ALIASES = {"freelance.yaml", "medical.yaml"}
 
 
 def _canonical_config_files() -> list[Path]:
@@ -71,7 +73,7 @@ def test_config_has_product_dir_and_personas(config_path):
 
 
 def test_symlink_aliases_remain_symlinks():
-    """command.yaml / freelance.yaml / medical.yaml are intentional symlink
+    """freelance.yaml / medical.yaml are intentional symlink
     aliases pointing at another team's canonical config (shared working_dir in
     team-paths.json). A future edit that accidentally materializes one of
     these into an independent file copy would silently fork config that is

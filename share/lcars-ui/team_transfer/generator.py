@@ -60,6 +60,18 @@ def main(argv: list[str] | None = None) -> int:
     root_rel = team_config.get("home_relative_root", "")
     repo_root = Path(args.repo_root).resolve() if args.repo_root else (home / root_rel)
 
+    # XACA-2014: a config whose repo rules use {repo_root} and whose repo is
+    # outside $HOME (empty home_relative_root) cannot guess the repo location:
+    # refuse with a clear message instead of reporting every file untagged.
+    # Checked BEFORE the output dir is created: with an empty root the default
+    # output dir would be ~/docs/migration, a stray directory in $HOME.
+    if (not args.repo_root and not root_rel
+            and channels_mod.config_needs_repo_root(team_config)):
+        print(f"[generator] ERROR: team {args.team!r} keeps its repo at a per-machine path "
+              f"(its config uses {{repo_root}} with an empty home_relative_root): pass "
+              f"--repo-root <the team registry's working_dir>", file=sys.stderr)
+        return 2
+
     default_output = home / root_rel / "docs" / "migration" / "migration-manifest.json"
     out = Path(args.output).resolve() if args.output else default_output
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         home=home,
         yaml_overrides=channels_yaml,
         team_config=team_config,
+        repo_root=repo_root if args.repo_root else None,
     )
     manifest = new_manifest()
     # XACA-0586-010: record the export team slug so the import preflight wrong-team gate

@@ -67,9 +67,10 @@ def test_t1_timepad_config_py_syntax():
 # T2 — Schema / loader
 # ─────────────────────────────────────────────────────────────────────────────
 
+# XACA-2014 (XACA-1802 P2): the Main Event client team entry was removed.
 EXPECTED_TEAMS = {
     "academy", "ios", "android", "firebase", "command",
-    "dns", "freelance", "mainevent", "legal", "medical", "finance",
+    "dns", "freelance", "legal", "medical", "finance",
 }
 
 
@@ -592,16 +593,16 @@ def test_t5_no_inline_token_in_config_json():
     print("PASS T5h: timepad_config.json tokenRef fields contain only reference names")
 
 
-def test_t5_mainevent_env_var_name():
+def test_t5_long_slug_env_var_name():
     """T5i: env_var_for_team derives correct name for compound team slugs."""
     from timepad_config import env_var_for_team
 
-    name = env_var_for_team("mainevent")
-    assert name == "TEAM_MAINEVENT_TIMEPAD_API_KEY", f"Unexpected: {name!r}"
+    name = env_var_for_team("spacedock")
+    assert name == "TEAM_SPACEDOCK_TIMEPAD_API_KEY", f"Unexpected: {name!r}"
 
     name_dns = env_var_for_team("dns")
     assert name_dns == "TEAM_DNS_TIMEPAD_API_KEY", f"Unexpected: {name_dns!r}"
-    print("PASS T5i: env_var_for_team correct for mainevent and dns slugs")
+    print("PASS T5i: env_var_for_team correct for spacedock and dns slugs")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -995,7 +996,7 @@ def run_all():
         test_t5_resolve_token_raises_when_no_source,
         test_t5_per_team_env_var_name,
         test_t5_no_inline_token_in_config_json,
-        test_t5_mainevent_env_var_name,
+        test_t5_long_slug_env_var_name,
         # T6 — /api/team-config validation logic
         test_t6_valid_payload_accepted,
         test_t6_non_bool_enabled_rejected,

@@ -2924,7 +2924,7 @@ SYNTH_MANIFEST
   if [ ! -d "$ios_container" ]; then
     _info "[selftest] SKIP: Test 15 — iOS container not present on this machine"
   else
-    # Compute canonical persona count for ios (groups: ios + mainevent)
+    # Compute canonical persona count for ios (groups: ios)
     local ios_idx
     ios_idx=$(jq -r '.deployments | to_entries[] | select(.value.team == "ios") | .key' "$MANIFEST" | awk 'NR==1')
     local ios_canonical_count=0

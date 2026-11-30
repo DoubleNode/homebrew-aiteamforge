@@ -77,10 +77,6 @@
       "requireEpicOnStart": true,
       "requireReleaseOnStart": true
     },
-    "mainevent": {
-      "requireEpicOnStart": true,
-      "requireReleaseOnStart": true
-    },
     "legal": {
       "requireEpicOnStart": true,
       "requireReleaseOnStart": true

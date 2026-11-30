@@ -1,1 +1,119 @@
-mainevent.yaml
+# Team transfer configuration: Command (cross-platform coordination team)
+#
+# XACA-2014 (XACA-1802 P2): this was a symlink alias of the former client's
+# channel config. The client channel was removed and this file became a real,
+# minimal config that holds only what the Command team itself needs. Every field
+# that named the former client, its repo, org or paths was dropped. Its future
+# (making the Command team reusable) belongs to XACA-1804.
+#
+# Placeholder tokens resolved at runtime by load_team_config():
+#   {home}  — Path.home() as POSIX string
+#   {root}  — home_relative_root value (empty here — see below)
+#   {team}  — team name
+#   {repo_root} — the team repo's root, from the generator's --repo-root
+#                 (XACA-2014). A rule that uses it is SKIPPED when the value is
+#                 unknown, so it can never fall back to claiming all of $HOME.
+#
+# WORKING DIR: Command's repo location is per-machine (the team registry's
+# working_dir), so no absolute repo path is spelled here. home_relative_root is
+# "" (Option B, see CHANNELS.md "Parser quirks"). The repo-tree rules below are
+# written against {repo_root}, and the generator REFUSES (exit 2) to run this
+# config without --repo-root. Channels come only from these path rules:
+# domain_git chooses which files are enumerated, never their channel.
+# claude_project_dir_name is omitted for the same reason: it is derived from the
+# repo path, so it defaults to "" and the per-project memory dir is not a rule here.
+
+team: command
+home_relative_root: ""
+# product_dir: bare directory NAME under ~/dev-team/ that holds this team's
+# product assets (personas, scripts, terminals).
+product_dir: "command"
+# personas: knowledge DIRECTORY names (domain_knowledge globs
+# ~/knowledge*/agents/<persona>/). Source of truth: .claude/agents-master/command/.
+personas:
+  - "janeway"
+  - "nechayev"
+  - "paris"
+  - "ross"
+  - "vance"
+
+# Board filename and kanban ticket prefix (used by domain_kanban + verifier).
+board_filename: "command-board.json"
+ticket_prefix: "XCMD-"
+
+# SQLite databases to probe for structural integrity: none.
+# NOTE: Use bare section header (not "databases: []") — the hand YAML parser in
+# _parse_team_yaml treats inline "[]" as the string "[]", not an empty list.
+databases:
+
+# Default channel rules. Order: more-specific AFTER more-general (later rules win).
+defaults:
+  rules:
+    # ----- AITEAMFORGE_PRODUCT: installer-owned product files (AITeamForge ships these) -----
+    - pattern: "{home}/dev-team/{team}/*"
+      channel: aiteamforge_product
+    - pattern: "{home}/dev-team/{team}/**"
+      channel: aiteamforge_product
+
+    # ----- USER_STATE: authored persona knowledge (user-owned) -----
+    - pattern: "{home}/knowledge/agents/janeway/*"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/janeway/**"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/nechayev/*"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/nechayev/**"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/paris/*"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/paris/**"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/ross/*"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/ross/**"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/vance/*"
+      channel: user_state
+    - pattern: "{home}/knowledge/agents/vance/**"
+      channel: user_state
+
+    # ----- GIT: the team repo tree (per-machine path, from --repo-root) -----
+    - pattern: "{repo_root}/*"
+      channel: git
+    - pattern: "{repo_root}/**"
+      channel: git
+
+    # ----- EXPORT_KANBAN: board data and worktrees (more specific, after GIT) -----
+    - pattern: "{repo_root}/kanban/*"
+      channel: export_kanban
+    - pattern: "{repo_root}/kanban/**"
+      channel: export_kanban
+    - pattern: "{repo_root}/worktrees/*"
+      channel: export_kanban
+    - pattern: "{repo_root}/worktrees/**"
+      channel: export_kanban
+
+    # ----- EXPORT_DATABASE: runtime data -----
+    - pattern: "{repo_root}/data/*"
+      channel: export_database
+    - pattern: "{repo_root}/data/**"
+      channel: export_database
+
+    # ----- SECRETS_EXPORT: env files and secrets (most specific, last) -----
+    - pattern: "{repo_root}/.env"
+      channel: secrets_export
+    - pattern: "{repo_root}/.env.*"
+      channel: secrets_export
+    - pattern: "{repo_root}/**/.env"
+      channel: secrets_export
+    - pattern: "{repo_root}/**/.env.*"
+      channel: secrets_export
+    - pattern: "{repo_root}/secrets/*"
+      channel: secrets_export
+    - pattern: "{repo_root}/secrets/**"
+      channel: secrets_export
+
+  icloud_excluded: []
+
+# User override slot — list of {pattern, channel} maps layered on top of defaults (later rules win).
+overrides: []

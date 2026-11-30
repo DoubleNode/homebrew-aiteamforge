@@ -37,9 +37,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _REPO_ROOT = Path(__file__).parent.parent
 _KANBAN_HOOKS = Path(__file__).parent
 
+# XACA-2014 (XACA-1802 P2): the Main Event client team entry was removed.
 EXPECTED_TEAMS = {
     "academy", "ios", "android", "firebase", "command",
-    "dns", "freelance", "mainevent", "legal", "medical", "finance",
+    "dns", "freelance", "legal", "medical", "finance",
 }
 
 

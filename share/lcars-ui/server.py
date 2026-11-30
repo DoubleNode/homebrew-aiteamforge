@@ -2607,6 +2607,34 @@ def _resolve_team_transfer_team(team_id, base_team):
     return None
 
 
+def _team_transfer_repo_root_args(tt_team, team_id, base_team):
+    """Extra generator args for a team whose repo lives at a per-machine path.
+
+    XACA-2014: a team config with an empty home_relative_root whose rules use the
+    {repo_root} token (command.yaml) cannot be exported without --repo-root; the
+    generator refuses with exit 2. Supply the team registry's working_dir
+    (team_id first, then base_team, then the config key). Returns [] when the
+    config does not need it or no working_dir is registered, in which case the
+    generator's own exit-2 message reaches the export job. Never raises.
+    """
+    try:
+        from team_transfer.channels import config_needs_repo_root, load_team_config
+        cfg = load_team_config(tt_team)
+        if cfg.get("home_relative_root") or not config_needs_repo_root(cfg):
+            return []
+        if not _AITEAMFORGE_PATHS_AVAILABLE:
+            return []
+        import aiteamforge_paths as _ap
+        teams = (_ap.read_config_view() or {}).get("teams", {}) or {}
+        for key in (team_id, base_team, tt_team):
+            wd = (teams.get(key, {}) or {}).get("working_dir") if key else None
+            if wd and Path(wd).expanduser().is_dir():
+                return ["--repo-root", str(Path(wd).expanduser())]
+    except Exception:
+        return []
+    return []
+
+
 def generate_export(job_id, team_id):
     """Generate a per-team export zip (runs in background thread).
 
@@ -2679,7 +2707,8 @@ def generate_export(job_id, team_id):
             [sys.executable, "-m", "team_transfer.generator",
              "--team", tt_team,
              "--output", str(tt_manifest_path),
-             "--allow-untagged"],
+             "--allow-untagged",
+             *_team_transfer_repo_root_args(tt_team, team_id, base_team)],
             cwd=str(lcars_ui_dir),
             env={**os.environ, "PYTHONPATH": str(lcars_ui_dir)},
             capture_output=True, text=True, timeout=120,

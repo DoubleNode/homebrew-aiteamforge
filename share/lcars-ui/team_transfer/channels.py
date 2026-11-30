@@ -225,7 +225,37 @@ def resolve_team_config_path(team: str, *, config_dir: Path | None = None) -> Pa
     return None
 
 
-def default_rules(team_config: dict, home: Path | None = None) -> list[ChannelRule]:
+REPO_ROOT_TOKEN = "{repo_root}"
+
+
+def resolve_repo_root_token(team_config: dict, home_str: str, repo_root: Path | str | None) -> str | None:
+    """The value of {repo_root} (XACA-2014), or None when it is unknown.
+
+    An explicit repo_root (the generator's --repo-root) always wins. Without one,
+    a team whose repo lives under $HOME (non-empty home_relative_root) uses
+    {home}/{root}. A team with an EMPTY home_relative_root (Option B: its repo is
+    outside $HOME, at a per-machine path) has no safe default: defaulting to
+    $HOME would let a "{repo_root}/**" rule claim the whole home directory. So
+    the value is None and every rule that needs it is skipped.
+    """
+    if repo_root:
+        return str(Path(repo_root))
+    root = team_config.get("home_relative_root", "")
+    if root:
+        return str(Path(home_str) / root)
+    return None
+
+
+def config_needs_repo_root(team_config: dict) -> bool:
+    """True when a default rule or icloud_excluded glob uses {repo_root}."""
+    d = team_config.get("defaults", {}) or {}
+    pats = [e.get("pattern", "") for e in d.get("rules", []) or [] if isinstance(e, dict)]
+    pats += [g for g in d.get("icloud_excluded", []) or [] if isinstance(g, str)]
+    return any(REPO_ROOT_TOKEN in p for p in pats)
+
+
+def default_rules(team_config: dict, home: Path | None = None,
+                  repo_root: Path | str | None = None) -> list[ChannelRule]:
     """Build the baseline channel mapping from a team config dict.
 
     Reads the 'defaults.rules' list from team_config. Each rule entry has 'pattern'
@@ -234,11 +264,21 @@ def default_rules(team_config: dict, home: Path | None = None) -> list[ChannelRu
       {root}                  — team_config['home_relative_root']
       {team}                  — team_config['team']
       {claude_project_dir_name} — team_config.get('claude_project_dir_name', '')
+      {repo_root}             — see resolve_repo_root_token(); a rule that uses
+                                it is SKIPPED when the value is unknown.
 
     Order: more-specific patterns AFTER more-general ones (later rules win).
     """
     h = str(home or Path.home())
     tokens = build_tokens(team_config, h)
+    rr = resolve_repo_root_token(team_config, h, repo_root)
+
+    def _sub(raw: str) -> str | None:
+        if REPO_ROOT_TOKEN in raw:
+            if rr is None:
+                return None
+            raw = raw.replace(REPO_ROOT_TOKEN, rr)
+        return substitute_tokens(raw, tokens)
 
     rules: list[ChannelRule] = []
     for entry in team_config.get("defaults", {}).get("rules", []):
@@ -246,12 +286,16 @@ def default_rules(team_config: dict, home: Path | None = None) -> list[ChannelRu
         channel = entry.get("channel", "")
         if not raw_pattern or not channel:
             continue
-        pattern = substitute_tokens(raw_pattern, tokens)
+        pattern = _sub(raw_pattern)
+        if pattern is None:
+            continue
         rules.append(ChannelRule(pattern, channel))
 
     # icloud_excluded shorthand list
     for glob in team_config.get("defaults", {}).get("icloud_excluded", []):
-        pattern = substitute_tokens(glob, tokens)
+        pattern = _sub(glob)
+        if pattern is None:
+            continue
         rules.append(ChannelRule(pattern, ICLOUD_EXCLUDED))
 
     return rules
@@ -506,6 +550,7 @@ def build_config(
     team: str | None = None,
     team_config: dict | None = None,
     team_config_dir: Path | None = None,
+    repo_root: Path | str | None = None,
 ) -> ChannelConfig:
     """Compose the full rule list: team defaults first, then YAML overrides (which win).
 
@@ -517,6 +562,8 @@ def build_config(
         team_config: Pre-loaded team config dict (from load_team_config). Takes precedence
                      over the `team` argument.
         team_config_dir: Optional directory to search for team YAML before package defaults.
+        repo_root: The team repo's root (the generator's --repo-root), used for the
+                   {repo_root} token (XACA-2014).
     """
     rules: list[ChannelRule] = []
 
@@ -526,7 +573,7 @@ def build_config(
         cfg = load_team_config(team, config_dir=team_config_dir)
 
     if cfg is not None:
-        rules.extend(default_rules(cfg, home=home))
+        rules.extend(default_rules(cfg, home=home, repo_root=repo_root))
 
     if yaml_overrides:
         rules.extend(load_overrides_yaml(yaml_overrides))

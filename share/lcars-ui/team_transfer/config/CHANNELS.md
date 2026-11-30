@@ -153,12 +153,13 @@ required for the Export/Import transfer pipeline.
 
 ### Token substitution
 
-Pattern strings support four tokens (resolved at load time):
+Pattern strings support five tokens (resolved at load time):
 
 - `{home}` — User home directory (e.g., `/Users/darrenehlers`)
 - `{root}` — `home_relative_root` value (e.g., `finance/personal`)
 - `{team}` — Team name (e.g., `finance`)
 - `{claude_project_dir_name}` — Claude project UUID slug (e.g., `-Users-darrenehlers-finance-personal`)
+- `{repo_root}` — the team repo's root (XACA-2014): the generator's `--repo-root`, else `{home}/{root}` when `home_relative_root` is non-empty. When it is unknown (empty root, no `--repo-root`) every rule using it is skipped, and the generator exits 2 rather than export a config that needs it.
 
 Example:
 ```yaml
@@ -286,7 +287,7 @@ The transfer toolkit ships one YAML per canonical team plus alias symlinks where
 |---|---|---|---|---|
 | finance | finance.yaml | ~/finance/personal | finance-personal-board.json | XFIN- |
 | academy | academy.yaml | ~/dev-team | academy-board.json | XACA- |
-| mainevent | mainevent.yaml | /Users/Shared/Development/Main Event/dev-team | command-board.json | XCMD- |
+| command | command.yaml | per-machine registry working_dir (`--repo-root` required; exit 2 without) | command-board.json | XCMD- |
 | ios | ios.yaml | /Users/Shared/Development/Main Event/MainEventApp-iOS | ios-board.json | XIOS- |
 | android | android.yaml | /Users/Shared/Development/Main Event/MainEventApp-Android | android-board.json | XAND- |
 | firebase | firebase.yaml | /Users/Shared/Development/Main Event/MainEventApp-Functions | firebase-board.json | XFIR- |
@@ -308,7 +309,6 @@ fallback. `scripts/kb-migrate-client-overlays` seeds the overlay from git histor
 ### Alias symlinks
 
 - `freelance.yaml` → `academy.yaml`
-- `command.yaml` → `mainevent.yaml`
 - `medical.yaml` → `medical-general.yaml`
 
 ---
@@ -320,7 +320,7 @@ fallback. `scripts/kb-migrate-client-overlays` seeds the overlay from git histor
 **Shared-path teams (under /Users/Shared/) need one of two approaches.** The `{home}/{root}` substitution is pure string replacement (no `Path.resolve`), so a `root` like `"../Shared/..."` produces a literal-with-double-dot pattern. Two approaches both work today (chosen per-team during XACA-0521):
 
 - Option A: `home_relative_root: "../Shared/Development/Main Event/..."` — patterns retain `{home}/{root}` tokens; both the file walk and the matcher use the literal `..` form, so they line up. Used by dns and 6 doublenode-freelance.
-- Option B: `home_relative_root: ""` — patterns spelled as absolute paths (`/Users/Shared/Development/Main Event/...`). Used by mainevent, ios, android, firebase, and 2 liquidstyle-freelance.
+- Option B: `home_relative_root: ""` — patterns spelled as absolute paths (`/Users/Shared/Development/Main Event/...`). Used by command (XACA-2014: repo rules use the `{repo_root}` token, filled from `--repo-root`; the generator exits 2 without it), ios, android, firebase, and 2 liquidstyle-freelance.
 
 Both approaches validate. Inconsistency is acknowledged; standardization deferred to a follow-up ticket.
 

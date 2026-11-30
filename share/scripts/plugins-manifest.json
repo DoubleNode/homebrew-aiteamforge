@@ -72,13 +72,13 @@
     },
     "platform": {
       "allowConnectors": true,
-      "teams": ["academy", "dns", "spacedock", "mainevent", "richmond"],
-      "reason": "Platform/infra teams, and richmond (XACA-1676: fleet-standard set, connectors included): full fleet list incl. connectors (user decision 2026-10-25). Every team target must sit in a group, so a new team forces an explicit connector decision; the other code teams are in the mainevent group below."
+      "teams": ["academy", "dns", "spacedock", "richmond"],
+      "reason": "Platform/infra teams, and richmond (XACA-1676: fleet-standard set, connectors included): full fleet list incl. connectors (user decision 2026-10-25). Every team target must sit in a group, so a new team forces an explicit connector decision; the other code teams are in the product group below. XACA-2014 (XACA-1802 P2) removed the former client coordination team from this list."
     },
-    "mainevent": {
+    "product": {
       "allowConnectors": true,
       "teams": ["ios", "android", "firebase", "command"],
-      "reason": "The mainevent code teams (user decision 2026-10-28). The `mainevent` coordination team has its own teamTargets entry and is deliberately not a member of this PLUGIN group; it does receive the mainevent skills (skills.groups.mainevent, XACA-1643-006)."
+      "reason": "The product code teams, connectors included (user decision 2026-10-28, which named this group after the former client). XACA-2014 (XACA-1802 P2) removed the client layer and renamed the group; membership and connector policy are unchanged. These teams retire in XACA-1802 P3."
     }
   },
   "exceptions": [
@@ -132,27 +132,14 @@
       "verification-before-completion": { "reason": "Vendored third-party Superpowers skill (MIT, LICENSE kept in the dir, XACA-1598). Mirroring would ship MIT-vendored content in the product, which needs the user's OK (XACA-1643 D6); not given, so dev-host only." }
     },
     "sourceRoots": {
-      "academy": "${dev_team}/skills",
-      "mainevent": "${working_dir:mainevent-dev-team}/skills"
+      "academy": "${dev_team}/skills"
     },
     "groups": {
-      "mainevent": {
-        "reason": "These skills reach only the mainevent teams (user decisions 2026-10-25 and 2026-10-28): a machine-wide copy would hand them to academy, dns and the personal teams.",
-        "teams": ["ios", "android", "firebase", "command", "mainevent"],
+      "product": {
+        "reason": "Skills for the product code teams only (user decisions 2026-10-25 and 2026-10-28): a machine-wide copy would hand them to academy, dns and the personal teams. XACA-2014 (XACA-1802 P2) removed the former client's own skills and source root and renamed the group; the client coordination team no longer receives them.",
+        "teams": ["ios", "android", "firebase", "command"],
         "skills": {
-          "cab-workflow-audit": { "owner": "academy", "reason": "Publishes to a customer-specific Confluence space (SKILL.md ~L156): that change-control process belongs to the mainevent teams. Academy-owned, so it stays NOT-MIRRORED and is delivered to the group only." },
-          "Bitrise Build Status": { "owner": "mainevent" },
-          "Captain's Log Status Report Generator": { "owner": "mainevent" },
-          "Center Management App Update": { "owner": "mainevent" },
-          "Create Center": { "owner": "mainevent" },
-          "Main Event CR": { "owner": "mainevent" },
-          "Main Event RELNOTES Manager": { "owner": "mainevent" },
-          "Main Event Weekly Reports": { "owner": "mainevent" },
-          "Marketing Summary": { "owner": "mainevent" },
-          "Scrum of Scrums ME APP": { "owner": "mainevent" },
-          "Weekly Email Newsletter": { "owner": "mainevent" },
-          "Weekly Product Owner Report": { "owner": "mainevent" },
-          "Weekly Stakeholder Update": { "owner": "mainevent" }
+          "cab-workflow-audit": { "owner": "academy", "reason": "Change-control audit for the product teams' Confluence process (SKILL.md ~L156). Academy-owned, so it stays NOT-MIRRORED and is delivered to the group only; it retires with those teams in XACA-1802 P3." }
         }
       }
     }
@@ -186,7 +173,6 @@
       "deliver": true
     },
     "spacedock": { "mode": "deployed", "sessionDirs": ["${working_dir}"], "worktreeRepos": [], "deliver": true },
-    "mainevent": { "mode": "deployed", "sessionDirs": ["${working_dir}"], "worktreeRepos": [], "deliver": true },
     "richmond": { "mode": "deployed", "sessionDirs": ["${working_dir}"], "worktreeRepos": [], "deliver": true },
     "finance": { "mode": "deployed", "sessionDirs": ["${working_dir:finance-personal}"], "worktreeRepos": [], "deliver": true },
     "legal": { "mode": "deployed", "sessionDirs": ["${working_dir:legal-coparenting}"], "worktreeRepos": [], "deliver": true },

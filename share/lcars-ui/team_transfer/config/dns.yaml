@@ -19,7 +19,7 @@
 #
 # OPTION B: home_relative_root kept for default repo_root derivation; all channel
 # rule patterns use the literal absolute path /Users/Shared/Development/DNSFramework/
-# to avoid unresolved '..' in fnmatch glob strings. Same approach as mainevent.yaml.
+# to avoid unresolved '..' in fnmatch glob strings. Same approach as the ios/android/firebase configs.
 
 team: dns
 home_relative_root: "../Shared/Development/DNSFramework"
@@ -66,7 +66,7 @@ defaults:
     # UMBRELLA LAYOUT: sub-repos (DNSFramework-iOS, DNSFramework-Android, etc.) each
     # have their own .git or are plain directories; domain_git handles routing per-file.
     # NOTE: absolute path required — {home}/{root} resolves to an unresolved '..'
-    # path that fnmatch cannot match. Use Option B (literal absolute path) like mainevent.yaml.
+    # path that fnmatch cannot match. Use Option B (literal absolute path) like the ios/android/firebase configs.
     - pattern: "/Users/Shared/Development/DNSFramework/*"
       channel: git
     - pattern: "/Users/Shared/Development/DNSFramework/**"

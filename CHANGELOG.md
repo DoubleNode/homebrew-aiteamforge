@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2014 P2a - remove the Main Event client configuration layer (manifests, board_settings, timepad, transfer channel)
+- Tap files updated in this publish: `share/kanban-hooks/board_settings.json`,`share/kanban-hooks/test_board_settings_1083.py` `share/kanban-hooks/test_timepad_0619.py`,`share/kanban-hooks/timepad_config.json` `share/kanban-hooks/timepad_config.py`,`share/lcars-ui/server.py` `share/lcars-ui/team_transfer/channels.py`,`share/lcars-ui/team_transfer/config/CHANNELS.md` (+8 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1802 P1 - series theme pack manifests, resolver and tap mapping (manifest-only)
 - Tap files updated in this publish: `share/scripts/kb-theme`,`share/scripts/theme_packs.py` `share/themes/aca/pack.json`,`share/themes/afc/pack.json` `share/themes/bsg/pack.json`,`share/themes/cmd/pack.json` `share/themes/ds9/pack.json`,`share/themes/ent/pack.json` (+10 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1801: Remove former-client references from TNG/TOS/DS9/VOY/Command crew templates + guard (XACA-1801)
