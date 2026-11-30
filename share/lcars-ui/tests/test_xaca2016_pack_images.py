@@ -412,6 +412,18 @@ class TestHeaderAndTeamConfig(_PackImagesBase):
         self.assertEqual(data["location"], "Station Zq")
         self.assertEqual(data["ship"], "Station Zq")
 
+    def test_empty_pack_location_ship_falls_back_to_subtitle(self):
+        # XACA-2016-026: a pack with no location (BSG, RES) must not leave the
+        # vessel line on 'Unknown Vessel'; ship takes the pack subtitle and
+        # location stays unset.
+        manifest = json.loads((self.zqb / "pack.json").read_text())
+        manifest["location"] = ""
+        (self.zqb / "pack.json").write_text(json.dumps(manifest, indent=4))
+        self._board("zzqa", theme={"series": "ZQB"})
+        data = self._kanban()
+        self.assertEqual(data["ship"], "ZQB SUBTITLE")
+        self.assertNotIn("location", data)
+
     def test_board_fields_stay_overrides(self):
         self._board("zzqa", theme={"series": "ZQB"}, subtitle="MINE", ship="USS Mine")
         data = self._kanban()

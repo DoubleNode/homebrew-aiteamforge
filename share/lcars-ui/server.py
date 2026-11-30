@@ -24715,8 +24715,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     # XACA-2016: board field <- pack.json field, filled only when the board has
     # `theme` and the board field is absent/empty. `ship` is what the header's
     # vessel line shows (renderShipInfo), and a pack's location IS its vessel.
-    _THEME_BRANDING_FIELDS = (('subtitle', 'subtitle'), ('location', 'location'),
-                              ('ship', 'location'))
+    # Each field takes the first non-empty pack key in its source tuple. The
+    # vessel line (`ship`) falls back to the subtitle so a pack with no
+    # location (BSG, RES) shows its series, not 'Unknown Vessel'.
+    _THEME_BRANDING_FIELDS = (('subtitle', ('subtitle',)), ('location', ('location',)),
+                              ('ship', ('location', 'subtitle')))
 
     def _hydrate_theme_branding(self, team, data):
         """Fill missing header fields on `data` (a top-level COPY of the board)
@@ -24730,10 +24733,14 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             return
         _, packs, series, _ = ctx
         manifest = packs[series][1]
-        for field, source in self._THEME_BRANDING_FIELDS:
-            value = manifest.get(source)
-            if not data.get(field) and isinstance(value, str) and value.strip():
-                data[field] = value
+        for field, sources in self._THEME_BRANDING_FIELDS:
+            if data.get(field):
+                continue
+            for source in sources:
+                value = manifest.get(source)
+                if isinstance(value, str) and value.strip():
+                    data[field] = value
+                    break
 
     def serve_kanban_data(self, team):
         """Serve kanban board data for a team.

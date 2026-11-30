@@ -918,17 +918,21 @@ def run_transaction(team: Team, op_name: str, ops: List[Dict[str, Any]],
 # board theme.series at read time. XACA-2016 (P4a) wired LCARS serve_image,
 # display-agent-avatar.sh and agent-panel-display.sh to the bound pack; the
 # end-to-end proof is test_rethemed_team_* in tests/test_xaca1803_kb_theme.py.
-LIVE_EFFECTS = ["LCARS header (subtitle, location)",
+LIVE_EFFECTS = ["LCARS header (subtitle, location and vessel line)",
                 "crew name, title and avatar codename per terminal slot (developer, role, avatar)",
-                "LCARS avatars and terminal logos, terminal avatar and agent panel (served from the pack)"]
+                "LCARS avatars and terminal logos, terminal avatar and agent panel (served from the pack)",
+                "persona agent files (deployed by kb-sync-personas)"]
+# The one thing the operator has to do after apply/revert (XACA-2016-030).
+NEXT_STEP = ("run kb-sync-personas to deploy the new crew's agent files, "
+             "then restart running Claude sessions (they keep the old persona)")
 # Per-slot board keys a re-theme rebinds. `developer` is what LCARS shows and
 # what the pack lookup joins on (contract 3.4: pack.terminals[].developer);
 # `avatar` is the codename LCARS serves the image by; `role` is the slot title,
 # set from the pack's display role when it has one. color stays put.
 SLOT_CREW_KEYS = ("developer", "role", "avatar")
-# Still pending: kb-sync-personas does not read board theme.series yet
-# (XACA-1802 P4b, XACA-2016-007).
-PENDING_P4_EFFECTS = ["persona agent files"]
+# Nothing left pending: kb-sync-personas follows board theme.series since
+# XACA-1802 P4b (XACA-2016-007). Kept (empty) for the JSON payload contract.
+PENDING_P4_EFFECTS: List[str] = []
 
 
 def board_op_for(team: Team, series: str, previous: Optional[str], subtitle: str, ship: str,
@@ -1021,9 +1025,12 @@ def _confirm(args: argparse.Namespace, what: str) -> None:
 
 
 def _effects_lines() -> List[str]:
-    return [f"live now:          {', '.join(LIVE_EFFECTS)}",
-            f"waits on XACA-1802 P4b: {', '.join(PENDING_P4_EFFECTS)} "
-            "(kb-sync-personas does not read board theme.series yet)"]
+    # One effect per line: several effects contain commas of their own.
+    lines = ["live now:"] + [f"  - {e}" for e in LIVE_EFFECTS]
+    if PENDING_P4_EFFECTS:
+        lines += ["still pending:"] + [f"  - {e}" for e in PENDING_P4_EFFECTS]
+    lines.append(f"next step: {NEXT_STEP}")
+    return lines
 
 
 def cmd_list(args: argparse.Namespace) -> int:

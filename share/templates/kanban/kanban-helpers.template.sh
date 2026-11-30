@@ -22296,16 +22296,69 @@ _kb_local_team_persona_group() {
     esac
 }
 
+# _kb_persona_agent_dirs [<group>]
+# XACA-2016-007 (XACA-1802 P4b): every directory that holds canonical persona
+# agent files, one per line. Theme packs first — each <root>/<series>/agents
+# for every root in $AITEAMFORGE_THEMES_DIR (colon-separated), then
+# ~/dev-team/.claude/themes-master — then the pre-pack
+# ~/dev-team/.claude/agents-master/<group> (all groups when none is given).
+# With <group> (a legacy team prefix: finance, legal, ios, ...) only the pack
+# whose pack.json legacy.team_prefix is <group> is listed, so a crew moved into
+# its pack keeps validating. Only directories that exist are printed; nothing
+# printed is a clean miss (a bare tap host has neither tree).
+_kb_persona_agent_dirs() {
+    setopt LOCAL_OPTIONS NO_NOMATCH
+    local group="${1-}"
+    local rest="${AITEAMFORGE_THEMES_DIR-}" root pack prefix
+    local -a roots
+    roots=()
+    while [[ -n "$rest" ]]; do
+        root="${rest%%:*}"
+        if [[ "$rest" == *:* ]]; then rest="${rest#*:}"; else rest=""; fi
+        [[ -n "$root" ]] && roots+=("${root/#\~/$HOME}")
+    done
+    roots+=("${HOME}/dev-team/.claude/themes-master")
+    for root in "${roots[@]}"; do
+        for pack in "$root"/*/agents; do
+            [[ -d "$pack" ]] || continue
+            if [[ -n "$group" ]]; then
+                prefix=""
+                if command -v jq &>/dev/null; then
+                    prefix=$(jq -r '.legacy.team_prefix // empty' "${pack%/agents}/pack.json" 2>/dev/null)
+                elif command -v python3 &>/dev/null; then
+                    prefix=$(python3 -c 'import json,sys
+try:
+    print((json.load(open(sys.argv[1])).get("legacy") or {}).get("team_prefix") or "")
+except Exception:
+    pass' "${pack%/agents}/pack.json" 2>/dev/null)
+                fi
+                [[ "$prefix" == "$group" ]] || continue
+            fi
+            printf '%s\n' "$pack"
+        done
+    done
+    local master_root="${HOME}/dev-team/.claude/agents-master"
+    if [[ -n "$group" ]]; then
+        [[ -d "${master_root}/${group}" ]] && printf '%s\n' "${master_root}/${group}"
+    else
+        for pack in "$master_root"/*; do
+            [[ -d "$pack" ]] && printf '%s\n' "$pack"
+        done
+    fi
+    return 0
+}
+
 # _kb_local_personas_for_team <team-id>
 # Resolves the kb agent-tier slug roster for a local-only team, one slug per
 # line.
 #
 # Fast path: a persisted "local_personas" array in team-paths.json (written
 # once by kb-knowledge-local-scaffold) — a lookup, not a filesystem scan.
-# Fallback: scan ~/dev-team/.claude/agents-master/<group>/*.md and read each
+# Fallback: scan the group's theme-pack agents/ dir(s) and
+# ~/dev-team/.claude/agents-master/<group>/*.md (_kb_persona_agent_dirs) and read each
 # file's frontmatter `name:` field. That checkout does NOT exist on this
 # file's target machines (bare tap hosts have no ~/dev-team) — the
-# [[ -d "$master_dir" ]] guard below makes that a clean, silent no-op
+# empty _kb_persona_agent_dirs result makes that a clean, silent no-op
 # (return 1, no output, no error), never a leak or a crash. The hardcoded
 # persona floor (_kb_local_personas_hardcoded, checked FIRST in
 # _kb_is_local_persona) is what actually protects a bare machine; this
@@ -22343,15 +22396,20 @@ PYEOF
 
     local group
     group=$(_kb_local_team_persona_group "$team") || return 1
-    local master_dir="${HOME}/dev-team/.claude/agents-master/${group}"
-    [[ -d "$master_dir" ]] || return 1
-
-    local f name
-    for f in "${master_dir}"/*.md; do
-        [[ -f "$f" ]] || continue
-        name=$(_kb_knowledge_yaml_field "$f" "name")
-        [[ -n "$name" ]] && echo "$name"
-    done
+    # XACA-2016-007: the group's theme-pack agents/ dir(s), then agents-master.
+    setopt LOCAL_OPTIONS NO_NOMATCH
+    local dir f name found=false seen=" "
+    while IFS= read -r dir; do
+        for f in "${dir}"/*.md; do
+            [[ -f "$f" ]] || continue
+            name=$(_kb_knowledge_yaml_field "$f" "name")
+            [[ -n "$name" && "$seen" != *" ${name} "* ]] || continue
+            seen="${seen}${name} "
+            echo "$name"
+            found=true
+        done
+    done < <(_kb_persona_agent_dirs "$group")
+    [[ "$found" == "true" ]]
 }
 
 # _kb_is_local_persona <persona-slug>
@@ -22836,18 +22894,19 @@ _kb_knowledge_all_persona_slugs() {
     # its own body, but these helpers must not depend on their caller's
     # options — they are also reachable directly and from kb-knowledge-promote.
     setopt LOCAL_OPTIONS NO_NOMATCH
-    local master_root="${HOME}/dev-team/.claude/agents-master"
-    [[ -d "$master_root" ]] || return 1
-
-    local f name found=false
-    for f in "$master_root"/*/*.md; do
-        [[ -f "$f" ]] || continue
-        name=$(_kb_knowledge_yaml_field "$f" "name")
-        if [[ -n "$name" ]]; then
-            printf '%s\n' "$name"
-            found=true
-        fi
-    done
+    # XACA-2016-007: theme-pack agents/ dirs too, so a crew moved out of
+    # agents-master into its pack keeps validating.
+    local dir f name found=false
+    while IFS= read -r dir; do
+        for f in "${dir}"/*.md; do
+            [[ -f "$f" ]] || continue
+            name=$(_kb_knowledge_yaml_field "$f" "name")
+            if [[ -n "$name" ]]; then
+                printf '%s\n' "$name"
+                found=true
+            fi
+        done
+    done < <(_kb_persona_agent_dirs)
     [[ "$found" == "true" ]]
 }
 

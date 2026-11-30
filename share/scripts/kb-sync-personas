@@ -405,11 +405,11 @@ _deploy_personas_to_one_target() {
 
   # k501: hoist loop-locals before the inner loops.
   local copied=0 skipped=0 replaced=0
-  local src_file bname target_file master_sha deployed_sha
-  local tgt_file tbasename found sf git_state_rc
-  while IFS= read -r src_file; do
+  local src_file src_file_name bname target_file master_sha deployed_sha
+  local tgt_file tbasename found sf sf_name git_state_rc
+  while IFS=$'\t' read -r src_file src_file_name; do
     [ -z "$src_file" ] && continue
-    bname=$(basename "$src_file")
+    bname="$src_file_name"
     target_file="${full_target}/${bname}"
     master_sha=$(_sha256 "$src_file")
 
@@ -446,14 +446,20 @@ _deploy_personas_to_one_target() {
   done < <(_source_files_for_deployment "$deploy_idx")
 
   # Handle orphans
-  if [ -d "$full_target" ]; then
+  local unresolved_groups
+  unresolved_groups=$(_kbsp_deployment_unresolved_groups "$deploy_idx" | tr '\n' ' ')
+  if [ -n "$unresolved_groups" ]; then
+    # XACA-2016-033: fail closed; nothing is an orphan when the source is unknown.
+    _warn "[$team] UNRESOLVED-CREW ${unresolved_groups}in $label — orphan check and --prune skipped, nothing removed"
+    __deploy_any_error=true
+  elif [ -d "$full_target" ]; then
     while IFS= read -r tgt_file; do
       [ -z "$tgt_file" ] && continue
       tbasename=$(basename "$tgt_file")
       [[ "$tbasename" == .* ]] && continue
       found=false
-      while IFS= read -r sf; do
-        [ "$(basename "$sf")" = "$tbasename" ] && found=true && break
+      while IFS=$'\t' read -r sf sf_name; do
+        [ "$sf_name" = "$tbasename" ] && found=true && break
       done < <(_source_files_for_deployment "$deploy_idx")
       if [ "$found" = false ]; then
         # XACA-1292: a file we don't recognize is not automatically OUR
@@ -709,23 +715,144 @@ _is_hosted_here() {
   return 0
 }
 
-# Compute the full source file list for a deployment (union of groups)
-# Outputs one absolute path per line
+# XACA-2016-007 (XACA-1802 P4b): one persona group's agent files, through the
+# theme packs. Prints "<source path><TAB><deploy filename>" per line, sorted by
+# deploy filename.
+#   * A group a pack covers (its legacy.team_prefix) is read pack-first:
+#     <pack>/agents/<agent>, falling back to the old layout this mode already
+#     reads (_group_persona_dir's tree, with the PACK's prefix). Files DEPLOY
+#     under the pack's legacy_agent name until P3 (plan D6): a new name next to
+#     an old deployed copy would put two files with one frontmatter `name:` in
+#     the target's .claude/agents/, and pruning other teams' repos is out of
+#     bounds.
+#   * The team's OWN group (group == team id before the first '-') follows the
+#     team's board theme.series, so a re-themed team deploys its new crew. The
+#     board is <kanban_dir>/<team>-board.json from TEAM_PATHS_JSON.
+#   * No pack (theme_packs.py exit 1), or no python3/theme_packs.py at all:
+#     today's flat listing of _group_persona_dir, unchanged.
+# Cached per (team, group) for the life of one run when KBSP_AGENT_CACHE is set
+# (never in selftest, which swaps MANIFEST/MASTER_ROOT mid-run): the orphan loops call
+# _source_files_for_deployment once per target file, and each pack lookup is a
+# python3 start.
+THEME_PACKS_PY="${KBSP_THEME_PACKS_PY:-${SCRIPT_DIR}/theme_packs.py}"
+
+_kbsp_team_board() {
+  local team="$1" kd
+  [ -n "${TEAM_PATHS_JSON:-}" ] && [ -f "$TEAM_PATHS_JSON" ] || return 0
+  kd=$(jq -r --arg t "$team" '(.teams // .) | .[$t].kanban_dir? // empty' "$TEAM_PATHS_JSON" 2>/dev/null) || return 0
+  [ -n "$kd" ] || return 0
+  case "$kd" in "~"/*) kd="${HOME}/${kd#"~/"}" ;; esac
+  [ -f "${kd}/${team}-board.json" ] && echo "${kd}/${team}-board.json"
+  return 0
+}
+
+# Prints "<source><TAB><deploy name>" per agent of one persona group.
+# Returns 0 when the group resolved, 3 when its pack crew did NOT resolve
+# cleanly (XACA-2016-032/033): the crew is incomplete, empty, agent-less or
+# planned. Fail closed: an unresolved group emits NOTHING (no substitute
+# crew: neither the default crew nor the old layout may stand in, because
+# whatever is listed here is the authority check/--prune judge the deployed
+# files against), and _kbsp_deployment_unresolved_groups makes every caller
+# skip orphan reporting and pruning for that deployment.
+_kbsp_group_agent_files() {
+  local grp="$1" team="${2:-}"
+  local cache_file="" key
+  if [ -n "${KBSP_AGENT_CACHE:-}" ] && [ -d "$KBSP_AGENT_CACHE" ]; then
+    # team and group are manifest slugs; MANIFEST/MASTER_ROOT/KBSP_MODE are
+    # fixed for one run. Pure parameter expansion: no cksum/awk, which a
+    # minimal PATH (XACA-1267) may not have.
+    key="${team:-_}..${grp}"
+    key="${key//\//_}"
+    cache_file="${KBSP_AGENT_CACHE}/${key}"
+    if [ -f "$cache_file" ]; then
+      cat "$cache_file"
+      [ -f "${cache_file}.unresolved" ] && return 3
+      return 0
+    fi
+  fi
+
+  local legacy_tmpl out="" rc=1 board=""
+  if [ "$KBSP_MODE" = "consumer" ]; then
+    legacy_tmpl="${DEV_TEAM}/{prefix}/personas/agents"
+  else
+    legacy_tmpl="${MASTER_ROOT}/{prefix}"
+  fi
+  local theme_packs_py="${THEME_PACKS_PY:-}"
+  if [ -n "$theme_packs_py" ] && [ -f "$theme_packs_py" ] && command -v python3 >/dev/null 2>&1; then
+    local -a pack_args=(agents "$grp" --legacy-dir "$legacy_tmpl")
+    if [ -n "$team" ]; then
+      pack_args+=(--team "$team")
+      board=$(_kbsp_team_board "$team")
+      [ -n "$board" ] && pack_args+=(--board "$board")
+    fi
+    # stderr passes through: theme_packs names any agent it could not find.
+    if out=$(python3 "$theme_packs_py" "${pack_args[@]}"); then
+      rc=0
+    else
+      rc=$?
+    fi
+  fi
+
+  local result="" unresolved=false
+  if [ "$rc" -eq 0 ]; then
+    result=$(printf '%s\n' "$out" | awk -F '\t' 'NF == 2' | sort -t "$(printf '\t')" -k2,2)
+    # An empty rc-0 answer is never authoritative either.
+    [ -n "$result" ] || unresolved=true
+  elif [ "$rc" -eq 1 ]; then
+    # No pack covers this group: the pre-pack layout is the source.
+    local grp_dir
+    grp_dir=$(_group_persona_dir "$grp")
+    if [ -d "$grp_dir" ]; then
+      result=$(find "$grp_dir" -maxdepth 1 -name '*.md' -type f | sort | awk '{n = $0; sub(/.*\//, "", n); print $0 "\t" n}')
+    else
+      _warn "Master group directory not found: $grp_dir"
+    fi
+  else
+    unresolved=true
+  fi
+  if [ "$unresolved" = true ]; then
+    result=""
+    _warn "crew for group $grp${team:+ (team $team)} did not resolve cleanly (theme_packs exit $rc) — deploying nothing for it; orphan check and --prune are skipped for this deployment"
+  fi
+  [ -n "$result" ] && printf '%s\n' "$result"
+  if [ -n "$cache_file" ]; then
+    if [ -n "$result" ]; then printf '%s\n' "$result" > "$cache_file"; else : > "$cache_file"; fi
+    [ "$unresolved" = true ] && : > "${cache_file}.unresolved"
+  fi
+  [ "$unresolved" = true ] && return 3
+  return 0
+}
+
+# Groups of deployment <i> whose crew did not resolve cleanly (one per line).
+# Non-empty output = fail closed: no ORPHAN reporting, no --prune, and the
+# deployment is never reported as in sync (XACA-2016-033).
+_kbsp_deployment_unresolved_groups() {
+  local i="$1" group_count team g=0 grp
+  group_count=$(jq ".deployments[$i].groups | length" "$MANIFEST")
+  team=$(jq -r ".deployments[$i].team // empty" "$MANIFEST")
+  while [ "$g" -lt "$group_count" ]; do
+    grp=$(jq -r ".deployments[$i].groups[$g]" "$MANIFEST")
+    if ! _kbsp_group_agent_files "$grp" "$team" >/dev/null 2>&1; then
+      echo "$grp"
+    fi
+    g=$((g + 1))
+  done
+}
+
+# Compute the full source file list for a deployment (union of groups).
+# Outputs "<absolute source path><TAB><deploy filename>" per line (XACA-2016-007:
+# a pack file's own name differs from the name it deploys under, so callers
+# use the second field, never basename of the first).
 _source_files_for_deployment() {
   local i="$1"
-  local group_count
+  local group_count team
   group_count=$(jq ".deployments[$i].groups | length" "$MANIFEST")
+  team=$(jq -r ".deployments[$i].team // empty" "$MANIFEST")
   local g=0
   while [ "$g" -lt "$group_count" ]; do
     local grp
     grp=$(jq -r ".deployments[$i].groups[$g]" "$MANIFEST")
-    local grp_dir
-    grp_dir=$(_group_persona_dir "$grp")
-    if [ -d "$grp_dir" ]; then
-      find "$grp_dir" -maxdepth 1 -name '*.md' -type f | sort
-    else
-      _warn "Master group directory not found: $grp_dir"
-    fi
+    _kbsp_group_agent_files "$grp" "$team" || true
     g=$((g + 1))
   done
 }
@@ -811,7 +938,7 @@ _deployment_is_gitignored_personas() {
   local repo="$1"
   local rel_dir="$2"  # relative path inside the repo, e.g. ".claude/agents"
   local i="$3"        # deployment index into MANIFEST — enumerates OUR basenames
-  local tracked=0 total=0 rc src_file bname warn_team
+  local tracked=0 total=0 rc src_file src_file_name bname warn_team
 
   _KBSP_SKIP_REASON=""
 
@@ -876,9 +1003,9 @@ _deployment_is_gitignored_personas() {
   # explicit if/then/else below makes THIS command's own exit status
   # handling self-contained, independent of how the enclosing call is
   # written.
-  while IFS= read -r src_file; do
+  while IFS=$'\t' read -r src_file src_file_name; do
     [ -z "$src_file" ] && continue
-    bname=$(basename "$src_file")
+    bname="$src_file_name"
     total=$((total + 1))
     if _git_probe -C "$repo" ls-files --error-unmatch -- ":(literal)${rel_dir}/${bname}" >/dev/null 2>&1; then
       rc=0
@@ -1683,10 +1810,10 @@ _kbsp_check() {
     local client_tracked_items="" indeterminate_items=""
     local file_count=0
 
-    while IFS= read -r src_file; do
+    while IFS=$'\t' read -r src_file src_file_name; do
       [ -z "$src_file" ] && continue
       local basename
-      basename=$(basename "$src_file")
+      basename="$src_file_name"
       local target_file="${full_target}/${basename}"
       local master_sha
       master_sha=$(_sha256 "$src_file")
@@ -1718,15 +1845,29 @@ _kbsp_check() {
     # At current scale (max ~14 files × 2 groups per deployment) the inner iteration
     # ceiling is ~28 subshell calls per check run — acceptable. If group or file counts
     # grow significantly, precompute the source set once per deployment before this loop.
-    if [ -d "$full_target" ]; then
+    local unresolved_groups
+    unresolved_groups=$(_kbsp_deployment_unresolved_groups "$i" | tr '\n' ' ')
+    if [ -n "$unresolved_groups" ]; then
+      # XACA-2016-033: the source is unknown, so no file is judged ORPHAN and
+      # the deployment is never reported as in sync.
+      local ug
+      for ug in $unresolved_groups; do
+        drift_items="${drift_items} UNRESOLVED-CREW:${ug}"
+        if [ "$json_output" = false ]; then
+          echo "  [${team}] UNRESOLVED-CREW  group ${ug} (crew did not resolve; orphan check skipped)"
+        fi
+      done
+      team_status="unresolved-crew"
+      any_drift=true
+    elif [ -d "$full_target" ]; then
       while IFS= read -r tgt_file; do
         [ -z "$tgt_file" ] && continue
         local tbasename
         tbasename=$(basename "$tgt_file")
         [[ "$tbasename" == .* ]] && continue  # skip dot files like .synced-from-master
         local found=false
-        while IFS= read -r sf; do
-          [ "$(basename "$sf")" = "$tbasename" ] && found=true && break
+        while IFS=$'\t' read -r sf sf_name; do
+          [ "$sf_name" = "$tbasename" ] && found=true && break
         done < <(_source_files_for_deployment "$i")
         if [ "$found" = false ]; then
           # XACA-1292: an unrecognized file isn't automatically OUR orphan —
@@ -1839,9 +1980,9 @@ _kbsp_check() {
             wt_status="not-synced"
           elif [ -f "${wt_full}/.synced-from-master" ]; then
             wt_status="synced"
-            while IFS= read -r src_file; do
+            while IFS=$'\t' read -r src_file src_file_name; do
               [ -z "$src_file" ] && continue
-              bname=$(basename "$src_file")
+              bname="$src_file_name"
               wt_file="${wt_full}/${bname}"
               if [ ! -f "$wt_file" ]; then
                 if [ "$json_output" = false ]; then
@@ -1913,9 +2054,9 @@ _kbsp_check() {
             wt_status="not-synced"
           elif [ -f "${wt_full}/.synced-from-master" ]; then
             wt_status="synced"
-            while IFS= read -r src_file; do
+            while IFS=$'\t' read -r src_file src_file_name; do
               [ -z "$src_file" ] && continue
-              bname=$(basename "$src_file")
+              bname="$src_file_name"
               wt_file="${wt_full}/${bname}"
               if [ ! -f "$wt_file" ]; then
                 if [ "$json_output" = false ]; then
@@ -2114,10 +2255,10 @@ _kbsp_sync() {
 
     local copied=0 skipped=0 replaced=0
 
-    while IFS= read -r src_file; do
+    while IFS=$'\t' read -r src_file src_file_name; do
       [ -z "$src_file" ] && continue
       local basename
-      basename=$(basename "$src_file")
+      basename="$src_file_name"
       local target_file="${full_target}/${basename}"
       local master_sha
       master_sha=$(_sha256 "$src_file")
@@ -2150,15 +2291,21 @@ _kbsp_sync() {
     # Handle orphans
     # O(n*m): same cost characteristic as the check subcommand's orphan loop above.
     # Ceiling: ~14 files × 2 groups = ~28 inner iterations per sync run — acceptable.
-    if [ -d "$full_target" ]; then
+    local unresolved_groups
+    unresolved_groups=$(_kbsp_deployment_unresolved_groups "$i" | tr '\n' ' ')
+    if [ -n "$unresolved_groups" ]; then
+      # XACA-2016-033: fail closed; nothing is an orphan when the source is unknown.
+      _warn "[$team] UNRESOLVED-CREW ${unresolved_groups}— orphan check and --prune skipped, nothing removed"
+      any_error=true
+    elif [ -d "$full_target" ]; then
       while IFS= read -r tgt_file; do
         [ -z "$tgt_file" ] && continue
         local tbasename
         tbasename=$(basename "$tgt_file")
         [[ "$tbasename" == .* ]] && continue
         local found=false
-        while IFS= read -r sf; do
-          [ "$(basename "$sf")" = "$tbasename" ] && found=true && break
+        while IFS=$'\t' read -r sf sf_name; do
+          [ "$sf_name" = "$tbasename" ] && found=true && break
         done < <(_source_files_for_deployment "$i")
         if [ "$found" = false ]; then
           # XACA-1292: don't assume an unrecognized file is OUR orphan — it
@@ -2249,10 +2396,10 @@ _kbsp_diff() {
   fi
 
   local found_diff=false
-  while IFS= read -r src_file; do
+  while IFS=$'\t' read -r src_file src_file_name; do
     [ -z "$src_file" ] && continue
     local basename
-    basename=$(basename "$src_file")
+    basename="$src_file_name"
     local target_file="${full_target}/${basename}"
     if [ ! -f "$target_file" ]; then
       echo "--- /dev/null"
@@ -4396,6 +4543,11 @@ _kbsp_cleanup_merged() {
   if [ -n "$KBSP_MERGED_MANIFEST" ] && [ -f "$KBSP_MERGED_MANIFEST" ]; then
     rm -- "$KBSP_MERGED_MANIFEST"
   fi
+  # XACA-2016-007: the per-run agent-list cache (_kbsp_group_agent_files).
+  if [ -n "${KBSP_AGENT_CACHE:-}" ] && [ -d "$KBSP_AGENT_CACHE" ]; then
+    find "$KBSP_AGENT_CACHE" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null
+    rmdir "$KBSP_AGENT_CACHE" 2>/dev/null || true
+  fi
 }
 
 _kbsp_apply_local_overlay() {
@@ -4457,6 +4609,16 @@ shift || true
 case "$CMD" in
   selftest|help|--help|-h) ;;
   *) _kbsp_apply_local_overlay ;;
+esac
+
+# XACA-2016-007: one agent-list cache per run (selftest swaps MANIFEST and
+# MASTER_ROOT mid-run, so it stays uncached).
+case "$CMD" in
+  selftest|help|--help|-h) KBSP_AGENT_CACHE="" ;;
+  *)
+    KBSP_AGENT_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/kbsp-agents.XXXXXX" 2>/dev/null) || KBSP_AGENT_CACHE=""
+    trap _kbsp_cleanup_merged EXIT
+    ;;
 esac
 
 case "$CMD" in

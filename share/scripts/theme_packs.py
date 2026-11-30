@@ -12,6 +12,8 @@ on any team id. The contract lives in kanban-plans/XACA-1802-theme-packs-design.
   * name a team's crew member from a terminal's developer string
                          -> codename_for(team, developer)
   * map a legacy URL name onto the pack -> pack_codename(), pack_terminal()
+  * list a persona group's agent files, deployed under their legacy names
+                         -> agent_files(group, team=...)
   * check a pack         -> validate_pack(), validate_all()
 
 Nothing here writes anything. Applying a theme to a live team is XACA-1803's
@@ -22,6 +24,9 @@ CLI (exit 0 = found / valid, 1 = not found / invalid, 2 = usage):
   theme_packs.py resolve-theme <team> [--board FILE] [--conf FILE]
   theme_packs.py asset <team> <kind> <name> [--board FILE] [--conf FILE]
   theme_packs.py codename <team> <developer...> [--board FILE] [--conf FILE]
+  theme_packs.py agents <group> [--team TEAM] [--board FILE] [--conf FILE]
+                 [--legacy-dir TEMPLATE]   (source<TAB>deploy-name per line;
+                 exit 1 = no pack covers the group, use the old layout)
   theme_packs.py validate [--assets] [SERIES ...]
 Every command also takes --root DIR (repeatable, or colon-separated): an extra
 pack root, for callers that already know where an install keeps its packs
@@ -426,6 +431,97 @@ def resolve_extra_agent(series: str, filename: str, packs: dict | None = None,
         [("agents", f"{prefix}_{tail}")] if tail else []))
 
 
+def group_series(group: str, team: str | None = None, board: Path | None = None,
+                 conf: Path | None = None, packs: dict | None = None) -> str | None:
+    """Series whose crew a persona GROUP deploys (a group is a legacy team prefix).
+
+    A group follows its team's binding (board theme.series > conf TEAM_THEME)
+    only when it is that team's OWN group (base_team(team) == group), so a
+    re-themed team deploys its new crew while a second group on the same
+    deployment (e.g. a client crew) keeps its own. Otherwise: the pack whose
+    legacy.team_prefix is the group, or None (no pack covers it).
+    """
+    packs = load_packs() if packs is None else packs
+    if team and base_team(team) == group:
+        return resolve_theme(team, board=board, conf=conf, packs=packs)
+    return legacy_default_map(packs).get(group)
+
+
+def agent_files(group: str, team: str | None = None, board: Path | None = None,
+                conf: Path | None = None, packs: dict | None = None,
+                legacy_dir: str | None = None):
+    """(files, missing) for one persona group, or None when no pack covers it.
+
+    files: [(source Path, deploy filename)] in pack order. The deploy filename is
+    the LEGACY name (XACA-2016 D6: agents deploy under legacy_agent until P3, so
+    a deployed .claude/agents/ never holds two files with one frontmatter name).
+    source: the pack's agents/<agent> first, then legacy_dir/<deploy filename>,
+    where legacy_dir is a template whose {prefix} is the pack's
+    legacy.team_prefix (the caller's own pre-pack layout: agents-master/{prefix}
+    in a dev tree, {prefix}/personas/agents on a consumer).
+    missing: deploy filenames found in neither place (the caller warns).
+    A pack with no crew to deploy (status planned, or no terminal/extra agent
+    listed) answers ([], []): the group IS covered by a pack, just not
+    resolvably, and the CLI exits 2 so the caller fails closed instead of
+    substituting another source (XACA-2016-032/033).
+    When the group deploys its own default crew, files in its legacy dir that
+    the pack does not list are appended, so nothing silently stops deploying.
+    """
+    if not SLUG_RE.match(group or ""):
+        raise PackError(f"invalid group: {group!r}")
+    if team is not None and not SLUG_RE.match(team):
+        raise PackError(f"invalid team id: {team!r}")
+    packs = load_packs() if packs is None else packs
+    series = group_series(group, team=team, board=board, conf=conf, packs=packs)
+    if series is None or series not in packs:
+        return None
+    pack_dir, manifest = packs[series]
+    legacy_info = manifest.get("legacy")
+    prefix = legacy_info.get("team_prefix") if isinstance(legacy_info, dict) else None
+    prefix = prefix if isinstance(prefix, str) and SLUG_RE.match(prefix) else None
+    # Plain substitution, not str.format: a path containing { or } must not
+    # raise (XACA-2016-031); only the literal {prefix} token is replaced.
+    old_dir = Path(legacy_dir.replace("{prefix}", prefix)) if legacy_dir and prefix else None
+
+    wanted: list[tuple[str, str]] = []   # (pack filename, deploy filename)
+    for entry in manifest.get("terminals") or []:
+        agent = entry.get("agent") if isinstance(entry, dict) else None
+        if not isinstance(agent, str):
+            continue
+        old = entry.get("legacy_agent")
+        wanted.append((agent, old if isinstance(old, str) else agent))
+    head = series.lower() + "_"
+    for agent in manifest.get("extra_agents") or []:
+        if not isinstance(agent, str):
+            continue
+        # Same rule as resolve_extra_agent: series prefix swapped for the team prefix.
+        old = f"{prefix}_{agent[len(head):]}" if prefix and agent.startswith(head) else agent
+        wanted.append((agent, old))
+    if manifest.get("status", "active") != "active" or not wanted:
+        return [], []
+
+    files: list[tuple[Path, str]] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    for agent, name in wanted:
+        if name in seen or not AGENT_FILE_RE.match(name) or not AGENT_FILE_RE.match(agent):
+            continue
+        seen.add(name)
+        hit = _contained(pack_dir, "agents", agent)
+        if not (hit and hit.is_file()) and old_dir is not None:
+            hit = _contained(old_dir, name)
+        if hit and hit.is_file():
+            files.append((hit, name))
+        else:
+            missing.append(name)
+    if old_dir is not None and prefix == group and old_dir.is_dir():
+        for extra in sorted(old_dir.glob("*.md")):
+            if extra.name not in seen and extra.is_file():
+                seen.add(extra.name)
+                files.append((extra, extra.name))
+    return files, missing
+
+
 def _shim_lookup(manifest: dict, legacy: list[Path] | None, candidates) -> Path | None:
     """First existing legacy file. candidates(prefix) yields (subdir, filename)."""
     legacy_info = manifest.get("legacy")
@@ -680,6 +776,30 @@ def main(argv: list[str]) -> int:
                 print(code)
                 return 0
             return 1
+        if cmd == "agents" and args:
+            team = _opt(args, "--team")
+            legacy_dir = _opt(args, "--legacy-dir")
+            if len(args) != 1:
+                raise PackError("agents takes exactly one group")
+            result = agent_files(args[0], team=str(team) if team else None, board=board,
+                                 conf=conf, packs=load_packs(roots),
+                                 legacy_dir=str(legacy_dir) if legacy_dir else None)
+            if result is None:
+                return 1
+            files, missing = result
+            for name in missing:
+                print(f"theme_packs: agent {name} for group {args[0]} not found", file=sys.stderr)
+            if missing or not files:
+                # Fail closed (XACA-2016-032): an empty or incomplete crew is
+                # never an authoritative source, or sync --prune would delete
+                # the deployed agents. Exit 2: the caller warns and keeps its
+                # old layout.
+                print(f"theme_packs: crew for group {args[0]} is incomplete "
+                      f"({len(files)} found, {len(missing)} missing)", file=sys.stderr)
+                return 2
+            for source, name in files:
+                print(f"{source}\t{name}")
+            return 0
         if cmd == "validate":
             check_assets = "--assets" in args
             only = [a for a in args if a != "--assets"] or None

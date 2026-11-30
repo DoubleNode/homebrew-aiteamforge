@@ -51,7 +51,10 @@
 #
 # Source resolution (in priority order):
 #   PRIMARY : ${AITEAMFORGE_DIR:-$HOME/aiteamforge}/<team>/personas/agents/
-#   FALLBACK: dev-machine detected (agents-master present, PRIMARY absent) → no-op
+#   FALLBACK: dev-machine detected (PRIMARY absent, and the team's crew is in
+#             ~/dev-team: .claude/agents-master/<team>/ OR, XACA-2016-007, a
+#             .claude/themes-master/<series>/agents/ whose pack.json
+#             legacy.team_prefix is <team>) → no-op; kb-sync-personas owns it
 #   NONE    : neither present → warning, exit 0
 #
 # Guard: only writes to <worktree>/.claude/agents/ when the worktree is a
@@ -620,6 +623,38 @@ _deploy_core() {
 }
 
 # ---------------------------------------------------------------------------
+# XACA-2016-007 (XACA-1802 P4b): is <team>'s crew in a dev-team checkout?
+# True when <devteam_root>/.claude/agents-master/<team>/ exists, or when a
+# theme pack under <devteam_root>/.claude/themes-master/ claims <team> as its
+# legacy.team_prefix and has an agents/ dir (a crew moved into its pack).
+# This is ONLY the dev-machine sentinel: on a dev machine kb-sync-personas
+# (which reads the packs) owns deployment, and this script defers to it.
+# $AITEAMFORGE_THEMES_DIR is deliberately NOT consulted: on a tap host it
+# points at the installed share/themes, which must not read as "dev machine".
+# The PRIMARY source stays the tap's legacy view (<team>/personas/agents, kept
+# populated under the legacy filenames until P3, plan D4).
+# ---------------------------------------------------------------------------
+_dwp_devmachine_crew() {
+  local devteam_root="$1" team="$2" pack prefix
+  [ -n "$devteam_root" ] || return 1
+  [ -d "${devteam_root}/.claude/agents-master/${team}" ] && return 0
+  for pack in "${devteam_root}/.claude/themes-master"/*/pack.json; do
+    [ -f "$pack" ] && [ -d "${pack%/pack.json}/agents" ] || continue
+    if command -v python3 >/dev/null 2>&1; then
+      prefix=$(python3 -c 'import json,sys
+try:
+    print((json.load(open(sys.argv[1])).get("legacy") or {}).get("team_prefix") or "")
+except Exception:
+    pass' "$pack" 2>/dev/null)
+      [ "$prefix" = "$team" ] && return 0
+    elif grep -qF "\"team_prefix\": \"${team}\"" "$pack" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------------------
 # Single-worktree deployment: resolve source + guard, then call _deploy_core.
 # ---------------------------------------------------------------------------
 
@@ -630,11 +665,10 @@ _deploy() {
   # --- Resolve source directory ---
   local aiteamforge_dir="${AITEAMFORGE_DIR:-$HOME/aiteamforge}"
   local primary_src="${aiteamforge_dir}/${team}/personas/agents"
-  local devmachine_fallback="${HOME}/dev-team/.claude/agents-master/${team}"
 
   if [ ! -d "$primary_src" ]; then
     # Check dev-machine fallback
-    if [ -d "$devmachine_fallback" ]; then
+    if _dwp_devmachine_crew "${HOME}/dev-team" "$team"; then
       _info "[${team}] Dev-machine detected: use kb-sync-personas sync-worktrees ${team} instead."
       return 0
     fi
@@ -693,10 +727,9 @@ _deploy_nested_main_root() {
   # --- Resolve source directory (same logic as _deploy) ---
   local aiteamforge_dir="${AITEAMFORGE_DIR:-$HOME/aiteamforge}"
   local primary_src="${aiteamforge_dir}/${team}/personas/agents"
-  local devmachine_fallback="${HOME}/dev-team/.claude/agents-master/${team}"
 
   if [ ! -d "$primary_src" ]; then
-    if [ -d "$devmachine_fallback" ]; then
+    if _dwp_devmachine_crew "${HOME}/dev-team" "$team"; then
       _info "[${team}] Dev-machine detected: use kb-sync-personas sync-worktrees ${team} instead."
       return 0
     fi
@@ -942,9 +975,8 @@ _deploy_flat_dir_impl() {
   # --- 4. Source ---
   local aiteamforge_dir="${AITEAMFORGE_DIR:-${HOME:-}/aiteamforge}"
   local primary_src="${aiteamforge_dir}/${team}/personas/agents"
-  local devmachine_fallback="${HOME:-}/dev-team/.claude/agents-master/${team}"
   if [ ! -d "$primary_src" ]; then
-    if [ -n "${HOME:-}" ] && [ -d "$devmachine_fallback" ]; then
+    if [ -n "${HOME:-}" ] && _dwp_devmachine_crew "${HOME}/dev-team" "$team"; then
       _info "[${team}] DEFERRED: dev machine — kb-sync-personas owns this target (${canon})"
       return 0
     fi
@@ -1242,10 +1274,9 @@ _deploy_all() {
   # Resolved once here; reused across all git roots.
   local aiteamforge_dir="${AITEAMFORGE_DIR:-$HOME/aiteamforge}"
   local primary_src="${aiteamforge_dir}/${team}/personas/agents"
-  local devmachine_fallback="${HOME}/dev-team/.claude/agents-master/${team}"
 
   if [ ! -d "$primary_src" ]; then
-    if [ -d "$devmachine_fallback" ]; then
+    if _dwp_devmachine_crew "${HOME}/dev-team" "$team"; then
       _info "[${team}] Dev-machine detected: use kb-sync-personas sync-worktrees ${team} instead."
       return 0
     fi
@@ -2439,10 +2470,9 @@ _deploy_devmachine_check() {
   local aitf_dir="$3"
 
   local primary_src="${aitf_dir}/${team}/personas/agents"
-  local devmachine_fallback="${devteam_root}/.claude/agents-master/${team}"
 
   if [ ! -d "$primary_src" ]; then
-    if [ -d "$devmachine_fallback" ]; then
+    if _dwp_devmachine_crew "$devteam_root" "$team"; then
       _info "[${team}] Dev-machine detected: use kb-sync-personas sync-worktrees ${team} instead."
       return 0
     fi
