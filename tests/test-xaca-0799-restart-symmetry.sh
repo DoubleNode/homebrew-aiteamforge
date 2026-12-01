@@ -643,15 +643,15 @@ _c17=$(mktemp -d)
 cat > "$_c17/team-paths.json" <<'EOF'
 {"schema_version": 2, "teams": {"academy": {"team_code": "ACA", "lcars_port": 8240}}}
 EOF
-_c17_fwd=$(AITEAMFORGE_CONFIG="$_c17/team-paths.json" aiteamforge_team_lcars_port ios 2>/dev/null || true)
+_c17_fwd=$(AITEAMFORGE_CONFIG="$_c17/team-paths.json" aiteamforge_team_lcars_port dns 2>/dev/null || true)
 _c17_map=$(AITEAMFORGE_CONFIG="$_c17/team-paths.json" aiteamforge_lcars_port_team_map 2>/dev/null || true)
 _c17_rev=$(AITEAMFORGE_CONFIG="$_c17/team-paths.json" \
              aiteamforge_team_for_lcars_port_in_map "$_c17_fwd" "$_c17_map" 2>/dev/null || true)
 if [ -z "$_c17_fwd" ]; then
-  test_fail "fixture invalid: 'ios' does not resolve forward, so nothing is being tested"
+  test_fail "fixture invalid: 'dns' does not resolve forward, so nothing is being tested"
 else
-  assert_equal "ios" "$_c17_rev" \
-    "forward resolved ios -> ${_c17_fwd} but the reverse map does not own that port" \
+  assert_equal "dns" "$_c17_rev" \
+    "forward resolved dns -> ${_c17_fwd} but the reverse map does not own that port" \
     && test_pass
 fi
 

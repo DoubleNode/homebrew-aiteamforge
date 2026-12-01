@@ -2423,8 +2423,18 @@ _connect_script_team_flags() {
 # instance that might legitimately be missing a template by mistake; an
 # unrecognised id NOT on this list still warns and counts exactly as before.
 _xaca0862_020_known_scoped_out_ids() {
+  # XACA-2015: retired team definitions (ids reserved, never re-materialized).
   cat <<'EOF'
 dns
+ios
+android
+firebase
+mainevent
+mainevent-dev-team
+mainevent-maineventapp-ios
+mainevent-maineventapp-android
+mainevent-maineventapp-functions
+mainevent-maineventwrapper-ios
 EOF
 }
 

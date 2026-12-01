@@ -243,10 +243,6 @@ _AITEAMFORGE_DEFAULT_TEAMS_DATA() {
     trap '' PIPE
     {
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "academy"      "${HOME}/dev-team/kanban"                                    "${HOME}/dev-team"                                          "8203"  "8200" "10"  "ACA"
-        # xaca-0139:allowed — MainEventApp-* are stable per-project repo directory names (not org branding); resolved via _org_prefix
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "ios"           "${_org_prefix}/MainEventApp-iOS/kanban"                    "${_org_prefix}/MainEventApp-iOS"                           "8260"  "8260" "10"  "IOS"
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "android"       "${_org_prefix}/MainEventApp-Android/kanban"                "${_org_prefix}/MainEventApp-Android"                       "8280"  "8280" "10"  "AND" # xaca-0139:allowed — justified survivor (backward-compat default, overridden by org resolver)
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "firebase"      "${_org_prefix}/MainEventApp-Functions/kanban"              "${_org_prefix}/MainEventApp-Functions"                     "8240"  "8240" "10"  "FIR" # xaca-0139:allowed — justified survivor (backward-compat default, overridden by org resolver)
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "command"       "${_org_prefix}/dev-team/kanban"                            "${_org_prefix}/dev-team"                                   "8234"  "8230" "10"  "CMD"
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "dns"           "${_shared_prefix}/DNSFramework/kanban"                     "${_shared_prefix}/DNSFramework"                            "8180"  "8180" "10"  "DNS"
         # ── Freelance — per-client/project entries (overlay-only, XACA-0628) ──
@@ -293,33 +289,11 @@ _AITEAMFORGE_DEFAULT_TEAMS_DATA() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "spacedock"     "${HOME}/.aiteamforge/spacedock/kanban"     "${HOME}/.aiteamforge/spacedock"     "8380"  "8380" "10" "SDK"
     # XACA-1713: richmond (AFC) — mirrors the Python seed row added by XACA-1676
     # (8620/10). Without it, install-team richmond fails TEMPLATE-UNREACHABLE.
+    # XACA-2015 (XACA-1802 P3): the ios/android/firebase/mainevent rows are
+    # RETIRED. Their ids, team codes and port bands stay RESERVED in the Python
+    # seed's RETIRED_TEAMS (kanban-hooks/aiteamforge_paths.py); kb-init-team
+    # refuses them. Their crews live on as theme packs (--series TNG/TOS/DS9/VOY).
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "richmond"      "${HOME}/richmond/kanban"                  "${HOME}/richmond"                  "8620"  "8620" "10" "AFC"
-        # Legacy alias kept for backward compatibility with pre-XACA-0139 installs.
-        # The "mainevent" team ID was used before the org plugin system existed; # xaca-0139:allowed — justified survivor (backward-compat default, overridden by org resolver)
-        # new installs use the "command" team or enable the primary org plugin.
-        # xaca-0139:allowed — "mainevent" is a registered legacy team slug (backward-compat alias, not user-facing org branding)
-        # NOTE (XACA-0463): mainevent moves from 8234 → 8400 to resolve collision with command (band 8230–8239).
-        # XACA-0727: mainevent is BOARD-LESS — kanban_dir/working_dir are the "null"
-        # sentinel (NOT empty: empty whitespace-delimited fields collapse under the
-        # IFS=$'\t' read parser and shift the port into the kanban_dir slot). "null"
-        # is the established absent-field sentinel here (see ports on lines above) and
-        # is treated as absent by the jq path. mainevent previously duplicated
-        # command's dev-team/kanban dir, so kb-* ops resolving team 'mainevent'
-        # derived a phantom mainevent-board.json and failed. 'command' is the
-        # operative kanban identity; mainevent persists only as a crew-launcher/port
-        # alias (LCARS 8400, team_code MEV).
-        # XACA-1161: lcars_port_range narrowed 10 -> 1 to match the canonical
-        # Python seed. XACA-0806 (2026-07-23) narrowed the bare board-less alias's
-        # band from [8400,8410) to [8400,8401) because the wider band OVERLAPPED
-        # the per-project band _TEMPLATE_PORT_BANDS["mainevent"] = (8401, 19) ->
-        # [8401,8420) — the same span written inclusively as [8401,8419] elsewhere
-        # — on ports 8401-8409, violating the team-id-contract "bands MUST NOT
-        # overlap" rule. That fix mirrored into share/kanban-hooks/aiteamforge_paths.py
-        # (tap commit 01700a93) but NOT into this file — sync-tap.sh writes only
-        # under $TAP/share/, and this table is tap-native. So every tap consumer has
-        # been carrying the pre-fix overlap ever since. A board-less alias binds
-        # exactly its one fixed port (8400) and is never dynamically allocated.
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "mainevent"     "null"                                                      "null"                                                      "8400"  "8400" "1"   "MEV"
         # XACA-1161 — this bare `medical` row is RECOMMENDED FOR REMOVAL but is
         # deliberately LEFT IN PLACE here; removing a row this tap already ships is
         # a separate, approval-gated change, not part of a value reconciliation.
