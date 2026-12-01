@@ -204,8 +204,8 @@ class TestRunPortCollisionFix(unittest.TestCase):
         """No changes when all ports are unique."""
         teams = {
             "academy":  {"lcars_port": 8203},
-            "ios":      {"lcars_port": 8260},
-            "android":  {"lcars_port": 8280},
+            "dns":      {"lcars_port": 8180},
+            "command":  {"lcars_port": 8230},
         }
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Path(tmpdir) / "team-paths.json"
@@ -231,11 +231,11 @@ class TestRunPortCollisionFix(unittest.TestCase):
     def test_fixes_duplicate_ports_makes_config_collision_free(self):
         """After _run_port_collision_fix(), a config with duplicate lcars_port
         values has all ports unique.  This is the core XACA-0557 requirement."""
-        # Write a config where academy and ios share port 8260.
+        # Write a config where academy and dns share port 8180.
         teams = {
-            "academy":  {"lcars_port": 8260},   # collision!
-            "ios":      {"lcars_port": 8260},   # collision!
-            "android":  {"lcars_port": 8280},
+            "academy":  {"lcars_port": 8180},   # collision!
+            "dns":      {"lcars_port": 8180},   # collision!
+            "command":  {"lcars_port": 8230},
         }
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Path(tmpdir) / "team-paths.json"
@@ -399,7 +399,7 @@ class TestKbTeamImportFixPorts(unittest.TestCase):
         # Write a clean (no-collision) team-paths.json in a temp dir.
         teams = {
             "academy":  {"lcars_port": 8203},
-            "ios":      {"lcars_port": 8260},
+            "dns":      {"lcars_port": 8180},
         }
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Path(tmpdir) / "team-paths.json"
@@ -452,9 +452,9 @@ class TestPortfixRunnerModule(unittest.TestCase):
         if not KB_PORT_FIX_PATH.exists():
             self.skipTest("kb-port-fix.py not found — dev tree required")  # pragma: no cover
         teams = {
-            "academy":  {"lcars_port": 8260},   # collision
-            "ios":      {"lcars_port": 8260},   # collision
-            "android":  {"lcars_port": 8280},
+            "academy":  {"lcars_port": 8180},   # collision
+            "dns":      {"lcars_port": 8180},   # collision
+            "command":  {"lcars_port": 8230},
         }
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = Path(tmpdir) / "team-paths.json"
