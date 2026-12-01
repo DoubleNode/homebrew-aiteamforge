@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1978: Harden kb-pr-monitor STALE_APPROVAL arm against false 13s (XACA-1978)
+- Tap files updated in this publish: `share/scripts/kb-pr-monitor`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1982: Board cache refuses torn reads under a repeated stat signature (XACA-1982)
 - Tap files updated in this publish: `share/lcars-ui/server.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2016 P4d - TNG/TOS/DS9/VOY crews move into their theme packs; fleet-monitor deploy ships packs (option B)

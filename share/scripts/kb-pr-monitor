@@ -34,6 +34,13 @@
 #                        not land — investigate, do not loop). A new head starts
 #                        a fresh window. An unreadable reviews fetch is never
 #                        stale. KBPM_NOW (epoch seconds) is a test-only clock.
+#                        (XACA-1978) A bot whose stale review is
+#                        CHANGES_REQUESTED (the RESPAWN-named gate, re-running
+#                        in full) gets KBPM_STALE_RESPAWN_MINUTES (default 150)
+#                        instead. A poll on the 9999 fail-closed cutoff skips
+#                        the arm, and a bot seen reviewing HEAD clears its
+#                        record. If a relaunched gate's session is still
+#                        running, let it finish instead of launching a second.
 #   23  ROUND_LIMIT      (XACA-1299-004) a bot submitted CHANGES_REQUESTED for
 #                        the >=4th time (KBPM_ROUND_LIMIT, env-overridable) on
 #                        this PR — TERMINAL, like BLOCKED: the monitor does NOT
@@ -1086,6 +1093,16 @@ KBPM_STALE_APPROVAL_MINUTES="${KBPM_STALE_APPROVAL_MINUTES:-60}"
 case "$KBPM_STALE_APPROVAL_MINUTES" in
     ''|*[!0-9]*|0|00|000) verdict USAGE_ERROR "KBPM_STALE_APPROVAL_MINUTES must be a positive whole number of minutes, got '$KBPM_STALE_APPROVAL_MINUTES'" ;;
 esac
+# XACA-1978-003: the window for a bot whose stale review is CHANGES_REQUESTED,
+# i.e. the gate a RESPAWN told the author to re-run IN FULL. Measured
+# 2026-11-30 over 239 bot reviews on 40 merged PRs: tester p95 26m, max 108m
+# (PR #1460); reviewer max 50m. 60m would fire 13 in the middle of such a run;
+# 150 = the observed max plus margin. An APPROVED-stale bot (never relaunched,
+# the XACA-1876 incidents) keeps KBPM_STALE_APPROVAL_MINUTES.
+KBPM_STALE_RESPAWN_MINUTES="${KBPM_STALE_RESPAWN_MINUTES:-150}"
+case "$KBPM_STALE_RESPAWN_MINUTES" in
+    ''|*[!0-9]*|0|00|000) verdict USAGE_ERROR "KBPM_STALE_RESPAWN_MINUTES must be a positive whole number of minutes, got '$KBPM_STALE_RESPAWN_MINUTES'" ;;
+esac
 
 command -v gh  >/dev/null 2>&1 || verdict USAGE_ERROR "gh CLI not found on PATH"
 command -v zsh >/dev/null 2>&1 || verdict USAGE_ERROR "zsh not found on PATH (kanban-helpers.sh is zsh-only)"
@@ -1492,7 +1509,6 @@ _kbpm_stale_arm() {
     # The poll's own clock read (top of the loop), not a second one: one
     # clock per poll keeps every gate in that poll on the same instant.
     _sa_now="${NOW:-$(_kbpm_now)}"
-    _sa_win=$((KBPM_STALE_APPROVAL_MINUTES * 60))
     _sa_t_status="unknown"; _sa_t_sha="-"; _sa_t_state="-"
     _sa_r_status="unknown"; _sa_r_sha="-"; _sa_r_state="-"
     while IFS=' ' read -r _sa_role _sa_st _sa_sha _sa_state; do
@@ -1503,11 +1519,23 @@ _kbpm_stale_arm() {
     done <<KBPM_STALE_SCAN_EOF
 $_sa_scan
 KBPM_STALE_SCAN_EOF
+    # XACA-1978-002: a bot seen reviewing HEAD clears its first-seen record
+    # for this head. Without this, two transient stale readings more than a
+    # window apart (e.g. two fail-open polls) on the same head combine into a
+    # false 13 even though the bot reviewed HEAD in between. Done BEFORE the
+    # "nothing stale" early return so a current bot is cleared even when the
+    # other one is not stale. `unknown`/`never` are not evidence: untouched.
+    for _sa_role in tester reviewer; do
+        if [ "$_sa_role" = "tester" ]; then _sa_st="$_sa_t_status"; else _sa_st="$_sa_r_status"; fi
+        [ "$_sa_st" = "current" ] || continue
+        _sa_file=$(_kbpm_stale_file "$HEAD_SHA" "$_sa_role") || continue
+        command rm -f "$_sa_file" 2>/dev/null
+    done
     if [ "$_sa_t_status" != "stale" ] && [ "$_sa_r_status" != "stale" ]; then
         return 0
     fi
 
-    _sa_expired=""; _sa_persisted=""
+    _sa_expired=""; _sa_persisted=""; _sa_persist_min=0; _sa_expire_min=0
     for _sa_role in tester reviewer; do
         if [ "$_sa_role" = "tester" ]; then
             _sa_st="$_sa_t_status"; _sa_sha="$_sa_t_sha"; _sa_state="$_sa_t_state"
@@ -1515,6 +1543,14 @@ KBPM_STALE_SCAN_EOF
             _sa_st="$_sa_r_status"; _sa_sha="$_sa_r_sha"; _sa_state="$_sa_r_state"
         fi
         [ "$_sa_st" = "stale" ] || continue
+        # XACA-1978-003: per-bot window. CHANGES_REQUESTED = the RESPAWN-named
+        # gate, re-running in full; it gets the longer measured window.
+        if [ "$_sa_state" = "CHANGES_REQUESTED" ]; then
+            _sa_min="$KBPM_STALE_RESPAWN_MINUTES"
+        else
+            _sa_min="$KBPM_STALE_APPROVAL_MINUTES"
+        fi
+        _sa_win=$((_sa_min * 60))
         _sa_file=$(_kbpm_stale_file "$HEAD_SHA" "$_sa_role") \
             || verdict BLOCKED "cannot key the stale-approval state for head '$HEAD_SHA' (not a git object id)"
         if ! mkdir -p "$(_kbpm_stale_dir)" 2>/dev/null; then
@@ -1536,11 +1572,13 @@ KBPM_STALE_SCAN_EOF
         if [ -n "$_sa_emitted" ]; then
             if [ $((_sa_now - _sa_emitted)) -ge "$_sa_win" ]; then
                 _sa_persisted="$_sa_persisted${_sa_persisted:+,}$_sa_role"
+                [ "$_sa_min" -gt "$_sa_persist_min" ] && _sa_persist_min="$_sa_min"
             else
                 printf '%s\n' "! stale approval: STALE_APPROVAL already emitted for the $_sa_role bot on $HEAD_SHA; waiting $(( (_sa_win - (_sa_now - _sa_emitted) + 59) / 60 )) more min for its review on HEAD."
             fi
         elif [ $((_sa_now - _sa_first)) -ge "$_sa_win" ]; then
             _sa_expired="$_sa_expired${_sa_expired:+,}$_sa_role"
+            [ "$_sa_min" -gt "$_sa_expire_min" ] && _sa_expire_min="$_sa_min"
             printf '%s %s\n' "$_sa_first" "$_sa_now" > "$_sa_file" 2>/dev/null \
                 || printf '%s\n' "! could not record the STALE_APPROVAL emission in $_sa_file — the second-expiry BLOCKED cannot fire for it."
         else
@@ -1549,7 +1587,7 @@ KBPM_STALE_SCAN_EOF
     done
 
     if [ -n "$_sa_persisted" ]; then
-        verdict BLOCKED "stale_approval_persisted: stale_bots=$_sa_persisted still have no review on HEAD $HEAD_SHA a full ${KBPM_STALE_APPROVAL_MINUTES}-minute window after STALE_APPROVAL was emitted — the relaunch did not land; check the gate session, do not loop"
+        verdict BLOCKED "stale_approval_persisted: stale_bots=$_sa_persisted still have no review on HEAD $HEAD_SHA a full ${_sa_persist_min}-minute window after STALE_APPROVAL was emitted — the relaunch did not land; check the gate session, do not loop"
     fi
     if [ -n "$_sa_expired" ]; then
         _sa_tm=$(_kbpm_stale_mode "$_sa_t_status" "$_sa_t_sha" "$_sa_t_state")
@@ -1565,8 +1603,8 @@ KBPM_STALE_SCAN_EOF
             case "$_sa_rm" in delta:*) _sa_c="kb-run-review $ITEM_ID --delta ${_sa_rm#delta:} --yes" ;; *) _sa_c="kb-run-review $ITEM_ID --yes" ;; esac
             _sa_cmds="$_sa_cmds${_sa_cmds:+; }$_sa_c" ;;
         esac
-        printf '%s\n' "x stale approval: $_sa_expired has no review on HEAD $HEAD_SHA after ${KBPM_STALE_APPROVAL_MINUTES} min. No fix push needed — re-launch: $_sa_cmds"
-        verdict STALE_APPROVAL "stale_bots=$_sa_expired head=$HEAD_SHA tester_mode=$_sa_tm reviewer_mode=$_sa_rm tester_last=$_sa_t_state@$_sa_t_sha reviewer_last=$_sa_r_state@$_sa_r_sha window=${KBPM_STALE_APPROVAL_MINUTES}m; relaunch: $_sa_cmds"
+        printf '%s\n' "x stale approval: $_sa_expired has no review on HEAD $HEAD_SHA after ${_sa_expire_min} min. No fix push needed — re-launch: $_sa_cmds (if that gate's session is still running, let it finish instead of launching a second one)"
+        verdict STALE_APPROVAL "stale_bots=$_sa_expired head=$HEAD_SHA tester_mode=$_sa_tm reviewer_mode=$_sa_rm tester_last=$_sa_t_state@$_sa_t_sha reviewer_last=$_sa_r_state@$_sa_r_sha window=${_sa_expire_min}m; relaunch: $_sa_cmds (if that gate's session is still running, let it finish instead of launching a second one)"
     fi
     return 0
 }
@@ -1831,7 +1869,15 @@ while true; do
     if [ "$TEST_OK" != "true" ] || [ "$REVIEW_OK" != "true" ]; then
         # XACA-1876: a gate whose only review is on an older commit must not
         # wait silently to MAX_HOURS (may exit STALE_APPROVAL / BLOCKED).
-        _kbpm_stale_arm
+        # XACA-1978-001: NOT on a fail-closed poll. The 9999 sentinel cutoff
+        # (committer date / base_ref_changed unreadable) makes every review
+        # fail `submitted_at > cutoff`, so a bot that reviewed HEAD reads as
+        # stale and would seed a first-seen record. The gates are already
+        # closed for this poll; the arm has nothing trustworthy to judge.
+        case "$EFFECTIVE_CUTOFF" in
+            9999-*) printf '%s\n' "! stale approval: skipped this poll (fail-closed cutoff)." ;;
+            *)      _kbpm_stale_arm ;;
+        esac
         repoll_or_block "$POLL_SECONDS" "gates not yet satisfied (TEST=$TEST_OK REVIEW=$REVIEW_OK) on head $HEAD_SHA"
         continue
     fi
