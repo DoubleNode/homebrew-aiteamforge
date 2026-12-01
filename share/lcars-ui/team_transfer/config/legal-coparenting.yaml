@@ -18,7 +18,7 @@ home_relative_root: "legal/coparenting"
 product_dir: "legal"
 # personas: this team's actual persona set (knowledge DIRECTORY names, since
 # domain_knowledge globs ~/knowledge*/agents/<persona>/). Required key -- absent
-# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/agents-master/legal/ (6 personas); dirs resolve under ~/knowledge-local/agents/ (XACA-0754 PII isolation).
+# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/themes-master/leg/agents/ (6 personas, deployed under their legacy legal_* names; moved from agents-master/legal/ by XACA-2016 P4e); dirs resolve under ~/knowledge-local/agents/ (XACA-0754 PII isolation).
 personas:
   - "advocate"
   - "casemanager"

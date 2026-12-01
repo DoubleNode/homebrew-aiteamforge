@@ -29,7 +29,8 @@ home_relative_root: ""
 # product assets (personas, scripts, terminals).
 product_dir: "command"
 # personas: knowledge DIRECTORY names (domain_knowledge globs
-# ~/knowledge*/agents/<persona>/). Source of truth: .claude/agents-master/command/.
+# ~/knowledge*/agents/<persona>/). Source of truth: .claude/themes-master/cmd/agents/ (deployed under their
+# legacy command_* names; moved from agents-master/command/ by XACA-2016 P4e).
 personas:
   - "janeway"
   - "nechayev"

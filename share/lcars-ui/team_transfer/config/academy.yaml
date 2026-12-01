@@ -16,7 +16,8 @@ home_relative_root: "dev-team"
 product_dir: "academy"
 # personas: this team's actual persona set (knowledge DIRECTORY names, since
 # domain_knowledge globs ~/knowledge*/agents/<persona>/). Required key -- absent
-# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/agents-master/academy/ (5 personas).
+# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/themes-master/aca/agents/ (5 personas, deployed
+# under their legacy academy_* names; moved from agents-master/academy/ by XACA-2016 P4e).
 personas:
   - "emh"
   - "lal"

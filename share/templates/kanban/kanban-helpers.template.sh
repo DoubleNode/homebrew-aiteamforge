@@ -40319,7 +40319,7 @@ _kb_register_team() {
 
     # Extract team metadata (exclude workflow columns like backlog, ready, inProgress, etc.)
     local team_metadata
-    team_metadata=$(jq '{team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals}' "$board_file" 2>/dev/null)
+    team_metadata=$(jq '{team, teamName, subtitle, ship, series, organization, orgColor, kanbanDir, fleetMonitorUrl, terminals, theme}' "$board_file" 2>/dev/null)
 
     if [ -z "$team_metadata" ]; then
         return  # Failed to extract metadata

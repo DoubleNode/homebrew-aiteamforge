@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2016 P4d-1 theme-pack retirements and P4 review follow-ups
+- Tap files updated in this publish: `share/lcars-ui/team_transfer/config/academy.yaml`,`share/lcars-ui/team_transfer/config/command.yaml` `share/lcars-ui/team_transfer/config/dns.yaml`,`share/lcars-ui/team_transfer/config/finance.yaml` `share/lcars-ui/team_transfer/config/legal-coparenting.yaml`,`share/lcars-ui/team_transfer/config/medical-general.yaml` `share/teams/dns.conf`,`share/teams/richmond.conf` (+4 more). Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.33] - 2026-11-30
 - XACA-1978: Harden kb-pr-monitor STALE_APPROVAL arm against false 13s (XACA-1978)
