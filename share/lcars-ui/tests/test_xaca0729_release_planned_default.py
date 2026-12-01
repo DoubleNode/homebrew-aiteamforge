@@ -150,6 +150,9 @@ def _run_create(default_environments, platforms=None):
 # Section A — handle_create_release initial environment derivation (XACA-0729)
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestHandleCreateReleasePlannedDerivation(unittest.TestCase):
     """
     handle_create_release must seed platforms at PLANNED whenever the board's

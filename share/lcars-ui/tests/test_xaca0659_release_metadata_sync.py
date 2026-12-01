@@ -147,6 +147,9 @@ def _make_release(
 # GAP A: _sync_release_metadata_to_manifest — unit tests for the helper
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestSyncReleaseMetadataToManifest(unittest.TestCase):
     """
     Unit tests for _sync_release_metadata_to_manifest().
@@ -809,6 +812,9 @@ class TestBuildNumberIntegerValidation(unittest.TestCase):
 #                     matches what handle_update_release sends to the server
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestManifestSyncPayloadMatchesServerRecord(unittest.TestCase):
     """
     End-to-end assertion: after handle_update_release patches ios platform

@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1809: Remove Main Event fallbacks from lcars-ui/server.py; unknown teams fail clearly (XACA-1809)
+- Tap files updated in this publish: `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_server.py` `share/lcars-ui/tests/test_xaca0659_release_metadata_sync.py`,`share/lcars-ui/tests/test_xaca0729_release_planned_default.py` `share/lcars-ui/tests/test_xaca1809_no_main_event_fallbacks.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2015 retire the iOS/Android/Firebase/Main Event team definitions (ids reserved, packs stay selectable)
 - Tap files updated in this publish: `fleet-monitor/server/server.js`,`share/kanban-hooks/aiteamforge_paths.py` `share/kanban-hooks/board_settings.json`,`share/kanban-hooks/test_aiteamforge_paths.py` `share/kanban-hooks/test_board_settings_1083.py`,`share/kanban-hooks/test_retired_teams_parity.py` `share/lcars-ui/config/android/calendar-config.json`,`share/lcars-ui/config/firebase/calendar-config.json` (+193 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1804: Make the Command team reusable - one-command re-provision with the clean CMD theme (XACA-1804)

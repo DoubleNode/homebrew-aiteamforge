@@ -385,18 +385,40 @@ except ImportError as e:
 DEFAULT_PORT = 8080
 BACKUP_DIR = Path.home() / "aiteamforge-backups" / "kanban"
 
+class UnknownTeamKanbanDirError(KeyError):
+    """XACA-1809: a team has no resolvable kanban dir (not in TEAM_KANBAN_DIRS
+    and no FREELANCE_/LEGAL_PROJECT_DIR override). Raised instead of falling
+    back to another team's or a client's directory."""
+
+    def __init__(self, team, subdir=None):
+        self.team = team
+        self.subdir = subdir
+        super().__init__(team)
+
+    def __str__(self):
+        return (f"team {self.team!r} has no registered kanban dir "
+                f"(not in TEAM_KANBAN_DIRS; cannot resolve {self.subdir!r}) - "
+                f"register it in team-paths.json or set its *_PROJECT_DIR")
+
+
 # Distributed kanban directories — loaded from aiteamforge_paths (XACA-0168).
 # Build a dict from the shared module so existing code using TEAM_KANBAN_DIRS[team]
 # continues to work without change.
 def _hardcoded_team_kanban_dirs() -> dict:
-    """Baked-in team paths (kept in sync with aiteamforge_paths.DEFAULT_TEAMS)."""
+    """Baked-in team paths: the aiteamforge_paths-unavailable fallback ONLY.
+
+    A deliberate SUBSET of aiteamforge_paths.DEFAULT_TEAMS, not a mirror.
+    XACA-1809: client-specific team dirs do not belong in fleet code
+    (XACA-1799), so the retired ios/android/firebase teams (XACA-2015 /
+    XACA-1802, reserved in aiteamforge_paths.RETIRED_TEAMS) and 'command'
+    (whose kanban dir is per-install; XACA-1804) are absent. They resolve
+    through the registry (PRIORITY 1 in _get_team_kanban_subdir) or not at
+    all - an unresolvable team fails clearly rather than landing in a
+    client directory.
+    """
     _home = Path.home()
     return {
         "academy": _home / "dev-team" / "kanban",
-        "ios": Path("/Users/Shared/Development/Main Event/MainEventApp-iOS/kanban"),
-        "android": Path("/Users/Shared/Development/Main Event/MainEventApp-Android/kanban"),
-        "firebase": Path("/Users/Shared/Development/Main Event/MainEventApp-Functions/kanban"),
-        "command": Path("/Users/Shared/Development/Main Event/dev-team/kanban"),
         "dns": Path("/Users/Shared/Development/DNSFramework/kanban"),
         # Freelance per-client/project slugs (freelance-<client>-<project>) live
         # ONLY in the per-machine overlay (~/.aiteamforge/team-paths.json) as of
@@ -1810,7 +1832,7 @@ def _resolve_team_repo_root(team):
     """Team's git work-tree root, or None.
 
     XACA-1477: resolved by aiteamforge_paths.get_team_repo_root, which looks INSIDE container-layout
-    working dirs (MainEventApp-iOS/DEV, <Client>/Android/develop) instead of returning the non-git
+    working dirs (<Client>/iOS/DEV, <Client>/Android/develop) instead of returning the non-git
     container. A REGISTERED team whose repo cannot be resolved returns None with its reason recorded;
     it never reaches the fallback below. The fallback (kanban dir's parent) is unchanged and serves
     only teams the registry does not know.
@@ -8849,13 +8871,20 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         """Get team-specific kanban subdirectory (releases, epics, etc.)
 
         Team naming conventions:
-        - Static teams: ios, android, firebase, academy, command, dns
+        - Registered teams: anything in TEAM_KANBAN_DIRS (academy, command, dns, ...)
         - Freelance: freelance-{clientId}-{projectId} (REQUIRED format, e.g., freelance-acme-workstats)
         - Legal: legal-{projectId} (REQUIRED format, e.g., legal-coparenting)
-        - MainEvent floaters: mainevent-{projectId} (project-specific)
 
         Note: There is NEVER a standalone "freelance" or "legal" team - they MUST include
         their respective IDs. Freelance teams ALWAYS have clientId AND projectId.
+
+        XACA-1809: there is no catch-all fallback any more. A team that is
+        neither registered nor covered by its FREELANCE_/LEGAL_PROJECT_DIR
+        override raises UnknownTeamKanbanDirError instead of silently landing
+        in academy's (or a client's) kanban dir. That includes the retired
+        ios/android/firebase/mainevent-* ids (XACA-2015). Every caller is a
+        release-manifest path inside an HTTP handler that already turns an
+        exception into an error response.
 
         Args:
             team: Team identifier following the conventions above
@@ -8863,62 +8892,27 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
 
         Returns:
             Path to team's kanban subdirectory
+
+        Raises:
+            UnknownTeamKanbanDirError: the team does not resolve to a kanban dir
         """
-        main_event_base = Path("/Users/Shared/Development/Main Event")
-
-        # Static team base paths (Main Event platform teams and infrastructure)
-        # XACA-1069: spacedock is deliberately NOT added here, matching the
-        # existing precedent of finance-personal/legal-coparenting/
-        # medical-general (also absent). This dict is only reached at
-        # PRIORITY 3, below, for a team NOT already resolved by
-        # TEAM_KANBAN_DIRS at PRIORITY 1 — and spacedock IS in
-        # TEAM_KANBAN_DIRS (via _hardcoded_team_kanban_dirs() above, or
-        # dynamically once XACA-1068 registers it in DEFAULT_TEAMS), so
-        # PRIORITY 1 always wins for it first. Adding it here would be dead
-        # code with no reachable caller.
-        team_base_paths = {
-            'academy': Path.home() / "dev-team" / "kanban",
-            'ios': main_event_base / "MainEventApp-iOS" / "DEV" / "dev-team" / "kanban",
-            'android': main_event_base / "MainEventApp-Android" / "develop" / "dev-team" / "kanban",
-            'firebase': main_event_base / "MainEventApp-Functions" / "develop" / "dev-team" / "kanban",
-            'command': main_event_base / "dev-team" / "kanban",
-            'dns': Path("/Users/Shared/Development/DNSFramework") / "dev-team" / "kanban",
-        }
-
         # PRIORITY 1: Use canonical TEAM_KANBAN_DIRS mapping (source of truth)
         # This ensures consistency between get_board_file() and subdirectory paths
         if team in TEAM_KANBAN_DIRS:
             return TEAM_KANBAN_DIRS[team] / subdir
 
-        # PRIORITY 2: Check environment variables for dynamic project directories
-        # Handle freelance teams (REQUIRED format: freelance-{clientId}-{projectId})
-        if team and team.startswith('freelance-'):
-            project_dir = os.environ.get('FREELANCE_PROJECT_DIR')
-            if project_dir:
-                return Path(project_dir) / "kanban" / subdir
-            # Unknown freelance team - warn and fallback
-            print(f"[LCARS] Warning: Unknown freelance team '{team}' - not in TEAM_KANBAN_DIRS")
-            return team_base_paths['academy'] / subdir
+        # PRIORITY 2: environment overrides for dynamic project directories
+        # (freelance-{clientId}-{projectId}, legal-{projectId}).
+        for prefix, env_var in (('freelance-', 'FREELANCE_PROJECT_DIR'),
+                                ('legal-', 'LEGAL_PROJECT_DIR')):
+            if team and team.startswith(prefix):
+                project_dir = os.environ.get(env_var)
+                if project_dir:
+                    return Path(project_dir) / "kanban" / subdir
+                break
 
-        # Handle legal teams (REQUIRED format: legal-{projectId})
-        if team and team.startswith('legal-'):
-            project_dir = os.environ.get('LEGAL_PROJECT_DIR')
-            if project_dir:
-                return Path(project_dir) / "kanban" / subdir
-            # Unknown legal team - warn and fallback
-            print(f"[LCARS] Warning: Unknown legal team '{team}' - not in TEAM_KANBAN_DIRS")
-            return team_base_paths['academy'] / subdir
-
-        # Handle mainevent floater teams (format: mainevent-{projectId})
-        if team and team.startswith('mainevent-'):
-            project_dir = os.environ.get('MAINEVENT_PROJECT_DIR')
-            if project_dir:
-                return Path(project_dir) / "kanban" / subdir
-            # Fallback to Main Event base directory
-            return main_event_base / "dev-team" / "kanban" / subdir
-
-        # PRIORITY 3: Use static team_base_paths for known teams
-        return team_base_paths.get(team, team_base_paths['academy']) / subdir
+        # No fallback: fail clearly (XACA-1809).
+        raise UnknownTeamKanbanDirError(team, subdir)
 
     def _get_releases_dir_for_team(self, team):
         """Get team-specific releases directory"""
@@ -8931,31 +8925,24 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     def _extract_team_from_release_id(self, release_id):
         """Extract team from release ID
 
-        Release ID formats:
-        - REL-IOS-2026-Q1-001 → ios
-        - REL-AND-2026-Q1-001 → android
-        - REL-FB-2026-Q1-001 → firebase
-        - REL-2026-Q1-001 → Check manifest for team (legacy format)
+        Always returns None: no release-id format carries a team any more.
+        _generate_release_id produces REL-{year}-Q{n}-{seq}, and every caller
+        falls back to the manifest's `team` or LCARS_TEAM.
+
+        XACA-1809: the platform-coded REL-IOS-/REL-AND-/REL-FB- ids used to
+        map to the ios/android/firebase teams. Those teams are retired
+        (XACA-2015), and no registered board holds such a release (checked
+        2026-12-01), so the ids are deliberately left UNMAPPED. Mapping them
+        to a retired team would only route the request to a kanban dir that
+        no longer resolves. The hook is kept, so the 5 call sites keep their
+        `team or LCARS_TEAM` shape.
 
         Args:
             release_id: Release identifier
 
         Returns:
-            Team identifier or None if cannot be determined
+            None
         """
-        parts = release_id.split('-')
-
-        # New format: REL-PLATFORM-YEAR-QUARTER-ID
-        if len(parts) >= 5 and parts[1].upper() in ('IOS', 'AND', 'FB'):
-            platform_code = parts[1].upper()
-            if platform_code == 'IOS':
-                return 'ios'
-            elif platform_code == 'AND':
-                return 'android'
-            elif platform_code == 'FB':
-                return 'firebase'
-
-        # Legacy format: REL-YEAR-QUARTER-ID (need to check manifest)
         return None
 
     def _get_release_manifest_path(self, release_id, team=None):

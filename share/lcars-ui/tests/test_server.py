@@ -1841,6 +1841,9 @@ class TestServeEpicsListCompletedCount(unittest.TestCase):
 # Tests: handle_create_release tags validation (XACA-0209 parity with epics)
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestHandleCreateReleaseTagsValidation(unittest.TestCase):
     """handle_create_release must filter non-string / blank entries from tags."""
 
@@ -2295,6 +2298,9 @@ class TestHandlePromoteRelease(unittest.TestCase):
 # Tests: handle_create_release default environment — XACA-0238
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestHandleCreateReleaseDefaultEnvironment(unittest.TestCase):
     """New releases must initialize platforms at PLANNED, not DEV."""
 
@@ -2694,6 +2700,9 @@ class TestStripLabelPrefix(unittest.TestCase):
 # Tests: _strip_label_prefix wired into handle_create_release — XACA-0453
 # ---------------------------------------------------------------------------
 
+# XACA-1809: _get_team_kanban_subdir no longer falls back to academy for an unset/unknown
+# LCARS_TEAM (it raises), so pin a registered team for these release-manifest paths.
+@patch.object(server, "LCARS_TEAM", "academy")
 class TestHandleCreateReleaseStripLabelPrefix(unittest.TestCase):
     """handle_create_release must strip shortTitle prefix from name before persisting."""
 
