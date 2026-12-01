@@ -20,14 +20,19 @@
 #   --kanban-dir <path>    Absolute path to kanban directory (required)
 #   --working-dir <path>   Absolute path to working/project dir (default: parent of kanban-dir)
 #   --series <SERIES>      Star Trek series for crew config: ENT|TNG|DS9|TOS|LD|VOY|MED|LEG|FER|SDK|SNW|AFC|ACA|CMD
-#                          (default: ENT; case-insensitive). Subtitle, location
+#                          (default: the pack the team already resolves to, i.e.
+#                          its board theme, else the pack whose legacy
+#                          team_prefix matches, e.g. command -> CMD; else ENT.
+#                          Case-insensitive.) Subtitle, location
 #                          and crew come from the series theme pack's pack.json
 #                          when one is found, else from the built-in tables.
-#                          When given, the new board is bound to the pack:
+#                          When given explicitly, the new board is bound to the pack:
 #                          board `theme` = {"series", "appliedAt", "previous"}
 #                          (XACA-1802 contract 3.3; kb-theme re-themes later).
 #   --asset-dir <dir>      Asset dir family name for image serving (default: derived from team-id)
-#   --lcars-port <port>    Explicit port number (default: auto-computed via port band)
+#   --lcars-port <port>    Explicit port number (default: a known team's own fixed
+#                          port when no --port-band-* flag is given, else
+#                          auto-computed in the port band)
 #   --port-band-base <N>   Port band base for auto-compute (default: 8500 for freelance, else 8600)
 #   --port-band-range <N>  Port band size (default: 100, or the known team's own range)
 #   --dry-run              Print all changes without applying any (exit 0)
@@ -390,6 +395,13 @@ PORT_BAND_BASE=""
 # XACA-1804: empty = not given; _derive_defaults fills the team's own
 # DEFAULT_TEAMS range for a known team, else 100.
 PORT_BAND_RANGE=""
+# XACA-1804-012: 1 = --port-band-base or --port-band-range was given.
+PORT_BAND_EXPLICIT=0
+# XACA-1804-011: 1 = no --series was given and SERIES was taken from the
+# team's resolved theme pack (_series_for_team). It sets the crew only: the
+# board theme stays unbound (XACA-2016: only an explicit --series binds), and
+# an unbound board resolves to the same pack through the legacy map anyway.
+SERIES_DEFAULTED=0
 DRY_RUN=0
 CHECK_ONLY=0
 NON_INTERACTIVE=0
@@ -428,8 +440,10 @@ while [[ $# -gt 0 ]]; do
                             SERIES_EXPLICIT=1;                               shift 2 ;;
         --asset-dir)        ASSET_DIR="${2:?--asset-dir requires a value}";  shift 2 ;;
         --lcars-port)       LCARS_PORT="${2:?--lcars-port requires a value}"; shift 2 ;;
-        --port-band-base)   PORT_BAND_BASE="${2:?--port-band-base requires a value}"; shift 2 ;;
-        --port-band-range)  PORT_BAND_RANGE="${2:?--port-band-range requires a value}"; shift 2 ;;
+        --port-band-base)   PORT_BAND_BASE="${2:?--port-band-base requires a value}"
+                            PORT_BAND_EXPLICIT=1;                            shift 2 ;;
+        --port-band-range)  PORT_BAND_RANGE="${2:?--port-band-range requires a value}"
+                            PORT_BAND_EXPLICIT=1;                            shift 2 ;;
         --dry-run)          DRY_RUN=1;          shift ;;
         --check-only)       CHECK_ONLY=1;       shift ;;
         --non-interactive)  NON_INTERACTIVE=1;  shift ;;
@@ -720,7 +734,11 @@ _derive_defaults() {
             _kn_val="$(_default_teams_field "$TEAM_ID" lcars_port_range)"
             [[ "$_kn_val" =~ ^[0-9]+$ ]] && PORT_BAND_RANGE="$_kn_val"
         fi
-        if [[ -z "$LCARS_PORT" ]]; then
+        # XACA-1804-012: the fixed port belongs to the team's OWN band, so it
+        # is inherited only when no band flag was given. With an explicit
+        # --port-band-base/--port-band-range, the port is allocated inside
+        # that band instead (8234 could otherwise land outside it).
+        if [[ -z "$LCARS_PORT" && "$PORT_BAND_EXPLICIT" -eq 0 ]]; then
             _kn_val="$(_default_teams_field "$TEAM_ID" lcars_port)"
             [[ "$_kn_val" =~ ^[0-9]+$ ]] && LCARS_PORT="$_kn_val"
         fi
@@ -846,6 +864,44 @@ elif field == "active":
     print(series)
 else:
     sys.exit(1)
+PYEOF
+}
+
+# _series_for_team <TEAM_ID> <BOARD_PATH>
+# XACA-1804-011: print the series TEAM_ID already wears by the same rule
+# kb-theme uses (theme_packs.resolve_theme: board theme.series > legacy
+# team_prefix map), and return 0 only when it names an ACTIVE pack. Used when
+# --series is omitted, so a re-provision (e.g. the command-startup kb-guard
+# "initialize now?" path, which passes no --series) writes the crew the team's
+# LCARS will show (command -> CMD) instead of the ENT default. Prints nothing
+# and returns 1 on any miss, leaving the ENT default in place.
+_series_for_team() {
+    local team="$1" board="$2" tp roots="" r
+    [[ "${KB_INIT_TEAM_NO_PACKS:-0}" == "1" ]] && return 1
+    tp="$(_theme_packs_py)" || return 1
+    for r in "${DEV_TEAM_ROOT}/.claude/themes-master" \
+             "${AITEAMFORGE_HOME:+${AITEAMFORGE_HOME}/share/themes}" \
+             "${AITEAMFORGE_DIR:+${AITEAMFORGE_DIR}/share/themes}"; do
+        [[ -n "$r" && -d "$r" ]] && roots="${roots:+${roots}:}${r}"
+    done
+    python3 - "$tp" "$team" "$board" "$roots" 2>/dev/null <<'PYEOF'
+import importlib.util
+import sys
+from pathlib import Path
+
+tp, team, board, roots = sys.argv[1:5]
+try:
+    spec = importlib.util.spec_from_file_location("theme_packs", tp)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    packs = mod.load_packs(mod.pack_roots(roots or None))
+    series = mod.resolve_theme(team, Path(board) if board else None, None, packs)
+except Exception:
+    sys.exit(1)
+hit = packs.get(series) if series else None
+if not hit or hit[1].get("status") != "active":
+    sys.exit(1)
+print(series)
 PYEOF
 }
 
@@ -2486,6 +2542,19 @@ print(get_team_code('${TEAM_ID}'))
 
     _derive_defaults
 
+    # XACA-1804-011: no --series -> wear the series the team already resolves
+    # to (board theme, else the pack whose legacy team_prefix matches), so the
+    # crew written here matches what kb-theme/LCARS show for the team.
+    if [[ "$SERIES_EXPLICIT" -eq 0 ]]; then
+        local _resolved_series
+        _resolved_series="$(_series_for_team "$TEAM_ID" "${KANBAN_DIR}/${TEAM_ID}-board.json")" || _resolved_series=""
+        if [[ -n "$_resolved_series" ]]; then
+            SERIES="$_resolved_series"
+            SERIES_DEFAULTED=1
+            _info "No --series given: using ${SERIES}, the theme pack team '${TEAM_ID}' resolves to"
+        fi
+    fi
+
     # --check-only mode
     if [[ "$CHECK_ONLY" -eq 1 ]]; then
         _run_check_only
@@ -2515,7 +2584,7 @@ print(get_team_code('${TEAM_ID}'))
             _warn "Team '${TEAM_ID}' already exists in DEFAULT_TEAMS — treating as idempotent re-run"
             # XACA-1804: without --series the crew (agent tiers, AMB session
             # map) is the ENT default, not the team's own theme pack.
-            if [[ "$SERIES_EXPLICIT" -eq 0 ]]; then
+            if [[ "$SERIES_EXPLICIT" -eq 0 && "$SERIES_DEFAULTED" -eq 0 ]]; then
                 _warn "No --series given: crew defaults to ${SERIES}. Re-provisioning a known team? Pass its theme, e.g. --series CMD for command."
             fi
         fi
