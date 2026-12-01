@@ -3967,7 +3967,8 @@ def _cached_board(path):
 
     Keyed on str(path) with a (mtime_ns, size, inode) stat signature taken
     BEFORE the parse and again AFTER it. The result is stored only if the two
-    signatures are equal, so a torn read of an in-place writer
+    signatures are equal AND the bytes parsed are exactly the file's size at open
+    (XACA-1982: the signature can recur mid-read), so a torn read of an in-place writer
     (handle_resolve_calendar_conflict truncates + rewrites) is returned to the
     caller uncached instead of poisoning the cache. The global lock is never
     held during the parse, so a slow parse of one team's board never blocks
@@ -4003,7 +4004,7 @@ def _cached_board(path):
         # digest. Sampled after the read, a same-tick write between the read
         # and the check could be shed unverified (PR #1035 review).
         aged = time.time_ns() - sig[0] >= _BOARD_CACHE_RACY_NS
-        with open(path, 'r', encoding='utf-8') as f:
+        with open(path, 'r', encoding='utf-8', newline='') as f:
             if _board_digest(f.read()) == digest:
                 # Verified with the window already closed: shed the digest so
                 # later hits go back to stat-only instead of re-hashing.
@@ -4014,23 +4015,38 @@ def _cached_board(path):
                 return entry[1]
     with _BOARD_CACHE_LOCK:
         _BOARD_CACHE_STATS["misses"] += 1
-    with open(path, 'r', encoding='utf-8') as f:
+    # Racy is judged when the read STARTS (git's racy rule, as for "aged"
+    # above): a slow parse must not age a fresh file out of the window.
+    racy = time.time_ns() - sig[0] < _BOARD_CACHE_RACY_NS
+    # newline='' keeps the bytes untranslated, so len(text) in UTF-8 is the
+    # number of bytes read and the digest matches the hit path's.
+    with open(path, 'r', encoding='utf-8', newline='') as f:
+        size_at_open = os.fstat(f.fileno()).st_size
         text = f.read()
     data = json.load(io.StringIO(text))
     try:
         sig_after = _board_stat_sig(path)
     except OSError:
         sig_after = None
-    racy_digest = None
-    if time.time_ns() - sig[0] < _BOARD_CACHE_RACY_NS:
-        racy_digest = _board_digest(text)
+    racy_digest = _board_digest(text) if racy else None
+    # XACA-1982: equal signatures before and after the parse do NOT prove the
+    # file was untouched in between. An in-place writer passes through
+    # size 0 on every truncate, and Linux stamps mtime from a coarse clock,
+    # so (mtime, 0, ino) can recur within one tick (ABA) while the read in
+    # between stitched two versions together. So the bytes parsed must also
+    # be exactly the file's size when it was opened: a read stitched from two
+    # versions ends at the LATER version's EOF, so its length is the later
+    # size, not the size the file had before the read began. (A same-size
+    # tear is never re-served either: its racy digest matches no real file.)
+    whole = len(text.encode('utf-8')) == size_at_open
     if sig_after == sig:
-        with _BOARD_CACHE_LOCK:
-            _BOARD_CACHE[key] = (sig, data) + (racy_digest,)
-    else:
-        with _BOARD_CACHE_LOCK:
-            _BOARD_CACHE.pop(key, None)
-            _BOARD_CACHE_STATS["uncached"] += 1
+        if whole:
+            with _BOARD_CACHE_LOCK:
+                _BOARD_CACHE[key] = (sig, data) + (racy_digest,)
+            return data
+    with _BOARD_CACHE_LOCK:
+        _BOARD_CACHE.pop(key, None)
+        _BOARD_CACHE_STATS["uncached"] += 1
     return data
 
 
