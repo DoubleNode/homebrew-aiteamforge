@@ -8,7 +8,12 @@
 #
 # OPTIONS
 #   --team-id <id>         Team identifier, e.g. freelance-acme-ios (required)
-#   --team-code <CODE>     3-letter code, e.g. FAI (required; must be globally unique)
+#   --team-code <CODE>     3-letter code, e.g. FAI (required for a new team; must be
+#                          globally unique). A team already in DEFAULT_TEAMS (e.g.
+#                          command) defaults to its own code, port band and port,
+#                          so re-provisioning it on a new host needs only
+#                          --team-id, --kanban-dir and --series (XACA-1804;
+#                          see docs/command-team-reprovision.md).
 #   --team-name <name>     Display name, e.g. "ACME IOS" (default: uppercase of team-id)
 #   --org-name <name>      Organization display name, e.g. "ACME" (default: derived)
 #   --org-color <hex>      Hex color for LCARS org badge, e.g. #2ECC71 (default: #888888)
@@ -24,7 +29,7 @@
 #   --asset-dir <dir>      Asset dir family name for image serving (default: derived from team-id)
 #   --lcars-port <port>    Explicit port number (default: auto-computed via port band)
 #   --port-band-base <N>   Port band base for auto-compute (default: 8500 for freelance, else 8600)
-#   --port-band-range <N>  Port band size (default: 100)
+#   --port-band-range <N>  Port band size (default: 100, or the known team's own range)
 #   --dry-run              Print all changes without applying any (exit 0)
 #   --check-only           Verify team is fully registered; exit 0 if complete, 1 if not
 #   --non-interactive      Fail instead of prompting; exit 1 if required inputs missing
@@ -382,7 +387,9 @@ SERIES_EXPLICIT=0
 ASSET_DIR=""
 LCARS_PORT=""
 PORT_BAND_BASE=""
-PORT_BAND_RANGE="100"
+# XACA-1804: empty = not given; _derive_defaults fills the team's own
+# DEFAULT_TEAMS range for a known team, else 100.
+PORT_BAND_RANGE=""
 DRY_RUN=0
 CHECK_ONLY=0
 NON_INTERACTIVE=0
@@ -488,6 +495,42 @@ def _iter_default_teams(path):
 
 _iter_default_teams(sys.argv[1])
 print("no")
+PYEOF
+}
+
+# XACA-1804: print one scalar field (team_code, lcars_port, lcars_port_base,
+# lcars_port_range) of TEAM's DEFAULT_TEAMS entry, or nothing. Lets a
+# re-provision of an already-known team (e.g. `command` on a new personal
+# host) inherit the team's own code and port band instead of the generic
+# new-team defaults (port band 8600), which would mint a port outside the
+# team's reserved band. Read with ast, like the two helpers around it: the
+# module is never imported, so no registry read or bootstrap write happens.
+_default_teams_field() {
+    python3 - "${AITEAMFORGE_PATHS_PY}" "${1}" "${2}" 2>/dev/null <<'PYEOF'
+import sys, ast
+path, team, field = sys.argv[1:4]
+try:
+    tree = ast.parse(open(path).read())
+except (OSError, SyntaxError):
+    sys.exit(0)
+for node in ast.walk(tree):
+    targets, value = [], None
+    if isinstance(node, ast.Assign):
+        targets, value = node.targets, node.value
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        targets, value = [node.target], node.value
+    for t in targets:
+        if not (isinstance(t, ast.Name) and t.id == "DEFAULT_TEAMS" and isinstance(value, ast.Dict)):
+            continue
+        for k, v in zip(value.keys, value.values):
+            if isinstance(k, ast.Constant) and k.value == team and isinstance(v, ast.Dict):
+                for fk, fv in zip(v.keys, v.values):
+                    if (isinstance(fk, ast.Constant) and fk.value == field
+                            and isinstance(fv, ast.Constant)
+                            and isinstance(fv.value, (str, int))
+                            and not isinstance(fv.value, bool)):
+                        print(fv.value)
+                        sys.exit(0)
 PYEOF
 }
 
@@ -662,6 +705,27 @@ _derive_defaults() {
         echo "WARNING: --asset-dir '${ASSET_DIR}' does not match what lcars-ui/server.py's _resolve_base_team() (and, for dns, _team_dir_candidates()) will accept for team '${TEAM_ID}' (${_asset_dir_expected}). Logo/avatar/appicon serving always uses the RESOLVED value(s), never this script's ASSET_DIR directly — if '${ASSET_DIR}' is not also on disk under one of those names (or a deliberate symlink to one), image serving for this team will silently 404 or fall back to another team's icons. Proceeding with the explicit override as requested." >&2
     fi
     unset _asset_dir_first_seg _asset_dir_expected _asset_dir_ok
+
+    # XACA-1804: re-provisioning a team DEFAULT_TEAMS already knows (e.g.
+    # `command` on a fresh personal host) keeps that team's own port band and
+    # fixed port. Explicit --lcars-port/--port-band-* flags still win. FULL
+    # mode only: LOCAL-ONLY never allocates a port.
+    if [[ "${INIT_MODE:-}" == "full" && -f "${AITEAMFORGE_PATHS_PY:-}" ]]; then
+        local _kn_val
+        if [[ -z "$PORT_BAND_BASE" ]]; then
+            _kn_val="$(_default_teams_field "$TEAM_ID" lcars_port_base)"
+            [[ "$_kn_val" =~ ^[0-9]+$ ]] && PORT_BAND_BASE="$_kn_val"
+        fi
+        if [[ -z "$PORT_BAND_RANGE" ]]; then
+            _kn_val="$(_default_teams_field "$TEAM_ID" lcars_port_range)"
+            [[ "$_kn_val" =~ ^[0-9]+$ ]] && PORT_BAND_RANGE="$_kn_val"
+        fi
+        if [[ -z "$LCARS_PORT" ]]; then
+            _kn_val="$(_default_teams_field "$TEAM_ID" lcars_port)"
+            [[ "$_kn_val" =~ ^[0-9]+$ ]] && LCARS_PORT="$_kn_val"
+        fi
+    fi
+    [[ -z "$PORT_BAND_RANGE" ]] && PORT_BAND_RANGE="100"
 
     # PORT_BAND_BASE: default based on team-id prefix
     if [[ -z "$PORT_BAND_BASE" ]]; then
@@ -2368,6 +2432,12 @@ print(get_team_code('${TEAM_ID}'))
 " 2>/dev/null || echo "")
         fi
 
+        # XACA-1804: a team DEFAULT_TEAMS already knows brings its own code,
+        # so re-provisioning it (e.g. `command` -> CMD) needs no --team-code.
+        if [[ -z "$TEAM_CODE" ]]; then
+            TEAM_CODE="$(_default_teams_field "$TEAM_ID" team_code)"
+        fi
+
         _prompt TEAM_CODE    "Team code (3 uppercase letters, e.g. FAI)"
     else
         # LOCAL-ONLY mode: TEAM_CODE is optional for --check-only and provisioning;
@@ -2443,6 +2513,11 @@ print(get_team_code('${TEAM_ID}'))
 
         if [[ "$team_exists" == "yes" ]]; then
             _warn "Team '${TEAM_ID}' already exists in DEFAULT_TEAMS — treating as idempotent re-run"
+            # XACA-1804: without --series the crew (agent tiers, AMB session
+            # map) is the ENT default, not the team's own theme pack.
+            if [[ "$SERIES_EXPLICIT" -eq 0 ]]; then
+                _warn "No --series given: crew defaults to ${SERIES}. Re-provisioning a known team? Pass its theme, e.g. --series CMD for command."
+            fi
         fi
         if [[ "$code_exists" == "yes" ]]; then
             # Check if it's OUR team or someone else's

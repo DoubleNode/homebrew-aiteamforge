@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1804: Make the Command team reusable - one-command re-provision with the clean CMD theme (XACA-1804)
+- Tap files updated in this publish: `share/scripts/kb-init-team`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2016 P4d-1 theme-pack retirements and P4 review follow-ups
 - Tap files updated in this publish: `share/lcars-ui/team_transfer/config/academy.yaml`,`share/lcars-ui/team_transfer/config/command.yaml` `share/lcars-ui/team_transfer/config/dns.yaml`,`share/lcars-ui/team_transfer/config/finance.yaml` `share/lcars-ui/team_transfer/config/legal-coparenting.yaml`,`share/lcars-ui/team_transfer/config/medical-general.yaml` `share/teams/dns.conf`,`share/teams/richmond.conf` (+4 more). Run `brew upgrade aiteamforge` to receive them.
 
