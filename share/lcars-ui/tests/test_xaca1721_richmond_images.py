@@ -19,7 +19,8 @@ This is the XACA-1231 delivery proof for richmond, end to end, in a sandbox:
 
   (a) MIRROR: the CURRENT sync-tap.sh, run in write mode into a mktemp scratch
       tap (never the real homebrew-tap/ checkout), lands exactly the canonical
-      avatars at share/personas/richmond/avatars and logos at
+      avatars (since XACA-2016: the AFC theme pack's files, derived from
+      afc/pack.json) at share/personas/richmond/avatars and logos at
       share/terminals/richmond/logos, byte-identical, with NO originals/ path.
   (b) CONSUMER DELIVERY: the tap's two copy paths -- the fresh-install loop in
       bin/aiteamforge-setup.sh and `update_team_image_assets`
@@ -48,8 +49,9 @@ Run with:
     python3 -m pytest lcars-ui/tests/test_xaca1721_richmond_images.py -q
 """
 
-import importlib.util  # noqa: F401  (kept for parity with sibling suites)
+import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -93,8 +95,22 @@ if not _lcars_team_env_was_set:
 # ---------------------------------------------------------------------------
 
 TEAM = "richmond"
-CANON_AVATARS = REPO_ROOT / TEAM / "personas" / "avatars"
-CANON_LOGOS = REPO_ROOT / TEAM / "terminals" / "logos"
+# XACA-2016 (P4e): the canonical richmond art moved out of
+# richmond/personas/avatars/ and richmond/terminals/logos/ into the AFC theme
+# pack (.claude/themes-master/afc/{avatars,logos}/, codename/terminal names);
+# only the originals/ source-art subdirs stayed behind. sync-tap.sh's generated
+# "theme-legacy-view AFC art" block still publishes them under the SAME legacy
+# tap names (richmond_<codename>_avatar{,_thumb}.png, richmond_<t>_logo.png).
+# The legacy-name -> pack-file inventory is DERIVED from afc/pack.json via
+# scripts/theme_packs.py (pack-only, legacy=[]), never hand-typed.
+LEGACY_AVATARS_DIR = REPO_ROOT / TEAM / "personas" / "avatars"
+LEGACY_LOGOS_DIR = REPO_ROOT / TEAM / "terminals" / "logos"
+THEMES_MASTER = REPO_ROOT / ".claude" / "themes-master"
+AFC_PACK_DIR = THEMES_MASTER / "afc"
+THEME_PACKS_PY = REPO_ROOT / "scripts" / "theme_packs.py"
+# Team-level (non-terminal) logo ids every pack ships at logos/<id>_logo.png;
+# mirrors scripts/gen-theme-legacy-view.py TEAM_LOGOS (plan D3).
+TEAM_LOGO_IDS = ("lcars",)
 
 SYNC_TAP_DEFAULT = REPO_ROOT / "sync-tap.sh"
 SYNC_TAP = Path(os.environ.get("XACA1721_SYNC_TAP_SCRIPT") or SYNC_TAP_DEFAULT)
@@ -111,9 +127,59 @@ SAMPLE_AVATAR_THUMB = "richmond_ted_avatar_thumb.png"
 SAMPLE_LOGO = "richmond_lcars_logo.png"
 
 
-def _canonical_pngs(d: Path):
-    """Top-level *.png files only (originals/ is a subdir and never ships)."""
-    return sorted(p.name for p in d.iterdir() if p.is_file() and p.suffix == ".png")
+_CANON = {}
+
+
+def _load_canon():
+    """{"avatars": {legacy_name: pack_path}, "logos": {...}} for the AFC pack.
+
+    Avatars: every terminals[] codename (legacy_codename when present) x
+    {avatar, avatar_thumb}. Logos: every terminals[] terminal (legacy_logo when
+    present) plus TEAM_LOGO_IDS. Each name is resolved through
+    theme_packs.resolve_asset(series="AFC", legacy=[]) so ONLY a pack file can
+    satisfy it; an unresolvable name raises (FAIL, never an empty set)."""
+    if _CANON:
+        return _CANON
+    spec = importlib.util.spec_from_file_location("_t1721_theme_packs", THEME_PACKS_PY)
+    tp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tp)
+    manifest = json.loads((AFC_PACK_DIR / "pack.json").read_text())
+    terminals = [e for e in manifest.get("terminals") or [] if isinstance(e, dict)]
+    if not terminals:
+        raise AssertionError(f"{AFC_PACK_DIR}/pack.json lists no terminals")
+    packs = tp.load_packs([THEMES_MASTER])
+    if packs.get("AFC", (None,))[0] is None or Path(packs["AFC"][0]).resolve() != AFC_PACK_DIR.resolve():
+        raise AssertionError(f"AFC pack did not load from {AFC_PACK_DIR}")
+
+    def resolve(kind, name):
+        hit = tp.resolve_asset(TEAM, kind, name, packs=packs, series="AFC", legacy=[])
+        if hit is None or not hit.is_file():
+            raise AssertionError(f"AFC pack has no {kind} for {name!r}")
+        if AFC_PACK_DIR.resolve() not in hit.resolve().parents:
+            raise AssertionError(f"{kind} {name!r} resolved outside the AFC pack: {hit}")
+        return hit
+
+    avatars, logos = {}, {}
+    for entry in terminals:
+        legacy_cn = entry.get("legacy_codename") or entry["codename"]
+        for kind in ("avatar", "avatar_thumb"):
+            suffix = kind[len("avatar"):]
+            avatars[f"{TEAM}_{legacy_cn}_avatar{suffix}.png"] = resolve(kind, legacy_cn)
+        legacy_t = entry.get("legacy_logo") or entry["terminal"]
+        logos[f"{TEAM}_{legacy_t}_logo.png"] = resolve("logo", legacy_t)
+    for logo_id in TEAM_LOGO_IDS:
+        logos[f"{TEAM}_{logo_id}_logo.png"] = resolve("logo", logo_id)
+    _CANON["avatars"] = avatars
+    _CANON["logos"] = logos
+    return _CANON
+
+
+def _canon_avatars() -> dict:
+    return _load_canon()["avatars"]
+
+
+def _canon_logos() -> dict:
+    return _load_canon()["logos"]
 
 
 def _skip_in_tap_mirror_layout():
@@ -221,42 +287,41 @@ class TestSyncTapMirrorsRichmondImages(unittest.TestCase):
         )
 
     def test_canonical_sources_have_expected_inventory(self):
-        """Anti-vacuity: the canonical dirs hold the 14 avatars (7 + 7 _thumb)
-        and 8 logos (7 terminal + lcars) this ticket is about, plus an
-        originals/ subdir that must NOT ship."""
-        avatars = _canonical_pngs(CANON_AVATARS)
-        logos = _canonical_pngs(CANON_LOGOS)
+        """Anti-vacuity: the AFC pack yields the 14 avatars (7 + 7 _thumb) and
+        8 logos (7 terminal + lcars) this ticket is about, each a distinct
+        real pack file; the legacy dirs keep only an originals/ subdir that
+        must NOT ship."""
+        avatars = sorted(_canon_avatars())
+        logos = sorted(_canon_logos())
         self.assertEqual(len(avatars), 14, avatars)
         self.assertEqual(len([a for a in avatars if a.endswith("_avatar_thumb.png")]), 7)
         self.assertEqual(len(logos), 8, logos)
         self.assertIn(SAMPLE_AVATAR_THUMB, avatars)
         self.assertIn(SAMPLE_LOGO, logos)
-        self.assertTrue((CANON_AVATARS / "originals").is_dir(), "fixture sanity: originals/ exists")
-        self.assertTrue((CANON_LOGOS / "originals").is_dir(), "fixture sanity: originals/ exists")
+        srcs = list(_canon_avatars().values()) + list(_canon_logos().values())
+        self.assertEqual(len({p.resolve() for p in srcs}), 22, "two legacy names map to one pack file")
+        self.assertTrue((LEGACY_AVATARS_DIR / "originals").is_dir(), "fixture sanity: originals/ exists")
+        self.assertTrue((LEGACY_LOGOS_DIR / "originals").is_dir(), "fixture sanity: originals/ exists")
 
     def test_avatars_land_exactly_and_byte_identical(self):
         self.assertTrue(_tap_avatars().is_dir(), f"not mirrored: {_tap_avatars()}")
         self.assertEqual(
             sorted(p.name for p in _tap_avatars().iterdir()),
-            _canonical_pngs(CANON_AVATARS),
+            sorted(_canon_avatars()),
         )
-        for name in _canonical_pngs(CANON_AVATARS):
+        for name, src in sorted(_canon_avatars().items()):
             with self.subTest(name=name):
-                self.assertEqual(
-                    (_tap_avatars() / name).read_bytes(), (CANON_AVATARS / name).read_bytes()
-                )
+                self.assertEqual((_tap_avatars() / name).read_bytes(), src.read_bytes())
 
     def test_logos_land_exactly_and_byte_identical(self):
         self.assertTrue(_tap_logos().is_dir(), f"not mirrored: {_tap_logos()}")
         self.assertEqual(
             sorted(p.name for p in _tap_logos().iterdir()),
-            _canonical_pngs(CANON_LOGOS),
+            sorted(_canon_logos()),
         )
-        for name in _canonical_pngs(CANON_LOGOS):
+        for name, src in sorted(_canon_logos().items()):
             with self.subTest(name=name):
-                self.assertEqual(
-                    (_tap_logos() / name).read_bytes(), (CANON_LOGOS / name).read_bytes()
-                )
+                self.assertEqual((_tap_logos() / name).read_bytes(), src.read_bytes())
 
     def test_no_originals_path_anywhere_under_richmond_in_tap(self):
         leaked = []
@@ -334,15 +399,15 @@ class _ConsumerBase(unittest.TestCase):
     def _assert_delivered(self, root: Path):
         av = root / TEAM / "personas" / "avatars"
         lg = root / TEAM / "terminals" / "logos"
-        self.assertEqual(sorted(p.name for p in av.iterdir()), _canonical_pngs(CANON_AVATARS))
-        self.assertEqual(sorted(p.name for p in lg.iterdir()), _canonical_pngs(CANON_LOGOS))
-        for name in _canonical_pngs(CANON_AVATARS):
-            self.assertEqual((av / name).read_bytes(), (CANON_AVATARS / name).read_bytes(), name)
-        for name in _canonical_pngs(CANON_LOGOS):
-            self.assertEqual((lg / name).read_bytes(), (CANON_LOGOS / name).read_bytes(), name)
+        self.assertEqual(sorted(p.name for p in av.iterdir()), sorted(_canon_avatars()))
+        self.assertEqual(sorted(p.name for p in lg.iterdir()), sorted(_canon_logos()))
+        for name, src in _canon_avatars().items():
+            self.assertEqual((av / name).read_bytes(), src.read_bytes(), name)
+        for name, src in _canon_logos().items():
+            self.assertEqual((lg / name).read_bytes(), src.read_bytes(), name)
         # flat pool read by agent-panel-display.sh carries both kinds
         pool = sorted(p.name for p in (root / "avatars").iterdir())
-        self.assertEqual(pool, sorted(_canonical_pngs(CANON_AVATARS) + _canonical_pngs(CANON_LOGOS)))
+        self.assertEqual(pool, sorted(list(_canon_avatars()) + list(_canon_logos())))
 
 
 class TestFreshInstallDeliversRichmondImages(_ConsumerBase):
@@ -440,9 +505,17 @@ class TestServeImageOnDeliveredInstall(_ConsumerBase):
         self.ui_dir = self.install / "lcars-ui"
         (self.ui_dir / "images").mkdir(parents=True)
         self.dev_team_dir = self.home / "dev-team"  # deliberately NEVER created
+        # XACA-2016: serve_image() tries the team's theme pack FIRST and
+        # theme_packs.pack_roots() always includes the real repo's
+        # .claude/themes-master, so the AFC pack would serve every name below
+        # with or without delivery (making the 404 control impossible and the
+        # 200s prove nothing about the install). This class is about the
+        # DELIVERED install, so the /images/ pack tier is disabled via
+        # LCARSHandler._pack_image_candidate (the narrowest hook server.py has).
         for p in (
             patch.object(server, "UI_DIR", self.ui_dir),
             patch.object(server.Path, "home", return_value=self.home),
+            patch.object(server.LCARSHandler, "_pack_image_candidate", return_value=None),
             patch.dict(os.environ, {}, clear=False),
         ):
             p.start()
@@ -473,14 +546,11 @@ class TestServeImageOnDeliveredInstall(_ConsumerBase):
         self.assertFalse(self.dev_team_dir.exists(), "fixture sanity: no ~/dev-team")
         self._deliver_via_setup_loop()
 
-        for name, canon in (
-            [(n, CANON_AVATARS) for n in _canonical_pngs(CANON_AVATARS)]
-            + [(n, CANON_LOGOS) for n in _canonical_pngs(CANON_LOGOS)]
-        ):
+        for name, src in sorted({**_canon_avatars(), **_canon_logos()}.items()):
             with self.subTest(name=name):
                 handler, buf = self._get(name)
                 self.assertEqual(handler._response_code, 200, f"{name} did not resolve")
-                self.assertEqual(buf.getvalue(), (canon / name).read_bytes())
+                self.assertEqual(buf.getvalue(), src.read_bytes())
 
         # The two named in the ticket, explicitly.
         for name in (SAMPLE_AVATAR_THUMB, SAMPLE_LOGO):

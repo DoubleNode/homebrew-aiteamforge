@@ -23,12 +23,22 @@ Why bytes and not status codes
   richmond path, that the bytes are a real PNG of the documented size, and
   that no other team ships byte-identical art.
 
+  XACA-2016 (P4e): the canonical path is now the AFC theme pack
+  (.claude/themes-master/afc/avatars/<codename>_avatar{,_thumb}.png and
+  afc/logos/<terminal>_logo.png); richmond/personas/avatars/ and
+  richmond/terminals/logos/ keep only their originals/ subdirs. The legacy
+  URL names (richmond_<slug>_avatar.png, ...) are unchanged, and each is
+  mapped onto its pack file by scripts/theme_packs.py resolve_asset()
+  (pack-only, legacy=[]), not by a hand-typed table.
+
 Where the lists come from (no hard-coded roster)
   * Slugs and terminal names: `_series_terminals` AFC arm in
     scripts/kb-init-team (the XACA-1674 roster, "terminal:slug" lines),
-    cross-checked against the persona masters in
-    .claude/agents-master/richmond/ (slug = 2nd filename token). The two
-    sources must agree or the suite fails.
+    cross-checked against the AFC pack (XACA-2016 P4e moved the persona
+    masters out of .claude/agents-master/richmond/): afc/pack.json
+    terminals[] (terminal, codename) pairs, and the agents/ files those
+    entries name (slug = 2nd filename token). All must agree or the suite
+    fails.
   * The one hard-coded entry is the `lcars` terminal (team identity logo):
     it is not in the series roster because every team gets it implicitly
     (docs/richmond-asset-prompts.md section 1.2 lists 8 terminal logos).
@@ -46,7 +56,9 @@ Run with:
 """
 
 import hashlib
+import importlib.util
 import io
+import json
 import os
 import re
 import struct
@@ -88,10 +100,12 @@ TEAM = "richmond"
 EXPECTED_CREW = 7
 EXPECTED_TERMINAL_LOGOS = 8  # 7 crew terminals + lcars
 
-AVATAR_DIR = REPO_ROOT / TEAM / "personas" / "avatars"
-LOGO_DIR = REPO_ROOT / TEAM / "terminals" / "logos"
+# Legacy dirs: since XACA-2016 P4e they hold only the originals/ masters.
+LEGACY_LOGO_DIR = REPO_ROOT / TEAM / "terminals" / "logos"
 KB_INIT_TEAM = REPO_ROOT / "scripts" / "kb-init-team"
-PERSONA_MASTER_DIR = REPO_ROOT / ".claude" / "agents-master" / TEAM
+THEMES_MASTER = REPO_ROOT / ".claude" / "themes-master"
+AFC_PACK_DIR = THEMES_MASTER / "afc"
+THEME_PACKS_PY = REPO_ROOT / "scripts" / "theme_packs.py"
 
 AVATAR_SIZE = (400, 400)
 THUMB_SIZE = (200, 200)
@@ -124,11 +138,28 @@ def _afc_terminal_pairs():
     return pairs
 
 
-def _persona_master_slugs():
-    return sorted(
-        p.name.split("_")[1]
-        for p in PERSONA_MASTER_DIR.glob(f"{TEAM}_*_persona.md")
+def _afc_manifest_terminals():
+    """afc/pack.json terminals[] entries (dicts). Raises if there are none."""
+    manifest = json.loads((AFC_PACK_DIR / "pack.json").read_text())
+    entries = [e for e in manifest.get("terminals") or [] if isinstance(e, dict)]
+    assert entries, f"{AFC_PACK_DIR}/pack.json lists no terminals"
+    return entries
+
+
+def _pack_agent_slugs():
+    """Slug (2nd filename token) of every AFC pack agent file pack.json names,
+    each asserted to exist under afc/agents/ (replaces the pre-P4e
+    .claude/agents-master/richmond/ persona-master glob)."""
+    slugs = []
+    for entry in _afc_manifest_terminals():
+        agent = AFC_PACK_DIR / "agents" / entry["agent"]
+        assert agent.is_file(), f"pack.json names a missing agent: {agent}"
+        slugs.append(agent.name.split("_")[1])
+    on_disk = sorted(p.name.split("_")[1] for p in (AFC_PACK_DIR / "agents").glob("afc_*_persona.md"))
+    assert sorted(slugs) == on_disk, (
+        f"afc/pack.json agents {sorted(slugs)} != afc/agents/ files {on_disk}"
     )
+    return sorted(slugs)
 
 
 def _roster():
@@ -137,13 +168,48 @@ def _roster():
     assert len(slugs) == EXPECTED_CREW, (
         f"roster resolved {len(slugs)} crew slugs, expected {EXPECTED_CREW}: {slugs}"
     )
-    assert slugs == _persona_master_slugs(), (
-        "kb-init-team AFC roster and .claude/agents-master/richmond/ personas "
-        f"disagree: {slugs} vs {_persona_master_slugs()}"
+    assert slugs == _pack_agent_slugs(), (
+        "kb-init-team AFC roster and the AFC pack's agents disagree: "
+        f"{slugs} vs {_pack_agent_slugs()}"
+    )
+    pack_pairs = sorted((e.get("terminal"), e.get("codename")) for e in _afc_manifest_terminals())
+    assert sorted(pairs) == pack_pairs, (
+        f"kb-init-team AFC roster {sorted(pairs)} != afc/pack.json terminals {pack_pairs}"
     )
     terminals = ["lcars"] + [t for t, _ in pairs]
     assert len(terminals) == EXPECTED_TERMINAL_LOGOS, terminals
     return slugs, terminals
+
+
+_THEME_PACKS = {}
+
+
+def _pack_file(kind, name):
+    """The AFC pack file for a legacy URL name part (slug or terminal), via
+    theme_packs.resolve_asset with legacy=[] so only the pack can satisfy it.
+    Raises AssertionError on a miss (fail closed)."""
+    if not _THEME_PACKS:
+        spec = importlib.util.spec_from_file_location("_t1675_theme_packs", THEME_PACKS_PY)
+        tp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tp)
+        _THEME_PACKS["tp"] = tp
+        _THEME_PACKS["packs"] = tp.load_packs([THEMES_MASTER])
+        assert "AFC" in _THEME_PACKS["packs"], f"AFC pack not found under {THEMES_MASTER}"
+    tp = _THEME_PACKS["tp"]
+    hit = tp.resolve_asset(TEAM, kind, name, packs=_THEME_PACKS["packs"],
+                           series="AFC", legacy=[])
+    assert hit is not None, f"AFC pack has no {kind} for {name!r}"
+    assert AFC_PACK_DIR.resolve() in hit.resolve().parents, f"{kind} {name!r} outside AFC pack: {hit}"
+    return hit
+
+
+def _avatar_file(slug, suffix):
+    """suffix: 'avatar' or 'avatar_thumb' (the theme_packs kind)."""
+    return _pack_file(suffix, slug)
+
+
+def _logo_file(terminal):
+    return _pack_file("logo", terminal)
 
 
 # ---------------------------------------------------------------------------
@@ -188,12 +254,19 @@ def _sha(data: bytes) -> str:
 
 def _other_team_asset_hashes():
     """sha256 -> relative path for every other team's deployed avatar/logo
-    PNG. Used to prove richmond art is not a copy of someone else's."""
+    PNG. Used to prove richmond art is not a copy of someone else's.
+
+    XACA-2016: most teams' art now lives in their theme packs, so every
+    OTHER pack's avatars/ and logos/ are included alongside the remaining
+    legacy <team>/personas/avatars and <team>/terminals/logos dirs."""
     seen = {}
-    for pattern in ("*/personas/avatars/*.png", "*/terminals/logos/*.png"):
+    patterns = ("*/personas/avatars/*.png", "*/terminals/logos/*.png",
+                ".claude/themes-master/*/avatars/*.png",
+                ".claude/themes-master/*/logos/*.png")
+    for pattern in patterns:
         for p in REPO_ROOT.glob(pattern):
             rel = p.relative_to(REPO_ROOT)
-            if rel.parts[0] == TEAM:
+            if rel.parts[0] == TEAM or p.parent.parent.resolve() == AFC_PACK_DIR.resolve():
                 continue
             seen.setdefault(_sha(p.read_bytes()), str(rel))
     return seen
@@ -294,14 +367,14 @@ class TestRichmondAvatarsResolve(_ServeImageBase):
             for suffix, size in (("avatar", AVATAR_SIZE), ("avatar_thumb", THUMB_SIZE)):
                 name = f"{TEAM}_{slug}_{suffix}.png"
                 with self.subTest(name=name):
-                    self._assert_resolves_to_file(name, AVATAR_DIR / name, size)
+                    self._assert_resolves_to_file(name, _avatar_file(slug, suffix), size)
 
     def test_thumb_is_distinct_from_full_avatar(self):
         slugs, _ = _roster()
         for slug in slugs:
             with self.subTest(slug=slug):
-                full = AVATAR_DIR / f"{TEAM}_{slug}_avatar.png"
-                thumb = AVATAR_DIR / f"{TEAM}_{slug}_avatar_thumb.png"
+                full = _avatar_file(slug, "avatar")
+                thumb = _avatar_file(slug, "avatar_thumb")
                 self.assertTrue(full.is_file() and thumb.is_file(),
                                 f"MISSING FILE for {slug}")
                 self.assertNotEqual(_sha(full.read_bytes()), _sha(thumb.read_bytes()))
@@ -315,7 +388,7 @@ class TestRichmondAvatarsResolve(_ServeImageBase):
             for suffix in ("avatar", "avatar_thumb"):
                 name = f"{TEAM}_{slug}_{suffix}.png"
                 with self.subTest(name=name):
-                    path = AVATAR_DIR / name
+                    path = _avatar_file(slug, suffix)
                     self.assertTrue(path.is_file(), f"MISSING FILE: {path.relative_to(REPO_ROOT)}")
                     digest = _sha(path.read_bytes())
                     self.assertNotIn(digest, others,
@@ -336,7 +409,7 @@ class TestRichmondTerminalLogosResolve(_ServeImageBase):
         for terminal in terminals:
             name = f"{TEAM}_{terminal}_logo.png"
             with self.subTest(name=name):
-                self._assert_resolves_to_file(name, LOGO_DIR / name, LOGO_SIZE)
+                self._assert_resolves_to_file(name, _logo_file(terminal), LOGO_SIZE)
 
     def test_logos_are_unique_and_not_copies_of_other_teams(self):
         _, terminals = _roster()
@@ -346,7 +419,7 @@ class TestRichmondTerminalLogosResolve(_ServeImageBase):
         for terminal in terminals:
             name = f"{TEAM}_{terminal}_logo.png"
             with self.subTest(name=name):
-                path = LOGO_DIR / name
+                path = _logo_file(terminal)
                 self.assertTrue(path.is_file(), f"MISSING FILE: {path.relative_to(REPO_ROOT)}")
                 digest = _sha(path.read_bytes())
                 self.assertNotIn(digest, others,
@@ -366,9 +439,12 @@ FLEET_AVATAR_DIR = REPO_ROOT / "fleet-monitor" / "server" / "public" / "avatars"
 # painted its grey/white "transparency" checkerboard INTO the pixels of 7 of
 # the 8 originals, and they rendered as light squares on the black LCARS
 # panel. Resolver checks cannot see that, because they never look inside the file.
+#
+# XACA-2016: "deployed" is the AFC pack's logos/<terminal>_logo.png now; the
+# originals/ masters stayed in the legacy richmond/terminals/logos/originals/.
 LOGO_LOCATIONS = (
-    ("originals", lambda t: LOGO_DIR / "originals" / f"{TEAM}_{t}_logo.png"),
-    ("deployed", lambda t: LOGO_DIR / f"{TEAM}_{t}_logo.png"),
+    ("originals", lambda t: LEGACY_LOGO_DIR / "originals" / f"{TEAM}_{t}_logo.png"),
+    ("deployed", lambda t: _logo_file(t)),
     ("fleet-monitor", lambda t: FLEET_AVATAR_DIR / f"{TEAM}_{t}_logo.png"),
     ("fleet-monitor panel", lambda t: FLEET_AVATAR_DIR / f"{TEAM}_{t}_logo_panel.png"),
 )

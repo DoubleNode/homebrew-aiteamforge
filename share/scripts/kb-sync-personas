@@ -2513,6 +2513,11 @@ _kbsp_selftest() {
 
   # Use academy group (4 files — small and deterministic)
   local src_group="${MASTER_ROOT}/academy"
+  # XACA-2016 P4e: the academy crew moved into the ACA theme pack, so the
+  # master dir is empty; the selftest only needs real persona files to copy.
+  if ! compgen -G "${src_group}/*.md" >/dev/null 2>&1; then
+    src_group="${DEV_TEAM}/.claude/themes-master/aca/agents"
+  fi
   if [ ! -d "$src_group" ]; then
     _err "[selftest] Master academy group not found: $src_group"
     rm -rf "$tmp_repo"

@@ -24,7 +24,8 @@
     },
     {
       "terminal": "filings",
-      "codename": "chase",
+      "codename": "chase-leg",
+      "legacy_codename": "chase",
       "agent": "leg_courtclerk_filings_persona.md",
       "legacy_agent": "legal_courtclerk_filings_persona.md",
       "developer": "Brad Chase",

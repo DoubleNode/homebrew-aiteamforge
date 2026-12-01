@@ -8,7 +8,8 @@
   "terminals": [
     {
       "terminal": "command",
-      "codename": "janeway",
+      "codename": "janeway-voy",
+      "legacy_codename": "janeway",
       "agent": "voy_janeway_leadfeature_persona.md",
       "legacy_agent": "mainevent_janeway_leadfeature_persona.md",
       "developer": "Captain Kathryn Janeway",

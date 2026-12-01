@@ -816,12 +816,22 @@ class TestHeadGetParity(unittest.TestCase):
             # popped (root 2 must not leak a tester-shell sandbox path in),
             # so resolution falls through to root 3 — the fixture this test
             # actually owns.
+            #
+            # XACA-2016: serve_image() now tries the team's theme pack FIRST,
+            # and theme_packs.pack_roots() always includes the real repo's
+            # .claude/themes-master (whose ACA pack has logos/lcars_logo.png),
+            # independent of UI_DIR/Path.home(). This test is about HEAD/GET
+            # parity on the legacy lookup, so the /images/ pack tier is
+            # disabled via LCARSHandler._pack_image_candidate (the narrowest
+            # hook: only the pack candidate, nothing else in serve_image).
             fake_ui_dir = Path(tmp) / "install" / "lcars-ui"
             (fake_ui_dir / "images").mkdir(parents=True)
 
             with patch.object(server, "LCARS_TEAM", "academy"), \
                  patch.object(server, "UI_DIR", fake_ui_dir), \
                  patch.object(server.Path, "home", return_value=fake_home), \
+                 patch.object(server.LCARSHandler, "_pack_image_candidate",
+                              return_value=None), \
                  patch.dict(_os.environ, {}, clear=False):
                 _os.environ.pop("AITEAMFORGE_DIR", None)
                 get_handler, get_buf = _make_handler(path, method="GET")
@@ -1040,12 +1050,17 @@ class TestServeImageRejectsTraversal(unittest.TestCase):
             # otherwise win over these fixtures. Repoint UI_DIR at an empty
             # install dir and drop AITEAMFORGE_DIR so resolution falls
             # through to the Path.home() root this test actually fixtures.
+            # XACA-2016: also disable the /images/ theme-pack tier
+            # (_pack_image_candidate): the real repo's LD/LAW/FL packs would
+            # otherwise serve their own logos ahead of these fixtures.
             fake_ui_dir = Path(tmp) / "install" / "lcars-ui"
             (fake_ui_dir / "images").mkdir(parents=True)
 
             with patch.object(server, "LCARS_TEAM", "academy"), \
                  patch.object(server, "UI_DIR", fake_ui_dir), \
                  patch.object(server.Path, "home", return_value=fake_home), \
+                 patch.object(server.LCARSHandler, "_pack_image_candidate",
+                              return_value=None), \
                  patch.dict(_os.environ, {}, clear=False):
                 _os.environ.pop("AITEAMFORGE_DIR", None)
                 for path, _base_dir_name, _filename in cases:

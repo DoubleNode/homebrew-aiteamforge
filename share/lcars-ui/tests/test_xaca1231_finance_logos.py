@@ -35,22 +35,27 @@ that ticket's own generic fixtures never touched).
 Coverage:
   1. All 6 finance_*_logo.png resolve 200 from an installed layout (no
      ~/dev-team present at all), with response bytes equal to the
-     installed file -- using the REAL deployed bytes from this repo's own
-     finance/terminals/logos/.
+     installed file -- using the REAL deployed bytes, read from this repo's
+     FER theme pack (.claude/themes-master/fer/logos/, XACA-2016 P4e; they
+     lived in finance/terminals/logos/ before). The server's theme-pack tier
+     is disabled for these installed-layout cases (see the base class), so
+     the bytes can only come from the installed legacy layout; a separate
+     case proves the pack tier serves the same bytes under the legacy URL.
   2. A 404 control: a filename in the same family that was never shipped
      (`finance_ghost_logo.png`) still 404s -- proving the installed-layout
      lookup is real filesystem resolution, not something that 200s on any
      finance_*_logo.png shape.
   3. Regression guard on the "deployed copy is just the master" defect:
-     the 6 canonical DEPLOYED finance logos (finance/terminals/logos/*.png,
-     the source serve_image ultimately mirrors from) are each exactly
+     the 6 canonical DEPLOYED finance logos (now the FER pack's
+     logos/<terminal>_logo.png, mapped from each legacy name by
+     theme_packs.resolve_asset) are each exactly
      256x256, and each corresponding originals/ master is 1024x1024 --
      proving the deployed copies are actually downscaled, not identical
      copies of the originals (the second half of this ticket's defect).
   4. Canonical-vs-tap parity (PR #907 review, XACA-1231-014: an earlier
      revision of this docstring CLAIMED this was checked in case 1 above
      when no such code existed anywhere in this file): each of the 6
-     canonical `finance/terminals/logos/*.png` files is byte-identical to
+     canonical FER pack logos is byte-identical to
      its `homebrew-tap/share/terminals/finance/logos/*.png` counterpart --
      the tap-side suite (test-xaca-1231-finance-logos.sh in the tap clone)
      proves shipping/setup/upgrade delivery FROM the tap mirror, and this
@@ -72,6 +77,7 @@ Run with:
 import importlib.util
 import io
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -187,8 +193,48 @@ LOGO_NAMES = [
     f"{TEAM}_workshop_logo.png",
 ]
 
-DEPLOYED_LOGOS_DIR = REPO_ROOT / "finance" / "terminals" / "logos"
-ORIGINALS_DIR = DEPLOYED_LOGOS_DIR / "originals"
+# XACA-2016 (P4e): the deployed 256px logos moved out of
+# finance/terminals/logos/ into the FER theme pack
+# (.claude/themes-master/fer/logos/<terminal>_logo.png); only the 1024px
+# originals/ masters stayed behind. The tap still publishes them under the
+# SAME legacy names (share/terminals/finance/logos/finance_<t>_logo.png).
+# The legacy-name -> pack-file mapping is NOT hand-typed here: it comes from
+# scripts/theme_packs.py resolve_asset() reading fer/pack.json, pack-only
+# (legacy=[] so a stale legacy copy can never satisfy it).
+ORIGINALS_DIR = REPO_ROOT / "finance" / "terminals" / "logos" / "originals"
+THEME_PACKS_PY = REPO_ROOT / "scripts" / "theme_packs.py"
+FER_PACK_DIR = REPO_ROOT / ".claude" / "themes-master" / "fer"
+
+_THEME_PACKS = None
+
+
+def _theme_packs():
+    """scripts/theme_packs.py loaded by path (it is not on sys.path)."""
+    global _THEME_PACKS
+    if _THEME_PACKS is None:
+        spec = importlib.util.spec_from_file_location("_t1231_theme_packs", THEME_PACKS_PY)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _THEME_PACKS = module
+    return _THEME_PACKS
+
+
+def _canonical_logo(name: str) -> Path:
+    """The canonical (pack) file for a legacy finance_<t>_logo.png name.
+
+    Raises AssertionError if the name does not parse or the FER pack has no
+    file for it -- a missing canonical source must FAIL, never skip."""
+    m = re.fullmatch(rf"{TEAM}_([a-z_]+)_logo\.png", name)
+    if not m:
+        raise AssertionError(f"unexpected legacy logo name: {name}")
+    tp = _theme_packs()
+    packs = tp.load_packs([FER_PACK_DIR.parent])
+    hit = tp.resolve_asset(TEAM, "logo", m.group(1), packs=packs, series="FER", legacy=[])
+    if hit is None or not hit.is_file():
+        raise AssertionError(f"{name}: FER pack has no logo for terminal {m.group(1)!r}")
+    if FER_PACK_DIR.resolve() not in hit.resolve().parents:
+        raise AssertionError(f"{name}: resolved outside the FER pack: {hit}")
+    return hit
 
 # This file is also mirrored into the tap at share/lcars-ui/tests/ (sync-tap.sh
 # maps lcars-ui/), where REPO_ROOT is share/ and finance/terminals/logos does
@@ -238,6 +284,17 @@ class _FinanceLogoDeliveryTestBase(unittest.TestCase):
         self._start_patch(patch.object(server.Path, "home", return_value=self.home))
         self._start_patch(patch.dict(os.environ, {}, clear=False))
         os.environ.pop("AITEAMFORGE_DIR", None)
+        # XACA-2016: serve_image() now tries the team's theme pack FIRST, and
+        # theme_packs.pack_roots() always includes this repo's real
+        # .claude/themes-master -- which holds the very bytes installed below.
+        # Left on, these cases would pass even if the installed-layout lookup
+        # were broken. Disable ONLY the /images/ pack tier (the narrowest hook
+        # server.py offers) so a 200 proves the installed layout resolved it.
+        if self.disable_pack_tier:
+            self._start_patch(patch.object(
+                server.LCARSHandler, "_pack_image_candidate", return_value=None))
+
+    disable_pack_tier = True
 
     def _start_patch(self, p):
         p.start()
@@ -248,16 +305,15 @@ class _FinanceLogoDeliveryTestBase(unittest.TestCase):
         return _make_handler(server, path, method)
 
     def _install_finance_logos(self):
-        """Copy the REAL deployed finance logo bytes from this repo's own
-        finance/terminals/logos/ into the installed-layout root1, at the
+        """Copy the REAL deployed finance logo bytes (canonical source: this
+        repo's FER theme pack, located via _canonical_logo) into the installed-layout root1, at the
         exact path serve_image() resolves for a 'logo' image type
         (team/terminals/logos/filename). Returns {filename: bytes}."""
         dst_dir = self.root1 / TEAM / "terminals" / "logos"
         dst_dir.mkdir(parents=True, exist_ok=True)
         installed = {}
         for name in LOGO_NAMES:
-            src = DEPLOYED_LOGOS_DIR / name
-            data = src.read_bytes()
+            data = _canonical_logo(name).read_bytes()
             (dst_dir / name).write_bytes(data)
             installed[name] = data
         return installed
@@ -312,6 +368,26 @@ class TestFinanceLogosServedFromInstalledLayout(_FinanceLogoDeliveryTestBase):
         self.assertEqual(get_buf.getvalue(), expected_bytes)
 
 
+class TestFinanceLogosServedFromThemePack(_FinanceLogoDeliveryTestBase):
+    """XACA-2016: with the pack tier ON and NOTHING installed in the legacy
+    layout, every legacy finance_<t>_logo.png URL still resolves -- to the FER
+    pack file theme_packs maps it to -- so the dev tree keeps serving the
+    names LCARS pages and the tap use."""
+
+    disable_pack_tier = False
+
+    def test_legacy_logo_urls_serve_pack_bytes(self):
+        self.assertFalse((self.root1 / TEAM).exists(), "fixture sanity: no legacy install")
+        for name in LOGO_NAMES:
+            with self.subTest(name=name):
+                expected = _canonical_logo(name).read_bytes()
+                handler, buf = self._handler(f"/images/{name}")
+                handler.serve_image(f"/images/{name}")
+                self.assertEqual(handler._response_code, 200, f"{name} did not resolve")
+                self.assertEqual(buf.getvalue(), expected,
+                                 f"{name}: served bytes are not the FER pack file")
+
+
 # ---------------------------------------------------------------------------
 # 2. 404 control: a name in the same family that was never shipped
 # ---------------------------------------------------------------------------
@@ -335,7 +411,8 @@ class TestUnshippedFinanceLogo404s(_FinanceLogoDeliveryTestBase):
 # ---------------------------------------------------------------------------
 
 class TestDeployedFinanceLogoDimensions(unittest.TestCase):
-    """XACA-1231's second defect: finance/terminals/logos/*.png were
+    """XACA-1231's second defect: the deployed finance logos (then
+    finance/terminals/logos/*.png, now the FER pack's logos/) were
     1024x1024 byte-identical copies of their originals/ masters (every
     other team ships 256x256 deployed logos with the 1024px master kept
     separately in originals/). Guards against a future regression re-copying
@@ -348,8 +425,7 @@ class TestDeployedFinanceLogoDimensions(unittest.TestCase):
     def test_deployed_finance_logos_are_256x256(self):
         for name in LOGO_NAMES:
             with self.subTest(name=name):
-                path = DEPLOYED_LOGOS_DIR / name
-                self.assertTrue(path.is_file(), f"missing deployed file: {path}")
+                path = _canonical_logo(name)
                 dims = _png_dims(path)
                 self.assertEqual(dims, (256, 256), f"{name}: deployed at {dims}, expected 256x256")
 
@@ -368,7 +444,7 @@ class TestDeployedFinanceLogoDimensions(unittest.TestCase):
         different code path."""
         for name in LOGO_NAMES:
             with self.subTest(name=name):
-                deployed = (DEPLOYED_LOGOS_DIR / name).read_bytes()
+                deployed = _canonical_logo(name).read_bytes()
                 master = (ORIGINALS_DIR / name).read_bytes()
                 self.assertNotEqual(
                     deployed, master,
@@ -387,7 +463,7 @@ TAP_LOGOS_DIR = REPO_ROOT / "homebrew-tap" / "share" / "terminals" / "finance" /
 class TestCanonicalMatchesTapMirror(unittest.TestCase):
     """The docstring above used to CLAIM this comparison happened as part of
     case 1's fixture loading; it never did -- case 1 only ever reads
-    finance/terminals/logos/ (the canonical source), never touches
+    the canonical source (the FER pack since XACA-2016), never touches
     homebrew-tap/ at all. This class is the actual check: every one of the
     6 canonical deployed finance logos must be byte-identical to its
     homebrew-tap/share/terminals/finance/logos/ counterpart, proving no
@@ -417,15 +493,14 @@ class TestCanonicalMatchesTapMirror(unittest.TestCase):
     def test_each_canonical_finance_logo_matches_tap_mirror_bytes(self):
         for name in LOGO_NAMES:
             with self.subTest(name=name):
-                canonical_path = DEPLOYED_LOGOS_DIR / name
+                canonical_path = _canonical_logo(name)
                 tap_path = TAP_LOGOS_DIR / name
-                self.assertTrue(canonical_path.is_file(), f"missing canonical file: {canonical_path}")
                 self.assertTrue(tap_path.is_file(), f"missing tap mirror file: {tap_path}")
                 canonical_bytes = canonical_path.read_bytes()
                 tap_bytes = tap_path.read_bytes()
                 self.assertEqual(
                     canonical_bytes, tap_bytes,
-                    f"{name}: canonical finance/terminals/logos/ differs from the "
+                    f"{name}: canonical FER pack logo differs from the "
                     f"homebrew-tap/share/terminals/finance/logos/ mirror -- the tap "
                     f"copy has drifted from its canonical source (XACA-0340)",
                 )

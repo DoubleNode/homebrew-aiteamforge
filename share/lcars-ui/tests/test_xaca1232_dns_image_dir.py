@@ -232,6 +232,16 @@ class _DnsInstalledLayoutTestBase(unittest.TestCase):
         self._start_patch(patch.object(server.Path, "home", return_value=self.home))
         self._start_patch(patch.dict(os.environ, {}, clear=False))
         os.environ.pop("AITEAMFORGE_DIR", None)
+        # XACA-2016: serve_image() now tries the team's theme pack FIRST, and
+        # theme_packs.pack_roots() ALWAYS includes the real repo's
+        # .claude/themes-master -- whose LD (dns) pack carries real
+        # avatars/logos -- regardless of UI_DIR/Path.home(). These tests are
+        # about LEGACY dns/dns-framework directory resolution with synthetic
+        # bytes, so the pack tier is disabled. Narrowest hook server.py
+        # offers: LCARSHandler._pack_image_candidate (only serve_image's pack
+        # candidate; the legacy root/team_dir loop below it is untouched).
+        self._start_patch(patch.object(
+            server.LCARSHandler, "_pack_image_candidate", return_value=None))
 
     def _start_patch(self, p):
         p.start()
