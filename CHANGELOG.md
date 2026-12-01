@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2016 P4d - TNG/TOS/DS9/VOY crews move into their theme packs; fleet-monitor deploy ships packs (option B)
+- Tap files updated in this publish: `share/kanban-hooks/aiteamforge_paths.py`,`share/lcars-ui/team_transfer/config/android.yaml` `share/lcars-ui/team_transfer/config/firebase.yaml`,`share/lcars-ui/team_transfer/config/ios.yaml` `share/themes/ds9/agents/ds9_bashir_documentation_persona.md`,`share/themes/ds9/agents/ds9_dax_leadrefactoring_persona.md` `share/themes/ds9/agents/ds9_kira_bugfix_persona.md`,`share/themes/ds9/agents/ds9_obrien_release_persona.md` (+204 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-2019 follow-up - /ticket shows the overridden run verdict, jq blocker ids anchor \A..\z
 - Tap files updated in this publish: `share/claude-mods/ticket-lamp/README.md`,`share/claude-mods/ticket-lamp/hooks/lanes.test.tsx` `share/claude-mods/ticket-lamp/hooks/register.tsx`,`share/claude-mods/ticket-lamp/tests/gen_lanes_fixture.py` `share/claude-mods/ticket-lamp/tests/lanes.fixture.json`,`share/claude-mods/ticket-lamp/tests/lanes.fixture.ts`. Run `brew upgrade aiteamforge` to receive them.
 

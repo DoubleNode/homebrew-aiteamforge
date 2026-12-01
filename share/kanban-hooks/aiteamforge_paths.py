@@ -490,8 +490,8 @@ DEFAULT_TEAMS: dict[str, dict[str, Any]] = {
         #   board_less: true  → owns no kanban board; this is CORRECT, not corrupt.
         #   alias_of: command → the operative kanban identity to use instead.
         # DO NOT DELETE this entry: it is live infrastructure (LCARS port 8400,
-        # team_code MEV, mainevent-startup.sh crew launcher, .claude/agents-master/
-        # mainevent/ personas). Board-less means kanban_dir/working_dir stay ABSENT.
+        # team_code MEV, mainevent-startup.sh crew launcher, the VOY crew personas in
+        # .claude/themes-master/voy/agents/, formerly agents-master/mainevent/). Board-less means kanban_dir/working_dir stay ABSENT.
         "board_less": True,
         "alias_of": "command",
         "lcars_port_base": 8400,

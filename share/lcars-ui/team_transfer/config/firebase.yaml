@@ -19,7 +19,8 @@ home_relative_root: ""
 product_dir: "firebase"
 # personas: this team's actual persona set (knowledge DIRECTORY names, since
 # domain_knowledge globs ~/knowledge*/agents/<persona>/). Required key -- absent
-# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/agents-master/firebase/ (7 personas).
+# is a hard gap (XACA-0954-004). Source of truth: ~/dev-team/.claude/themes-master/ds9/agents/ (7 personas, deployed
+# under their legacy firebase_* names; moved from agents-master/firebase/ by XACA-2016 P4d).
 personas:
   - "bashir"
   - "dax"
