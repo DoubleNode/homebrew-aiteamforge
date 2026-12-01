@@ -393,6 +393,7 @@ claude-md-global.93ec9a0.template|AITEAMFORGE_DIR
 claude-md-global.2c7eef6.template|AITEAMFORGE_DIR
 claude-md-global.21eda61.template|AITEAMFORGE_DIR
 claude-md-global.5ce5a36.template|AITEAMFORGE_DIR
+claude-md-global.0458350.template|AITEAMFORGE_DIR
 EOF
 }
 
