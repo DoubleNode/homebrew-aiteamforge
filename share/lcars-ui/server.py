@@ -526,7 +526,7 @@ def _build_team_kanban_dirs() -> dict:
                         file=sys.stderr,
                     )
                 else:
-                    # XACA-0727: skip board-less alias teams (e.g. "mainevent")
+                    # XACA-0727: skip board-less alias teams
                     # individually — get_team_kanban_dir() raises KeyError for
                     # them. A bare dict comprehension would let that KeyError
                     # escape to the outer except and collapse the ENTIRE dynamic
@@ -579,7 +579,7 @@ def _build_item_prefix_to_team() -> dict:
         'XACA': 'academy',
         'XCMD': 'command',
         'XDNS': 'dns',
-        'XMEV': 'mainevent',
+        'XMEV': 'mainevent',  # RESERVED retired id (XACA-2015), not a live team: keeps historical XMEV ids resolving
         'XMED': 'medical-general',
         # XACA-1069: fixed single-instance team, same tier as XACA/XCMD/XDNS.
         # Mirrors aiteamforge_paths.py's DEFAULT_TEAMS entry (XACA-1068) so this
@@ -2166,12 +2166,11 @@ MULTI_PROJECT_BASE_TEAMS = frozenset({'finance', 'legal', 'medical', 'freelance'
 #      home-screen label at roughly 11-12 characters.
 #   2. `base_team.title()` naive title-casing mangles brands with
 #      non-standard capitalization: 'dns' -> 'Dns' (should be 'DNS'),
-#      'ios' -> 'Ios' (should be 'iOS'), 'mainevent' -> 'Mainevent' (should
-#      be 'MainEvent'). This table supplies the human-correct form directly
+#      'ios' -> 'Ios' (should be 'iOS'). This table supplies the human-correct form directly
 #      instead of trying to out-clever a casing heuristic.
 #
 # Deliberately covers every base brand this file resolves teams to,
-# including 'dns' and 'mainevent', which have NO entry in registry.json
+# including 'dns', which has NO entry in registry.json
 # (that absence is what makes the naive fallback path fire for them in the
 # first place — see _serve_appicon_manifest). Keeping this map complete
 # means the manifest's short_name is correct regardless of whether
@@ -2186,7 +2185,6 @@ _BASE_BRAND_SHORT_NAMES = {
     'legal': 'Legal',
     'medical': 'Medical',
     'finance': 'Finance',
-    'mainevent': 'MainEvent',
     'freelance': 'Freelance',
     'spacedock': 'Space Dock',
     'richmond': 'Richmond',
@@ -5726,7 +5724,6 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     # - Freelance: freelance-{clientId}-{projectId} (e.g., freelance-acme-workstats)
     # - Legal: legal-{projectId} (e.g., legal-coparenting)
     # - Medical: medical-{projectId} (e.g., medical-general)
-    # - MainEvent floaters: mainevent-{projectId} (project-specific)
     #
     # XACA-0992 (round-three gate remediation): medical-general was added
     # here to match legal-coparenting and finance-personal — all three are
@@ -5742,7 +5739,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     # hardcoded subset. The strip loop is order-independent (startswith match).
     PATH_PREFIXES = (
         ['/academy', '/firebase', '/dns', '/command', '/ios', '/android',
-         '/mainevent', '/legal-coparenting', '/medical-general', '/finance-personal',
+         '/legal-coparenting', '/medical-general', '/finance-personal',
          '/spacedock', '/richmond']
         + sorted(
             '/' + _t for _t in TEAM_KANBAN_DIRS
@@ -8945,6 +8942,35 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         """
         return None
 
+    def _manifest_storage_team(self, manifest, normalise=True):
+        """XACA-1809-012/014: the team whose releases dir holds `manifest`.
+
+        A team STORED on a manifest that no longer resolves ('' / None / a
+        retired or bare id like 'freelance', e.g. the orphaned legacy academy
+        manifests) is normalised to the serving team (LCARS_TEAM), and the
+        manifest's `team` field is rewritten to match, so it saves and
+        re-reads where it was found instead of raising
+        UnknownTeamKanbanDirError. A team named by the REQUEST is not routed
+        through here: an unregistered requested team still fails clearly.
+
+        A non-string team (123, ['x'], {...}) is treated as unresolvable too
+        (XACA-1809-016). normalise=False (read paths) resolves the same way
+        but neither rewrites the manifest nor warns, so a read-heavy path
+        does not log once per read (XACA-1809-015); the save path warns once.
+        """
+        team = manifest.get('team') if isinstance(manifest, dict) else None
+        if isinstance(team, str) and team:
+            try:
+                self._get_team_kanban_subdir(team, 'releases')
+                return team
+            except UnknownTeamKanbanDirError:
+                pass
+        if normalise and isinstance(manifest, dict) and manifest.get('team') != LCARS_TEAM:
+            print(f"[LCARS] Warning: release manifest team {team!r} does not resolve; "
+                  f"storing it under serving team {LCARS_TEAM!r}")
+            manifest['team'] = LCARS_TEAM
+        return LCARS_TEAM
+
     def _get_release_manifest_path(self, release_id, team=None):
         """Get path to release manifest file
 
@@ -8967,7 +8993,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     with open(team_path, 'r') as f:
                         manifest = json.load(f)
-                    team = manifest.get('team', LCARS_TEAM)
+                    team = self._manifest_storage_team(manifest, normalise=False)
                 except Exception:
                     team = LCARS_TEAM
             else:
@@ -9026,8 +9052,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
 
     def _save_release_manifest(self, release_id, manifest):
         """Save release manifest to team-specific path"""
-        # Get team from manifest (should always be present)
-        team = manifest.get('team', LCARS_TEAM)
+        # Get team from manifest (should always be present). XACA-1809-012/014: an orphaned
+        # manifest whose stored team is empty/null/unregistered saves under the serving team.
+        team = self._manifest_storage_team(manifest)
 
         # Get team-specific releases directory
         releases_dir = self._get_releases_dir_for_team(team)
@@ -14019,7 +14046,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         "academy": "ACA",
         "dns": "DNS",
         "command": "CMD",
-        "mainevent": "MEV",
+        "mainevent": "MEV",  # RESERVED retired id (XACA-2015), not a live team: keeps historical EMEV epic ids resolving
     }
 
     # Color palette for epics (UI display only)
@@ -23918,11 +23945,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     # serving (serve_image, below) and Add-to-Home-Screen icon serving
     # (serve_appicon, below). Collapses a per-project/per-client runtime team
     # id down to the "base brand" slug its assets actually live under, e.g.
-    # legal-coparenting -> legal, mainevent-maineventwrapper-ios -> mainevent.
+    # legal-coparenting -> legal, freelance-{c}-{p} -> freelance.
     #
     # XACA-0992: this used to be a hand-rolled dict + freelance-only prefix
     # rule (mirroring the one still in serve_image's inline comments below).
-    # Building the mainevent equivalent of that prefix rule would have been
+    # Building a per-brand equivalent of that prefix rule would have been
     # a SECOND near-identical table drifting from a first — exactly the
     # sibling-heuristic-drift pattern this codebase has hit repeatedly (see
     # MEMORY.md k501-sibling-heuristic-drift-pattern). `_split_team_id()`
@@ -23931,7 +23958,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     # It already produces legal-coparenting -> legal, medical-general ->
     # medical, finance-personal -> finance, and freelance-{c}-{p} ->
     # freelance today (used for kanban-dir and knowledge-dir resolution
-    # elsewhere in this file) — and mainevent-{project} -> mainevent falls
+    # elsewhere in this file) — and any other {brand}-{project} id falls
     # out of the SAME rule for free, with no new prefix check to write or
     # maintain. Delegating here means there is exactly one place in the
     # file that knows "how to find a team's base brand".
@@ -24610,9 +24637,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # thematic name when one is actually present. Falls back to the same
         # short_name otherwise (registry unavailable — e.g. homebrew-tap
         # submodule not checked out, see kb-sync-personas / worktree tap-init
-        # docs — or the team isn't registered there, like 'dns'/'mainevent').
+        # docs — or the team isn't registered there, like 'dns').
         # Never falls back to a naive base_team.title() directly: that's the
-        # exact source of the 'Dns' / 'Mainevent' mis-casing this ticket
+        # exact source of the 'Dns' mis-casing this ticket
         # fixes, and short_name already carries the correctly-cased form.
         display_name = registry_name or short_name
 
