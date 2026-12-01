@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.34] - 2026-12-01
+
 - XACA-1809: Remove Main Event fallbacks from lcars-ui/server.py; unknown teams fail clearly (XACA-1809)
 - Tap files updated in this publish: `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_server.py` `share/lcars-ui/tests/test_xaca0659_release_metadata_sync.py`,`share/lcars-ui/tests/test_xaca0729_release_planned_default.py` `share/lcars-ui/tests/test_xaca1809_no_main_event_fallbacks.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2015 retire the iOS/Android/Firebase/Main Event team definitions (ids reserved, packs stay selectable)
@@ -8410,7 +8413,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.33...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...HEAD
+[0.21.34]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.33...v0.21.34
 [0.21.33]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.32...v0.21.33
 [0.21.32]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.31...v0.21.32
 [0.21.31]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.30...v0.21.31
