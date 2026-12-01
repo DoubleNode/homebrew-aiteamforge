@@ -53,18 +53,6 @@
       "requireEpicOnStart": true,
       "requireReleaseOnStart": true
     },
-    "ios": {
-      "requireEpicOnStart": true,
-      "requireReleaseOnStart": true
-    },
-    "android": {
-      "requireEpicOnStart": true,
-      "requireReleaseOnStart": true
-    },
-    "firebase": {
-      "requireEpicOnStart": true,
-      "requireReleaseOnStart": true
-    },
     "command": {
       "requireEpicOnStart": false,
       "requireReleaseOnStart": false

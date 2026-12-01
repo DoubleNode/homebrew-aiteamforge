@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# All 20 canonical teams with their expected 3-letter codes.
+# All 16 live canonical teams with their expected 3-letter codes.
 # XACA-0542-015: This table is the parity fixture for the MERGED team-code map
 # (build_team_code_map / get_team_code / get_team_from_code).
 # XACA-0628: per-client/project freelance slugs live OUTSIDE DEFAULT_TEAMS and
@@ -36,9 +36,6 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 _EXPECTED_TEAM_CODES: dict[str, str] = {
     "academy":                             "ACA",
-    "ios":                                 "IOS",
-    "android":                             "AND",
-    "firebase":                            "FIR",
     "command":                             "CMD",
     "dns":                                 "DNS",
     "freelance-acme-alpha":                "FAA",
@@ -53,8 +50,18 @@ _EXPECTED_TEAM_CODES: dict[str, str] = {
     "legal-coparenting":                   "LCP",
     "medical-general":                     "MED",
     "finance-personal":                    "FIN",
-    "mainevent":                           "MEV",
     "freelance":                           "FRE",
+}
+
+# XACA-2015 (XACA-1802 P3): the ios / android / firebase / mainevent team
+# definitions are RETIRED. Their ids, codes and port bands are RESERVED in
+# aiteamforge_paths.RETIRED_TEAMS. They are NOT live teams (get_team_code()
+# returns "" for them) but their item-prefix codes still route history.
+_RETIRED_TEAM_CODES: dict[str, str] = {
+    "ios":                                 "IOS",
+    "android":                             "AND",
+    "firebase":                            "FIR",
+    "mainevent":                           "MEV",
 }
 
 # The overlay a machine would carry for the freelance rows above (synthetic;
@@ -213,7 +220,7 @@ class TestComputeInstancePort(unittest.TestCase):
 # XACA-0542-015: Team-code registry parity tests
 # ---------------------------------------------------------------------------
 # These tests lock the parity between build_team_code_map() / get_team_code()
-# / get_team_from_code() and the expected codes for all 20 canonical teams.
+# / get_team_from_code() and the expected codes for all 16 live canonical teams.
 # Any future drift (new team added to DEFAULT_TEAMS without an entry here, or
 # a code changed without updating the other side) will fail these tests.
 # ---------------------------------------------------------------------------
@@ -234,7 +241,7 @@ class TestTeamCodeParity(unittest.TestCase):
     # ── build_team_code_map coverage ──────────────────────────────────────
 
     def test_build_team_code_map_all_20_teams_present(self):
-        """build_team_code_map() must contain an entry for all 20 canonical teams."""
+        """build_team_code_map() must contain an entry for all 16 live canonical teams."""
         code_map = build_team_code_map()  # {code -> team_id}
         # Invert for easy lookup: {team_id -> code}
         team_to_code = {team_id: code for code, team_id in code_map.items()}
@@ -276,7 +283,7 @@ class TestTeamCodeParity(unittest.TestCase):
     # ── get_team_code forward lookup ──────────────────────────────────────
 
     def test_get_team_code_all_20_teams(self):
-        """get_team_code() must return the correct 3-letter code for each of the 20 canonical teams."""
+        """get_team_code() must return the correct 3-letter code for each of the 16 live canonical teams."""
         mismatches = []
         for team, expected_code in _EXPECTED_TEAM_CODES.items():
             actual = get_team_code(team)
@@ -292,7 +299,7 @@ class TestTeamCodeParity(unittest.TestCase):
     # ── get_team_from_code reverse lookup ────────────────────────────────
 
     def test_get_team_from_code_all_20_codes(self):
-        """get_team_from_code() must return the correct team_id for each of the 20 canonical codes."""
+        """get_team_from_code() must return the correct team_id for each of the 16 live canonical codes."""
         mismatches = []
         for team, code in _EXPECTED_TEAM_CODES.items():
             actual = get_team_from_code(code)
@@ -313,7 +320,7 @@ class TestTeamCodeParity(unittest.TestCase):
     # ── bidirectional roundtrip ───────────────────────────────────────────
 
     def test_roundtrip_team_code_to_team(self):
-        """get_team_code(team) → code → get_team_from_code(code) must round-trip for all 20 teams."""
+        """get_team_code(team) → code → get_team_from_code(code) must round-trip for all 16 live teams."""
         mismatches = []
         for team in _EXPECTED_TEAM_CODES:
             code = get_team_code(team)
@@ -323,6 +330,22 @@ class TestTeamCodeParity(unittest.TestCase):
                     f"Roundtrip failed: {team!r} -> code={code!r} -> {round_tripped!r}"
                 )
         self.assertEqual(mismatches, [], "\n".join(mismatches))
+
+    # ── XACA-2015: retired teams are reserved, not live ───────────────────
+
+    def test_retired_team_codes_are_not_live_but_still_route(self):
+        """Retired ids are absent from DEFAULT_TEAMS and get_team_code() (no live
+        code), but their codes still resolve to the retired id for history."""
+        for team, code in _RETIRED_TEAM_CODES.items():
+            with self.subTest(team=team):
+                self.assertNotIn(team, DEFAULT_TEAMS)
+                self.assertEqual(get_team_code(team), "")
+                self.assertIn(team, aiteamforge_paths.RETIRED_TEAMS)
+                self.assertEqual(
+                    aiteamforge_paths.RETIRED_TEAMS[team]["team_code"], code
+                )
+                self.assertEqual(get_team_from_code(code), team)
+                self.assertEqual(build_team_code_map().get(code), team)
 
     # ── _ITEM_PREFIX_TO_TEAM parity ───────────────────────────────────────
 
@@ -343,7 +366,7 @@ class TestTeamCodeParity(unittest.TestCase):
         self.assertEqual(item_prefix_map["XMED"], "medical-general")
 
     def test_item_prefix_to_team_all_20_entries(self):
-        """_ITEM_PREFIX_TO_TEAM must include X<code> prefixes for all 20 canonical teams."""
+        """_ITEM_PREFIX_TO_TEAM must include X<code> prefixes for all 16 live canonical teams."""
         code_map = build_team_code_map()
         item_prefix_map = {f"X{code}": team_id for code, team_id in code_map.items()}
         missing = []
@@ -376,12 +399,23 @@ from aiteamforge_paths import DEFAULT_TEAMS  # noqa: E402
 
 
 def _default_teams_code_map() -> dict:
-    """The map build_team_code_map() must produce from DEFAULT_TEAMS alone."""
-    return {
+    """The map build_team_code_map() must produce from DEFAULT_TEAMS alone.
+
+    XACA-2015: the reserved retired codes (RETIRED_TEAMS) are the
+    lowest-priority base, so they are part of the no-overlay map; a live
+    team wins over a retired code on conflict.
+    """
+    result = {
+        entry["team_code"].upper(): team_id
+        for team_id, entry in aiteamforge_paths.RETIRED_TEAMS.items()
+        if entry.get("team_code")
+    }
+    result.update({
         entry["team_code"].upper(): team_id
         for team_id, entry in DEFAULT_TEAMS.items()
         if entry.get("team_code")
-    }
+    })
+    return result
 
 
 class TestBuildTeamCodeMapMerge(unittest.TestCase):
@@ -413,7 +447,8 @@ class TestBuildTeamCodeMapMerge(unittest.TestCase):
             result = build_team_code_map()
         self.assertEqual(
             result, _default_teams_code_map(),
-            "With no overlay team_codes the map must equal the DEFAULT_TEAMS-derived map",
+            "With no overlay team_codes the map must equal the DEFAULT_TEAMS-derived map "
+            "plus the reserved retired codes",
         )
 
     def test_overlay_only_slug_routes_with_no_default_teams_entry(self):
@@ -471,8 +506,8 @@ class TestBuildTeamCodeMapMerge(unittest.TestCase):
         }):
             result = build_team_code_map()
         for team in (
-            "academy", "ios", "firebase", "dns", "command",
-            "mainevent", "legal-coparenting", "finance-personal",
+            "academy", "dns", "command", "legal-coparenting",
+            "finance-personal", "spacedock", "richmond",
         ):
             code = DEFAULT_TEAMS[team]["team_code"].upper()
             self.assertEqual(
@@ -521,6 +556,40 @@ def _minimal_team_entry(slug: str) -> dict:
         "working_dir": f"/tmp/{slug}",
         "lcars_port": 9000,
     }
+
+
+# ---------------------------------------------------------------------------
+# XACA-2015 (XACA-1802 P3): DEFAULT_TEAMS no longer seeds ANY board-less alias
+# (the only one, "mainevent", is retired and reserved in RETIRED_TEAMS). The
+# board-less MACHINERY is deliberately kept -- a stale per-machine overlay may
+# still carry board_less/alias_of markers -- so the contract tests below run
+# against a SYNTHETIC board-less default injected into DEFAULT_TEAMS for the
+# duration of each test (never a real team id, never written to disk).
+# ---------------------------------------------------------------------------
+_BL = "synthetic-alias"
+_BL_CODE = "SYA"
+
+
+def _synthetic_board_less_default() -> dict:
+    """A DEFAULT_TEAMS-shaped board-less alias row: NO kanban_dir/working_dir
+    keys, explicit board_less/alias_of markers, its own port band."""
+    return {
+        "team_code": _BL_CODE,
+        "lcars_port": 9990,
+        "lcars_port_base": 9990,
+        "lcars_port_range": 1,
+        "board_less": True,
+        "alias_of": "command",
+    }
+
+
+def _seed_synthetic_board_less(testcase: unittest.TestCase) -> None:
+    """Inject the synthetic board-less default into DEFAULT_TEAMS for one test."""
+    patcher = mock.patch.dict(
+        DEFAULT_TEAMS, {_BL: _synthetic_board_less_default()},
+    )
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
 
 
 class TestLoadConfigCanonicalGuardXACA0647(unittest.TestCase):
@@ -593,6 +662,10 @@ class TestLoadConfigCanonicalGuardXACA0647(unittest.TestCase):
             "ios", teams,
             "ios must NOT be injected into a valid personal-only config (re-seed guard)",
         )
+        self.assertFalse(
+            [t for t in teams if aiteamforge_paths.is_retired_team_id(t)],
+            "no retired team id may be seeded into a personal-only config (XACA-2015)",
+        )
         # Ensure the team set is exactly what we wrote — no silent expansion.
         self.assertEqual(
             set(teams.keys()), {"academy", "finance-personal"},
@@ -651,7 +724,8 @@ class TestLoadConfigCanonicalGuardXACA0647(unittest.TestCase):
         """academy as the ONLY team is the partial-write corruption signature.
 
         load_config() must detect this and bootstrap → DEFAULT_TEAMS which
-        includes 'ios' (and all other canonical teams). XACA-1029: also
+        includes 'dns' (and all other live canonical teams) but NONE of the
+        retired ids (XACA-2015 reserves them). XACA-1029: also
         verifies the corrupt original was quarantined (moved aside, never
         deleted) rather than left in place or destructively overwritten.
         """
@@ -661,8 +735,12 @@ class TestLoadConfigCanonicalGuardXACA0647(unittest.TestCase):
         teams = result["teams"]
 
         self.assertIn(
-            "ios", teams,
-            "academy-alone config must be re-seeded with DEFAULT_TEAMS (ios expected)",
+            "dns", teams,
+            "academy-alone config must be re-seeded with DEFAULT_TEAMS (dns expected)",
+        )
+        self.assertFalse(
+            [t for t in teams if aiteamforge_paths.is_retired_team_id(t)],
+            "a re-seed must never resurrect a retired (reserved) team id",
         )
         # DEFAULT_TEAMS has many more teams than just academy.
         self.assertGreater(
@@ -698,8 +776,12 @@ class TestLoadConfigCanonicalGuardXACA0647(unittest.TestCase):
         teams = result["teams"]
 
         self.assertIn(
-            "ios", teams,
-            "Empty-teams config must be re-seeded with DEFAULT_TEAMS (ios expected)",
+            "dns", teams,
+            "Empty-teams config must be re-seeded with DEFAULT_TEAMS (dns expected)",
+        )
+        self.assertFalse(
+            [t for t in teams if aiteamforge_paths.is_retired_team_id(t)],
+            "a re-seed must never resurrect a retired (reserved) team id",
         )
         self.assertGreater(len(teams), 1)
 
@@ -1007,7 +1089,7 @@ class TestConfigIsStructurallyValid(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # XACA-0794-005: Regression tests LOCKING the board-less alias contract.
 #
-# "mainevent" is a DELIBERATE board-less alias (XACA-0727): it owns no kanban
+# _BL is a DELIBERATE board-less alias (XACA-0727): it owns no kanban
 # board of its own — 'command' is the operative kanban identity for Main Event
 # cross-platform coordination. Its absent kanban_dir/working_dir is CORRECT BY
 # DESIGN, not corruption. This premise has already been misread THREE times
@@ -1023,7 +1105,7 @@ class TestConfigIsStructurallyValid(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-def _mainevent_overlay_config(mainevent_entry: dict | None = None) -> dict:
+def _board_less_overlay_config(mainevent_entry: dict | None = None) -> dict:
     """Build a minimal synthetic {schema_version, teams} config containing
     academy + command + a mainevent entry (defaults to the real DEFAULT_TEAMS
     shape, deep-copied so callers can't mutate the module-level constant)."""
@@ -1032,34 +1114,37 @@ def _mainevent_overlay_config(mainevent_entry: dict | None = None) -> dict:
         "teams": {
             "academy": _minimal_team_entry("academy"),
             "command": _minimal_team_entry("command"),
-            "mainevent": (
+            _BL: (
                 copy.deepcopy(mainevent_entry)
                 if mainevent_entry is not None
-                else copy.deepcopy(DEFAULT_TEAMS["mainevent"])
+                else copy.deepcopy(DEFAULT_TEAMS[_BL])
             ),
         },
     }
 
 
-class TestMainEventBoardLessContract(unittest.TestCase):
+class TestBoardLessAliasContract(unittest.TestCase):
     """Items 1-3, 5: the DEFAULT_TEAMS shape and accessor-raise contract."""
+
+    def setUp(self):
+        _seed_synthetic_board_less(self)
 
     # ── 1. Key ABSENCE (not just falsy value) ───────────────────────────────
 
-    def test_mainevent_exists_in_default_teams(self):
-        self.assertIn("mainevent", DEFAULT_TEAMS)
+    def test_board_less_alias_exists_in_default_teams(self):
+        self.assertIn(_BL, DEFAULT_TEAMS)
 
-    def test_mainevent_default_teams_no_kanban_dir_key(self):
+    def test_board_less_alias_default_teams_no_kanban_dir_key(self):
         """The key itself must be absent — a bare `None` value is a DIFFERENT
         (legacy, pre-XACA-0794) shape covered separately below."""
-        entry = DEFAULT_TEAMS["mainevent"]
+        entry = DEFAULT_TEAMS[_BL]
         self.assertNotIn(
             "kanban_dir", entry,
             "board-less DEFAULT_TEAMS entry must have NO kanban_dir key at all",
         )
 
-    def test_mainevent_default_teams_no_working_dir_key(self):
-        entry = DEFAULT_TEAMS["mainevent"]
+    def test_board_less_alias_default_teams_no_working_dir_key(self):
+        entry = DEFAULT_TEAMS[_BL]
         self.assertNotIn(
             "working_dir", entry,
             "board-less DEFAULT_TEAMS entry must have NO working_dir key at all",
@@ -1067,68 +1152,69 @@ class TestMainEventBoardLessContract(unittest.TestCase):
 
     # ── 2. Explicit markers ──────────────────────────────────────────────────
 
-    def test_mainevent_board_less_marker_is_true(self):
-        entry = DEFAULT_TEAMS["mainevent"]
+    def test_board_less_alias_board_less_marker_is_true(self):
+        entry = DEFAULT_TEAMS[_BL]
         self.assertIs(
             entry.get("board_less"), True,
             "board_less must be the Python bool True, not a truthy stand-in",
         )
 
-    def test_mainevent_alias_of_is_command(self):
-        entry = DEFAULT_TEAMS["mainevent"]
+    def test_board_less_alias_alias_of_is_command(self):
+        entry = DEFAULT_TEAMS[_BL]
         self.assertEqual(entry.get("alias_of"), "command")
 
     # ── 3. Accessor raise contract ───────────────────────────────────────────
 
-    def test_get_team_kanban_dir_mainevent_raises_keyerror_mentions_alias(self):
-        cfg = _mainevent_overlay_config()
+    def test_get_team_kanban_dir_board_less_alias_raises_keyerror_mentions_alias(self):
+        cfg = _board_less_overlay_config()
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
             with self.assertRaises(KeyError) as ctx:
-                aiteamforge_paths.get_team_kanban_dir("mainevent")
+                aiteamforge_paths.get_team_kanban_dir(_BL)
         msg = str(ctx.exception)
-        self.assertIn("mainevent", msg)
+        self.assertIn(_BL, msg)
         self.assertIn("command", msg, "error message must name the alias target")
 
-    def test_get_team_working_dir_mainevent_raises_keyerror_mentions_alias(self):
-        cfg = _mainevent_overlay_config()
+    def test_get_team_working_dir_board_less_alias_raises_keyerror_mentions_alias(self):
+        cfg = _board_less_overlay_config()
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
             with self.assertRaises(KeyError) as ctx:
-                aiteamforge_paths.get_team_working_dir("mainevent")
+                aiteamforge_paths.get_team_working_dir(_BL)
         msg = str(ctx.exception)
-        self.assertIn("mainevent", msg)
+        self.assertIn(_BL, msg)
         self.assertIn("command", msg, "error message must name the alias target")
 
     # ── 5. Identity preserved (team_code / lcars_port) ──────────────────────
 
-    def test_mainevent_team_code_is_mev(self):
-        self.assertEqual(DEFAULT_TEAMS["mainevent"]["team_code"], "MEV")
+    def test_board_less_alias_team_code_is_mev(self):
+        self.assertEqual(DEFAULT_TEAMS[_BL]["team_code"], _BL_CODE)
 
-    def test_mainevent_lcars_port_is_8400_in_authoritative_band(self):
-        """XACA-0463 moved mainevent off 8234 to 8400 to end the collision with
-        command's band [8230, 8240). XACA-0806 narrowed the band from [8400,8410)
-        to [8400,8401) (range 10→1): a board-less alias binds exactly one port,
-        and the old width overlapped the per-project band [8401,8419)."""
-        entry = DEFAULT_TEAMS["mainevent"]
-        self.assertEqual(entry["lcars_port"], 8400)
-        self.assertEqual(entry["lcars_port_base"], 8400)
+    def test_board_less_alias_lcars_port_is_in_its_own_single_port_band(self):
+        """A board-less alias binds exactly ONE port (range 1) inside its own
+        declared band, and that band must not overlap another team's band
+        (the XACA-0463 / XACA-0806 collision class; the real alias, mainevent,
+        was [8400,8401) until XACA-2015 retired it)."""
+        entry = DEFAULT_TEAMS[_BL]
+        self.assertEqual(entry["lcars_port"], 9990)
+        self.assertEqual(entry["lcars_port_base"], 9990)
         self.assertEqual(entry["lcars_port_range"], 1)
         self.assertTrue(
             entry["lcars_port_base"] <= entry["lcars_port"] < entry["lcars_port_base"] + entry["lcars_port_range"],
-            "lcars_port must fall inside mainevent's own declared band",
+            "lcars_port must fall inside the alias's own declared band",
         )
-        # And it must NOT collide with command's band [8230, 8240).
-        cmd = DEFAULT_TEAMS["command"]
-        self.assertFalse(
-            cmd["lcars_port_base"] <= entry["lcars_port"] < cmd["lcars_port_base"] + cmd["lcars_port_range"],
-            "mainevent's port must not fall inside command's band (the XACA-0463 collision)",
-        )
+        for other_id, other in DEFAULT_TEAMS.items():
+            if other_id == _BL:
+                continue
+            self.assertFalse(
+                other["lcars_port_base"] <= entry["lcars_port"] < other["lcars_port_base"] + other["lcars_port_range"],
+                f"the alias's port must not fall inside {other_id}'s band",
+            )
 
-    def test_get_team_lcars_port_mainevent_returns_8400(self):
+    def test_get_team_lcars_port_board_less_alias_returns_its_own_port(self):
         """get_team_lcars_port() is NOT board-less-gated — a board-less alias
         still resolves its own port (it has an identity; it just has no board)."""
-        cfg = _mainevent_overlay_config()
+        cfg = _board_less_overlay_config()
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
-            self.assertEqual(aiteamforge_paths.get_team_lcars_port("mainevent"), 8400)
+            self.assertEqual(aiteamforge_paths.get_team_lcars_port(_BL), 9990)
 
 
 # ---------------------------------------------------------------------------
@@ -1153,33 +1239,36 @@ _LEGACY_ABSENT_SHAPES = (None, "", "null")
 class TestBoardLessLegacyFallback(unittest.TestCase):
     """Item 4: un-migrated (pre-XACA-0794) overlay shapes still raise cleanly."""
 
+    def setUp(self):
+        _seed_synthetic_board_less(self)
+
     def _legacy_entry(self, shape):
         """A pre-XACA-0794 mainevent entry: no board_less/alias_of markers,
         kanban_dir/working_dir set to one of the three legacy 'absent' shapes."""
         return {
-            "team_code": "MEV",
+            "team_code": _BL_CODE,
             "kanban_dir": shape,
             "working_dir": shape,
-            "lcars_port": 8400,
+            "lcars_port": 9990,
             # Deliberately NO board_less / alias_of keys.
         }
 
     def test_legacy_kanban_dir_shapes_all_raise_keyerror(self):
         for shape in _LEGACY_ABSENT_SHAPES:
             with self.subTest(kanban_dir=repr(shape)):
-                cfg = _mainevent_overlay_config(self._legacy_entry(shape))
+                cfg = _board_less_overlay_config(self._legacy_entry(shape))
                 with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
                     with self.assertRaises(KeyError) as ctx:
-                        aiteamforge_paths.get_team_kanban_dir("mainevent")
+                        aiteamforge_paths.get_team_kanban_dir(_BL)
                 self.assertIn("command", str(ctx.exception))
 
     def test_legacy_working_dir_shapes_all_raise_keyerror(self):
         for shape in _LEGACY_ABSENT_SHAPES:
             with self.subTest(working_dir=repr(shape)):
-                cfg = _mainevent_overlay_config(self._legacy_entry(shape))
+                cfg = _board_less_overlay_config(self._legacy_entry(shape))
                 with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
                     with self.assertRaises(KeyError) as ctx:
-                        aiteamforge_paths.get_team_working_dir("mainevent")
+                        aiteamforge_paths.get_team_working_dir(_BL)
                 self.assertIn("command", str(ctx.exception))
 
     def test_legacy_entry_is_not_board_less_by_marker(self):
@@ -1201,33 +1290,36 @@ class TestBoardLessLegacyFallback(unittest.TestCase):
 class TestBoardLessInvariantWinsOverStaleValue(unittest.TestCase):
     """Item 8: board_less=True must override a re-added kanban_dir/working_dir."""
 
+    def setUp(self):
+        _seed_synthetic_board_less(self)
+
     def test_board_less_true_with_kanban_dir_value_still_raises(self):
         entry = {
-            "team_code": "MEV",
+            "team_code": _BL_CODE,
             "board_less": True,
             "alias_of": "command",
             # Erroneously re-added a real-looking path alongside the marker.
-            "kanban_dir": "/Users/Shared/Development/Main Event/dev-team/kanban",
-            "lcars_port": 8400,
+            "kanban_dir": "/tmp/synthetic-alias/dev-team/kanban",
+            "lcars_port": 9990,
         }
-        cfg = _mainevent_overlay_config(entry)
+        cfg = _board_less_overlay_config(entry)
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
             with self.assertRaises(KeyError) as ctx:
-                aiteamforge_paths.get_team_kanban_dir("mainevent")
+                aiteamforge_paths.get_team_kanban_dir(_BL)
         self.assertIn("command", str(ctx.exception))
 
     def test_board_less_true_with_working_dir_value_still_raises(self):
         entry = {
-            "team_code": "MEV",
+            "team_code": _BL_CODE,
             "board_less": True,
             "alias_of": "command",
-            "working_dir": "/Users/Shared/Development/Main Event/dev-team",
-            "lcars_port": 8400,
+            "working_dir": "/tmp/synthetic-alias/dev-team",
+            "lcars_port": 9990,
         }
-        cfg = _mainevent_overlay_config(entry)
+        cfg = _board_less_overlay_config(entry)
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
             with self.assertRaises(KeyError) as ctx:
-                aiteamforge_paths.get_team_working_dir("mainevent")
+                aiteamforge_paths.get_team_working_dir(_BL)
         self.assertIn("command", str(ctx.exception))
 
 
@@ -1255,28 +1347,31 @@ def _fake_iteration_fixture():
     with academy + command + mainevent (board-less), for monkeypatching onto
     server.py / kanban-backup.py."""
     def fake_list_teams():
-        return ["academy", "command", "mainevent"]
+        return ["academy", "command", _BL]
 
     def fake_get_team_kanban_dir(team):
-        if team == "mainevent":
+        if team == _BL:
             raise aiteamforge_paths._board_less_error(
-                "mainevent", DEFAULT_TEAMS["mainevent"], "kanban_dir"
+                _BL, DEFAULT_TEAMS[_BL], "kanban_dir"
             )
         return Path(f"/tmp/xaca0794-fixture/{team}/kanban")
 
     return fake_list_teams, fake_get_team_kanban_dir
 
 
-class TestBuildTeamCodeMapSurvivesMainEvent(unittest.TestCase):
+class TestBuildTeamCodeMapSurvivesBoardLess(unittest.TestCase):
     """Fast smoke check: build_team_code_map() never raises on mainevent and
     still routes it (board-less teams keep their identity/code — only the
     board-path accessors are gated)."""
 
-    def test_build_team_code_map_does_not_raise_and_includes_mainevent(self):
-        cfg = _mainevent_overlay_config()
+    def setUp(self):
+        _seed_synthetic_board_less(self)
+
+    def test_build_team_code_map_does_not_raise_and_includes_board_less_alias(self):
+        cfg = _board_less_overlay_config()
         with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
             result = build_team_code_map()  # must not raise
-        self.assertEqual(result.get("MEV"), "mainevent")
+        self.assertEqual(result.get(_BL_CODE), _BL)
 
 
 class TestServerBuildTeamKanbanDirsSkipsBoardLess(unittest.TestCase):
@@ -1300,21 +1395,22 @@ class TestServerBuildTeamKanbanDirsSkipsBoardLess(unittest.TestCase):
             cls._import_error = exc
 
     def setUp(self):
+        _seed_synthetic_board_less(self)
         if self._server_mod is None:
             self.skipTest(f"lcars-ui/server.py could not be imported: {self._import_error!r}")
 
-    def test_build_team_kanban_dirs_skips_mainevent_no_raise(self):
+    def test_build_team_kanban_dirs_skips_board_less_alias_no_raise(self):
         fake_list_teams, fake_get_team_kanban_dir = _fake_iteration_fixture()
         fake_cfg = {
             "schema_version": 3,
-            "teams": {"academy": {}, "command": {}, "mainevent": {}},
+            "teams": {"academy": {}, "command": {}, _BL: {}},
         }
         mod = self._server_mod
         with mock.patch.object(mod, "list_teams", fake_list_teams), \
              mock.patch.object(mod, "get_team_kanban_dir", fake_get_team_kanban_dir), \
              mock.patch.object(mod, "_aiteamforge_load_config", lambda: fake_cfg):
             result = mod._build_team_kanban_dirs()  # must not raise
-        self.assertNotIn("mainevent", result, "board-less alias must be skipped, not crash the map")
+        self.assertNotIn(_BL, result, "board-less alias must be skipped, not crash the map")
         self.assertIn("academy", result)
         self.assertIn("command", result)
 
@@ -1342,16 +1438,17 @@ class TestKanbanBackupSkipsBoardLess(unittest.TestCase):
             cls._import_error = exc
 
     def setUp(self):
+        _seed_synthetic_board_less(self)
         if self._backup_mod is None:
             self.skipTest(f"kanban-backup.py could not be imported: {self._import_error!r}")
 
-    def test_get_team_kanban_dirs_skips_mainevent_no_raise(self):
+    def test_get_team_kanban_dirs_skips_board_less_alias_no_raise(self):
         fake_list_teams, fake_get_team_kanban_dir = _fake_iteration_fixture()
         mod = self._backup_mod
         with mock.patch.object(mod, "list_teams", fake_list_teams), \
              mock.patch.object(mod, "get_team_kanban_dir", fake_get_team_kanban_dir):
             result = mod._get_team_kanban_dirs()  # must not raise
-        self.assertNotIn("mainevent", result, "board-less alias must be skipped, not crash the map")
+        self.assertNotIn(_BL, result, "board-less alias must be skipped, not crash the map")
         self.assertIn("academy", result)
         self.assertIn("command", result)
 
@@ -1364,7 +1461,7 @@ class TestKanbanBackupSkipsBoardLess(unittest.TestCase):
 #   - a second run is a byte-identical no-op
 # ---------------------------------------------------------------------------
 
-def _customized_mainevent_entry() -> dict:
+def _customized_board_less_entry() -> dict:
     """A mainevent entry with several fields customized away from
     DEFAULT_TEAMS, simulating a real per-machine overlay a user has hand-tuned
     (custom port, custom routed AI credential, custom copyright-style extra
@@ -1376,16 +1473,16 @@ def _customized_mainevent_entry() -> dict:
     and the nesting strengthens it, since a structured block is the shape a
     naive "copy the scalars across" backfill would flatten or drop."""
     return {
-        "team_code": "MEV",
+        "team_code": _BL_CODE,
         "kanban_dir": None,
         "working_dir": None,
-        "lcars_port": 8499,  # customized away from the 8400 default
+        "lcars_port": 9999,  # customized away from the 9990 default
         "ai": {
             "credential": {
                 "engine_slug": "anthropic",
                 "account_id": "custom-acct-id-123",
-                "nickname": "Custom MainEvent Account",
-                "env_var_name": "TEAM_MAINEVENT_API_KEY",
+                "nickname": "Custom Alias Account",
+                "env_var_name": "TEAM_SYNTHETIC_API_KEY",
             },
         },
         "copyright_holder": "Custom Holder LLC",  # arbitrary unknown-to-backfill field
@@ -1398,22 +1495,25 @@ class TestApplyBoardLessMarkersPure(unittest.TestCase):
     """Item 7 (pure-function half): apply_board_less_markers() in isolation,
     no disk I/O involved."""
 
+    def setUp(self):
+        _seed_synthetic_board_less(self)
+
     def test_apply_board_less_markers_is_additive(self):
         original = {
             "schema_version": 3,
             "teams": {
                 "academy": _minimal_team_entry("academy"),
-                "mainevent": _customized_mainevent_entry(),
+                _BL: _customized_board_less_entry(),
             },
         }
         upgraded = aiteamforge_paths.apply_board_less_markers(original)
-        me = upgraded["teams"]["mainevent"]
+        me = upgraded["teams"][_BL]
 
         self.assertIs(me["board_less"], True)
         self.assertEqual(me["alias_of"], "command")
 
         # Every customized field must survive byte-for-byte.
-        original_me = original["teams"]["mainevent"]
+        original_me = original["teams"][_BL]
         for key in original_me:
             self.assertEqual(
                 me[key], original_me[key],
@@ -1426,7 +1526,7 @@ class TestApplyBoardLessMarkersPure(unittest.TestCase):
     def test_apply_board_less_markers_does_not_mutate_input(self):
         original = {
             "schema_version": 3,
-            "teams": {"mainevent": _customized_mainevent_entry()},
+            "teams": {_BL: _customized_board_less_entry()},
         }
         snapshot = copy.deepcopy(original)
         aiteamforge_paths.apply_board_less_markers(original)
@@ -1437,7 +1537,7 @@ class TestApplyBoardLessMarkersPure(unittest.TestCase):
             "schema_version": 3,
             "teams": {
                 "academy": _minimal_team_entry("academy"),
-                "mainevent": _customized_mainevent_entry(),
+                _BL: _customized_board_less_entry(),
             },
         }
         once = aiteamforge_paths.apply_board_less_markers(original)
@@ -1451,6 +1551,7 @@ class TestBoardLessBackfillOnDiskAdditiveIdempotent(unittest.TestCase):
     — never the real ~/.aiteamforge/team-paths.json."""
 
     def setUp(self):
+        _seed_synthetic_board_less(self)
         self._tmp = tempfile.mkdtemp(prefix="xaca0794_backfill_test_")
         self._config_path = os.path.join(self._tmp, "team-paths.json")
         _reset_module_cache()
@@ -1474,7 +1575,7 @@ class TestBoardLessBackfillOnDiskAdditiveIdempotent(unittest.TestCase):
             "teams": {
                 "academy": _minimal_team_entry("academy"),
                 "command": _minimal_team_entry("command"),
-                "mainevent": _customized_mainevent_entry(),
+                _BL: _customized_board_less_entry(),
             },
         }
         with open(self._config_path, "w", encoding="utf-8") as fh:
@@ -1485,13 +1586,13 @@ class TestBoardLessBackfillOnDiskAdditiveIdempotent(unittest.TestCase):
         original = self._write_legacy_config()
 
         result = aiteamforge_paths.load_config()  # triggers the on-disk backfill
-        me = result["teams"]["mainevent"]
+        me = result["teams"][_BL]
 
         self.assertIs(me.get("board_less"), True)
         self.assertEqual(me.get("alias_of"), "command")
-        for key in original["teams"]["mainevent"]:
+        for key in original["teams"][_BL]:
             self.assertEqual(
-                me[key], original["teams"]["mainevent"][key],
+                me[key], original["teams"][_BL][key],
                 f"Field {key!r} must survive the on-disk backfill unchanged",
             )
         # academy / command untouched.
@@ -1525,6 +1626,9 @@ class TestBoardLessBackfillOnDiskAdditiveIdempotent(unittest.TestCase):
 
 class TestBoardLessHelperPredicates(unittest.TestCase):
 
+    def setUp(self):
+        _seed_synthetic_board_less(self)
+
     def test_team_is_board_less_true_for_explicit_marker(self):
         self.assertTrue(aiteamforge_paths.team_is_board_less({"board_less": True}))
 
@@ -1539,7 +1643,7 @@ class TestBoardLessHelperPredicates(unittest.TestCase):
 
     def test_board_less_alias_of_uses_explicit_value_when_present(self):
         self.assertEqual(
-            aiteamforge_paths.board_less_alias_of("mainevent", {"alias_of": "command"}),
+            aiteamforge_paths.board_less_alias_of(_BL, {"alias_of": "command"}),
             "command",
         )
 
@@ -1548,7 +1652,7 @@ class TestBoardLessHelperPredicates(unittest.TestCase):
         — this is what keeps the legacy (un-migrated) fallback's error message
         helpful even before the marker backfill has run."""
         self.assertEqual(
-            aiteamforge_paths.board_less_alias_of("mainevent", {}),
+            aiteamforge_paths.board_less_alias_of(_BL, {}),
             "command",
         )
 
@@ -1573,6 +1677,7 @@ class TestBoardLessHelperPredicates(unittest.TestCase):
 class TestSharedOnDiskRewriteContract(unittest.TestCase):
 
     def setUp(self):
+        _seed_synthetic_board_less(self)
         self._tmp = tempfile.mkdtemp(prefix="xaca0794_rewrite_test_")
         self._config_path = os.path.join(self._tmp, "team-paths.json")
         _reset_module_cache()
@@ -1600,7 +1705,7 @@ class TestSharedOnDiskRewriteContract(unittest.TestCase):
         teams = {
             "academy": _minimal_team_entry("academy"),
             "command": _minimal_team_entry("command"),
-            "mainevent": _customized_mainevent_entry(),
+            _BL: _customized_board_less_entry(),
         }
         if with_scrub_violation:
             teams["freelance"] = _minimal_team_entry("freelance")
@@ -1613,7 +1718,7 @@ class TestSharedOnDiskRewriteContract(unittest.TestCase):
         with open(path or self._config_path, encoding="utf-8") as fh:
             on_disk = json.load(fh)
         self.assertIs(
-            on_disk["teams"]["mainevent"].get("board_less"), True,
+            on_disk["teams"][_BL].get("board_less"), True,
             "precondition: the self-heal pass must actually have rewritten the file",
         )
 
@@ -1675,7 +1780,7 @@ class TestSharedOnDiskRewriteContract(unittest.TestCase):
         with open(real_path, encoding="utf-8") as fh:
             on_disk = json.load(fh)
         self.assertIs(
-            on_disk["teams"]["mainevent"].get("board_less"), True,
+            on_disk["teams"][_BL].get("board_less"), True,
             "the symlink target did not receive the rewrite",
         )
 
@@ -1763,6 +1868,7 @@ class TestShellBoardLessAliasFallbackParity(unittest.TestCase):
     HELPERS = Path(__file__).resolve().parent.parent / "kanban-helpers.sh"
 
     def setUp(self):
+        _seed_synthetic_board_less(self)
         if shutil.which("zsh") is None:
             self.skipTest("zsh not available")
         if not self.HELPERS.is_file():
@@ -1775,7 +1881,7 @@ class TestShellBoardLessAliasFallbackParity(unittest.TestCase):
         except OSError:
             pass
 
-    def _run_alias_of(self, overlay: dict, team: str = "mainevent"):
+    def _run_alias_of(self, overlay: dict, team: str = _BL):
         """Source kanban-helpers.sh under zsh against a temp overlay and echo
         _kb_board_less_alias_of's stdout + exit status."""
         import subprocess
@@ -1803,36 +1909,43 @@ class TestShellBoardLessAliasFallbackParity(unittest.TestCase):
             "teams": {
                 "academy": _minimal_team_entry("academy"),
                 "command": _minimal_team_entry("command"),
-                "mainevent": mainevent_entry,
+                _BL: mainevent_entry,
             },
         }
 
     def test_alias_falls_back_to_builtin_when_overlay_omits_alias_of(self):
-        """THE BUG: board_less=true with NO alias_of used to yield empty output."""
-        entry = {"team_code": "MEV", "board_less": True}  # no alias_of
+        """board_less=true with NO alias_of: both halves fall back to the built-in
+        table. XACA-2015: the shell's built-in table is now EMPTY (mainevent, its
+        only row, is retired), while the synthetic id is a Python-only default
+        injected for this test -- so the shell reports board-less with NO target,
+        and Python agrees once the id is not a built-in default."""
+        entry = {"team_code": _BL_CODE, "board_less": True}  # no alias_of
         out, rc = self._run_alias_of(self._overlay(entry))
 
         self.assertEqual(rc, "0", "board-less team must still be reported as board-less")
-        self.assertEqual(
-            out, "command",
-            "shell must fall back to the built-in DEFAULT_TEAMS alias like Python's "
-            "board_less_alias_of() does — otherwise the error message loses the alias target",
-        )
-        # Parity: Python agrees on the same overlay entry.
-        self.assertEqual(aiteamforge_paths.board_less_alias_of("mainevent", entry), "command")
+        self.assertEqual(out, "", "no built-in shell alias exists for the synthetic id")
+        # Parity: with the id NOT a built-in default, Python also yields no target.
+        with mock.patch.dict(DEFAULT_TEAMS, clear=False):
+            DEFAULT_TEAMS.pop(_BL, None)
+            self.assertIsNone(aiteamforge_paths.board_less_alias_of(_BL, entry))
+        # And with the synthetic Python default present, the Python fallback resolves it.
+        self.assertEqual(aiteamforge_paths.board_less_alias_of(_BL, entry), "command")
 
     def test_alias_falls_back_when_overlay_alias_of_is_null(self):
         """A JSON null alias_of is one of the _ABSENT_SENTINELS — same fallback."""
-        entry = {"team_code": "MEV", "board_less": True, "alias_of": None}
+        entry = {"team_code": _BL_CODE, "board_less": True, "alias_of": None}
         out, rc = self._run_alias_of(self._overlay(entry))
 
         self.assertEqual(rc, "0")
-        self.assertEqual(out, "command")
-        self.assertEqual(aiteamforge_paths.board_less_alias_of("mainevent", entry), "command")
+        self.assertEqual(out, "", "no built-in shell alias exists for the synthetic id")
+        with mock.patch.dict(DEFAULT_TEAMS, clear=False):
+            DEFAULT_TEAMS.pop(_BL, None)
+            self.assertIsNone(aiteamforge_paths.board_less_alias_of(_BL, entry))
+        self.assertEqual(aiteamforge_paths.board_less_alias_of(_BL, entry), "command")
 
     def test_explicit_overlay_alias_of_still_wins(self):
         """The marker remains authoritative when it DOES carry a target."""
-        entry = {"team_code": "MEV", "board_less": True, "alias_of": "command"}
+        entry = {"team_code": _BL_CODE, "board_less": True, "alias_of": "command"}
         out, rc = self._run_alias_of(self._overlay(entry))
 
         self.assertEqual(rc, "0")
@@ -1841,7 +1954,7 @@ class TestShellBoardLessAliasFallbackParity(unittest.TestCase):
     def test_non_board_less_team_returns_nonzero(self):
         """A normal team must NOT be reported as a board-less alias."""
         out, rc = self._run_alias_of(
-            self._overlay(_customized_mainevent_entry()), team="academy",
+            self._overlay(_customized_board_less_entry()), team="academy",
         )
         self.assertEqual(rc, "1")
         self.assertEqual(out, "")
@@ -1862,80 +1975,53 @@ class TestShellBoardLessAliasFallbackParity(unittest.TestCase):
 # donating the board-less alias's port to an arbitrary per-project child.
 # ---------------------------------------------------------------------------
 
-class TestMainEventPortBandRegression(unittest.TestCase):
-    """Locks the XACA-0806 subitem-3 fix and its surrounding invariants.
+class TestResolveTemplateBandExplicitBeatsHeuristic(unittest.TestCase):
+    """XACA-0806 subitem 3 ordering regression, re-pointed at a SYNTHETIC template.
 
-    See module docstring block above for the ticket recap.
+    The original subject was "mainevent" (a bare board-less DEFAULT_TEAMS row AND
+    a separate _TEMPLATE_PORT_BANDS per-project band). XACA-2015 retired it, so
+    the ordering rule it guards -- an explicit _TEMPLATE_PORT_BANDS declaration is
+    authoritative and must beat the strip-dash heuristic -- is kept alive with a
+    synthetic template that has the same shape.
     """
 
-    # ── (a) THE regression test for the shadowing bug ──────────────────────
-
-    def test_resolve_template_band_unseeded_mainevent_uses_per_project_band(self):
-        """_resolve_template_band('mainevent-<unseeded>') MUST return (8401, 19),
-        the per-project band — NOT (8400, 1), the bare board-less alias's own
-        band.
-
-        THE TRAP this guards against: "mainevent" has a bare entry in
-        DEFAULT_TEAMS (the board-less alias, lcars_port_base=8400,
-        lcars_port_range=1 — see that entry above). _resolve_template_band()
-        also has an explicit _TEMPLATE_PORT_BANDS["mainevent"] = (8401, 19)
-        declaration for per-project children. Before XACA-0806 subitem 3, the
-        function's strip-dash tolerant-lookup step ran BEFORE the explicit-band
-        step, so an instance id that only matched via strip-dash (i.e. anything
-        NOT already a seeded key in DEFAULT_TEAMS) would find the bare
-        "mainevent" entry FIRST and return its (8400, 1) band instead — a
-        silent donation of the alias's own port range to an arbitrary
-        per-project instance.
+    def test_explicit_band_beats_bare_entry_for_unseeded_instance(self):
+        """_resolve_template_band('synthtpl-<unseeded>') MUST return the explicit
+        per-project band, NOT the bare 'synthtpl' row's own band via strip-dash.
 
         DO NOT "simplify" _resolve_template_band()'s step ordering back to
-        strip-dash-before-explicit-band as a cleanup — that ordering IS the
-        bug this test exists to catch. The explicit _TEMPLATE_PORT_BANDS
-        declaration must be checked before the heuristic derivation for any
-        template (like mainevent) that has BOTH a bare DEFAULT_TEAMS entry AND
-        a separate _TEMPLATE_PORT_BANDS entry for its instances.
-
-        "<unseeded>" here means a project name deliberately absent from the 5
-        seeded mainevent-* keys in DEFAULT_TEAMS (mainevent-dev-team,
-        mainevent-maineventapp-ios/-android/-functions,
-        mainevent-maineventwrapper-ios) — the pathological case this bug
-        actually affected. A seeded key would hit step 1 (direct match) and
-        never reach the ordering this test is about.
+        strip-dash-before-explicit-band: that ordering IS the bug this guards.
         """
-        self.assertNotIn(
-            "mainevent-somefutureproject", DEFAULT_TEAMS,
-            "test fixture must be an unseeded instance id, or this test "
-            "exercises step 1 (direct match) instead of the ordering fix",
-        )
-        result = aiteamforge_paths._resolve_template_band("mainevent-somefutureproject")
-        self.assertEqual(
-            result, (8401, 19),
-            "unseeded 'mainevent-<project>' must resolve via the explicit "
-            "_TEMPLATE_PORT_BANDS declaration (8401, 19), not the bare alias's "
-            "own band (8400, 1) via strip-dash shadowing",
-        )
-
-    # ── (b) explicit-band-beats-heuristic must NOT regress templates that ──
-    # ── intentionally resolve via seeded *-instance entries instead of a ───
-    # ── _TEMPLATE_PORT_BANDS declaration ────────────────────────────────────
+        bare = {"team_code": "STP", "lcars_port": 9900, "lcars_port_base": 9900,
+                "lcars_port_range": 1}
+        with mock.patch.dict(DEFAULT_TEAMS, {"synthtpl": bare}), \
+             mock.patch.dict(aiteamforge_paths._TEMPLATE_PORT_BANDS, {"synthtpl": (9901, 19)}):
+            self.assertNotIn("synthtpl-somefutureproject", DEFAULT_TEAMS)
+            self.assertEqual(
+                aiteamforge_paths._resolve_template_band("synthtpl-somefutureproject"),
+                (9901, 19),
+                "an unseeded instance must resolve via the explicit "
+                "_TEMPLATE_PORT_BANDS declaration, not the bare row's own band",
+            )
+            # The bare id itself still resolves by direct key (step 1).
+            self.assertEqual(
+                aiteamforge_paths._resolve_template_band("synthtpl"), (9900, 1),
+            )
 
     def test_finance_legal_medical_absent_from_template_port_bands(self):
         """finance/legal/medical are DELIBERATELY absent from
-        _TEMPLATE_PORT_BANDS (XACA-0643) — they resolve via their seeded
-        *-instance entries in DEFAULT_TEAMS instead. If a future edit adds
-        them there by mistake, this documents the intentional absence so the
-        change is caught and reviewed, not silently accepted."""
+        _TEMPLATE_PORT_BANDS (XACA-0643) -- they resolve via their seeded
+        *-instance entries in DEFAULT_TEAMS instead."""
         for base_template in ("finance", "legal", "medical"):
             self.assertNotIn(
                 base_template, aiteamforge_paths._TEMPLATE_PORT_BANDS,
-                f"'{base_template}' must stay OUT of _TEMPLATE_PORT_BANDS — "
+                f"'{base_template}' must stay OUT of _TEMPLATE_PORT_BANDS -- "
                 "it resolves via its seeded *-instance entry, not a declared band",
             )
 
     def test_finance_legal_medical_bands_unaffected_by_reordering(self):
-        """The explicit-band-before-strip-dash reordering (XACA-0806 subitem 3)
-        must be a no-op for templates with NO _TEMPLATE_PORT_BANDS entry: the
-        explicit-band step simply misses and falls through to strip-dash
-        exactly as before the reorder. Assert the resolved bands explicitly."""
+        """The explicit-band-before-strip-dash reordering must be a no-op for
+        templates with NO _TEMPLATE_PORT_BANDS entry."""
         self.assertEqual(
             aiteamforge_paths._resolve_template_band("finance-personal"), (8360, 10),
         )
@@ -1948,8 +2034,7 @@ class TestMainEventPortBandRegression(unittest.TestCase):
 
     def test_freelance_band_unaffected_by_reordering(self):
         """freelance IS in _TEMPLATE_PORT_BANDS (8500, 100) and has NO bare
-        DEFAULT_TEAMS entry — the reordering must not change its resolution,
-        whether queried by base template id or by an (unseeded) instance id."""
+        DEFAULT_TEAMS entry -- the reordering must not change its resolution."""
         self.assertEqual(
             aiteamforge_paths._resolve_template_band("freelance"), (8500, 100),
         )
@@ -1958,10 +2043,17 @@ class TestMainEventPortBandRegression(unittest.TestCase):
             (8500, 100),
         )
 
-    # ── (c) no mainevent instance collides with the bare alias's 8400; all ─
-    # ── 5 registered instances fall inside [8401, 8419] ─────────────────────
 
-    _SEEDED_MAINEVENT_INSTANCES = (
+class TestMainEventRetiredReservation(unittest.TestCase):
+    """XACA-2015: the NEW truth for what used to be the mainevent contract.
+
+    The board-less "mainevent" alias and its five mainevent-<project> rows are no
+    longer DEFAULT_TEAMS rows. Their ids, codes and port bands are RESERVED in
+    RETIRED_TEAMS, item-prefix routing for history is kept, and the board-less
+    machinery still honours a stale overlay that carries the markers.
+    """
+
+    _RETIRED_INSTANCES = (
         "mainevent-dev-team",
         "mainevent-maineventapp-ios",
         "mainevent-maineventapp-android",
@@ -1969,65 +2061,69 @@ class TestMainEventPortBandRegression(unittest.TestCase):
         "mainevent-maineventwrapper-ios",
     )
 
-    def test_five_seeded_mainevent_instances_present(self):
-        """Fixture sanity: all 5 instances subitem 2 registered are still
-        present in DEFAULT_TEAMS (guards against an instance being silently
-        dropped without this test noticing)."""
-        for instance in self._SEEDED_MAINEVENT_INSTANCES:
-            self.assertIn(instance, DEFAULT_TEAMS, f"{instance} missing from DEFAULT_TEAMS")
+    def test_bare_mainevent_is_retired_not_live(self):
+        self.assertNotIn("mainevent", DEFAULT_TEAMS)
+        retired = aiteamforge_paths.RETIRED_TEAMS["mainevent"]
+        # Same identity and band the removed row carried.
+        self.assertEqual(retired["team_code"], "MEV")
+        self.assertEqual(retired["lcars_port_base"], 8400)
+        self.assertEqual(retired["lcars_port_range"], 1)
+        self.assertTrue(aiteamforge_paths.is_retired_team_id("mainevent"))
+        self.assertEqual(get_team_from_code("MEV", config={"teams": {}}), "mainevent")
 
-    def test_seeded_mainevent_instance_ports_fall_inside_own_band(self):
-        """Every seeded mainevent-<project> instance's lcars_port must fall
-        inside [8401, 8419) — mainevent's per-project band — and NONE may
-        equal 8400, the bare board-less alias's own port."""
-        band_base, band_range = aiteamforge_paths._TEMPLATE_PORT_BANDS["mainevent"]
-        self.assertEqual((band_base, band_range), (8401, 19))
-        for instance in self._SEEDED_MAINEVENT_INSTANCES:
-            port = DEFAULT_TEAMS[instance]["lcars_port"]
-            self.assertNotEqual(
-                port, 8400,
-                f"{instance}'s port must not collide with the bare 'mainevent' "
-                "alias's own port 8400",
-            )
-            self.assertTrue(
-                band_base <= port < band_base + band_range,
-                f"{instance}'s port {port} must fall inside [{band_base}, "
-                f"{band_base + band_range}) — its own declared band",
-            )
+    def test_five_per_project_instances_are_retired_not_live(self):
+        for instance in self._RETIRED_INSTANCES:
+            with self.subTest(instance=instance):
+                self.assertNotIn(instance, DEFAULT_TEAMS)
+                self.assertIn(instance, aiteamforge_paths.RETIRED_TEAMS)
+                self.assertTrue(aiteamforge_paths.is_retired_team_id(instance))
 
-    def test_seeded_mainevent_instance_ports_are_unique(self):
-        """No two seeded mainevent instances may share a port (would be a
-        silent double-allocation within DEFAULT_TEAMS itself)."""
-        ports = [DEFAULT_TEAMS[i]["lcars_port"] for i in self._SEEDED_MAINEVENT_INSTANCES]
-        self.assertEqual(
-            len(ports), len(set(ports)),
-            f"duplicate lcars_port among seeded mainevent instances: {ports}",
-        )
+    def test_per_project_instances_share_the_reserved_8401_band_with_unique_codes(self):
+        """Each retired per-project row reserves the XACA-0806 band [8401, 8420),
+        and no two share a team code (item-prefix routing stays unambiguous)."""
+        codes = []
+        for instance in self._RETIRED_INSTANCES:
+            entry = aiteamforge_paths.RETIRED_TEAMS[instance]
+            self.assertEqual((entry["lcars_port_base"], entry["lcars_port_range"]), (8401, 19))
+            codes.append(entry["team_code"])
+        self.assertEqual(len(codes), len(set(codes)), f"duplicate retired team codes: {codes}")
+        self.assertIn((8401, 19), aiteamforge_paths.retired_port_bands())
+        self.assertIn((8400, 1), aiteamforge_paths.retired_port_bands())
 
-    # ── (d) the bare mainevent entry is untouched by this ticket ───────────
+    def test_retired_ids_resolve_no_template_band(self):
+        """They are not live: no band resolves (so no new instance can be allocated
+        inside a reserved band), including an unseeded mainevent-<project>."""
+        self.assertNotIn("mainevent", aiteamforge_paths._TEMPLATE_PORT_BANDS)
+        for template_id in ("mainevent", "mainevent-somefutureproject", *self._RETIRED_INSTANCES):
+            with self.subTest(template_id=template_id):
+                with self.assertRaises(ValueError):
+                    aiteamforge_paths._resolve_template_band(template_id)
 
-    def test_bare_mainevent_still_resolves_to_8400(self):
-        """The bare board-less 'mainevent' alias entry itself must still
-        resolve to port 8400 — this ticket only changed how UNSEEDED
-        per-project instances resolve, not the alias's own identity. Its band
-        is now [8400,8401) (range narrowed 10→1 by XACA-0806 to stop the
-        nominal overlap with the per-project band [8401,8419))."""
-        entry = DEFAULT_TEAMS["mainevent"]
-        self.assertEqual(entry["lcars_port"], 8400)
-        self.assertEqual(entry["lcars_port_base"], 8400)
-        self.assertEqual(entry["lcars_port_range"], 1)
-        # Direct-key lookup (step 1) must win for the bare key itself, same as
-        # before this ticket — it must NOT be redirected to the per-project band.
-        self.assertEqual(
-            aiteamforge_paths._resolve_template_band("mainevent"), (8400, 1),
-        )
+    def test_item_prefix_routing_for_history_is_kept(self):
+        code_map = build_team_code_map(config={"teams": {}})
+        self.assertEqual(code_map["MEV"], "mainevent")
+        for instance in self._RETIRED_INSTANCES:
+            code = aiteamforge_paths.RETIRED_TEAMS[instance]["team_code"]
+            self.assertEqual(code_map[code], instance)
 
-    def test_bare_mainevent_still_board_less_alias_of_command(self):
-        """The bare 'mainevent' entry's board_less/alias_of markers (XACA-0727/
-        XACA-0794) are untouched by this ticket."""
-        entry = DEFAULT_TEAMS["mainevent"]
-        self.assertTrue(entry.get("board_less"))
-        self.assertEqual(entry.get("alias_of"), "command")
+    def test_stale_overlay_mainevent_row_still_resolves_as_board_less(self):
+        """An old per-machine overlay may still carry the mainevent row with its
+        explicit markers: the board-less machinery is deliberately kept, so the
+        accessors still raise the clear alias KeyError (not a corruption error)."""
+        cfg = {
+            "schema_version": 3,
+            "teams": {
+                "academy": _minimal_team_entry("academy"),
+                "command": _minimal_team_entry("command"),
+                "mainevent": {"team_code": "MEV", "lcars_port": 8400,
+                              "board_less": True, "alias_of": "command"},
+            },
+        }
+        with mock.patch.object(aiteamforge_paths, "load_config", return_value=cfg):
+            with self.assertRaises(KeyError) as ctx:
+                aiteamforge_paths.get_team_kanban_dir("mainevent")
+            self.assertIn("command", str(ctx.exception))
+            self.assertEqual(aiteamforge_paths.get_team_lcars_port("mainevent"), 8400)
 
 
 # ---------------------------------------------------------------------------

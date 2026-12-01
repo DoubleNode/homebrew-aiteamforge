@@ -4101,8 +4101,9 @@ app.post('/api/epics/:team', requireAdminKey, (req, res) => {
 
         // Get team code for Epic ID
         const teamCodes = {
-            'academy': 'ACA', 'ios': 'IOS', 'android': 'AND', 'firebase': 'FIR',
-            'freelance': 'FRE', 'dns': 'DNS', 'command': 'CMD'
+            // XACA-2015: ios/android/firebase retired (their slice(0,3) fallback
+            // below still yields IOS/AND/FIR for any stale board).
+            'academy': 'ACA', 'freelance': 'FRE', 'dns': 'DNS', 'command': 'CMD'
         };
         const teamCode = teamCodes[team.toLowerCase()] || team.slice(0, 3).toUpperCase();
         const epicId = `E${teamCode}-${String(board.nextEpicId).padStart(4, '0')}`;

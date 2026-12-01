@@ -1,6 +1,7 @@
-"""XACA-0954-007: structural contract test over the 9 canonical team-transfer
+"""XACA-0954-007: structural contract test over the 6 canonical team-transfer
 YAML configs (17 until XACA-1337-016 moved the 8 client-specific
-freelance-<client>-<project> configs to the per-machine overlay dir).
+freelance-<client>-<project> configs to the per-machine overlay dir; 9
+until XACA-2015 retired the ios / android / firebase team definitions).
 
 CRITICAL CI CONSTRAINT: this test MUST NEVER assert that ~/dev-team/<product_dir>
 or ~/knowledge*/agents/<persona> exist on disk. Those directories exist on this
@@ -22,26 +23,26 @@ _CONFIG_DIR = Path(__file__).resolve().parents[2] / "team_transfer" / "config"
 
 # Symlinked aliases (a team shares config + working_dir with another team --
 # see the "Freelance alias" comment inside the target file). Intentional, not
-# accidental duplication -- excluded from the "9 canonical configs" count and
+# accidental duplication -- excluded from the "6 canonical configs" count and
 # separately pinned as symlinks below. XACA-2014: command.yaml was an alias of
 # the former client's channel config; that channel was removed and command.yaml
-# became a real canonical config, so the canonical count stays 9.
+# became a real canonical config, so the canonical count stayed 9 until XACA-2015 retired ios/android/firebase (now 6).
 _SYMLINK_ALIASES = {"freelance.yaml", "medical.yaml"}
 
 
 def _canonical_config_files() -> list[Path]:
-    """Return the REAL (non-symlink) yaml config files -- the 9 canonical configs."""
+    """Return the REAL (non-symlink) yaml config files -- the 6 canonical configs."""
     return sorted(p for p in _CONFIG_DIR.glob("*.yaml") if not p.is_symlink())
 
 
-def test_nine_canonical_configs_present():
+def test_six_canonical_configs_present():
     """Pins the count itself via a command that was actually run (Path.glob +
     is_symlink filter), not asserted from memory -- a config silently added or
     removed should be a visible test failure.
     """
     files = _canonical_config_files()
-    assert len(files) == 9, (
-        f"expected 9 canonical (non-symlink) team-transfer configs, found "
+    assert len(files) == 6, (
+        f"expected 6 canonical (non-symlink) team-transfer configs, found "
         f"{len(files)}: {[p.name for p in files]}"
     )
 
@@ -84,7 +85,7 @@ def test_symlink_aliases_remain_symlinks():
         p = _CONFIG_DIR / name
         assert p.exists(), f"{name} should exist (as a symlink)"
         assert p.is_symlink(), f"{name} is expected to be a symlink alias, but is a regular file"
-        # The alias must still resolve to one of the 9 canonical configs, not
+        # The alias must still resolve to one of the 6 canonical configs, not
         # to another symlink or a dangling target.
         target = p.resolve()
         assert target.is_file() and not target.is_symlink(), (

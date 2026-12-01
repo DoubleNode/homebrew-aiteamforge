@@ -3079,50 +3079,10 @@ SYNTH_MANIFEST
   git -C "$synth_inner" worktree remove --force "$synth_wt_path" >/dev/null 2>&1 || true
   rm -rf "$tmp_synth"
 
-  # --- Test 15: live parity check for iOS (if available) ---
-  _info "[selftest] Test 15: live iOS worktree parity check (skipped if repos unavailable)..."
-  local ios_container="/Users/Shared/Development/Main Event/MainEventApp-iOS"
-  if [ ! -d "$ios_container" ]; then
-    _info "[selftest] SKIP: Test 15 — iOS container not present on this machine"
-  else
-    # Compute canonical persona count for ios (groups: ios)
-    local ios_idx
-    ios_idx=$(jq -r '.deployments | to_entries[] | select(.value.team == "ios") | .key' "$MANIFEST" | awk 'NR==1')
-    local ios_canonical_count=0
-    if [ -n "$ios_idx" ]; then
-      ios_canonical_count=$(_source_files_for_deployment "$ios_idx" | wc -l | tr -d ' ')
-    fi
-
-    local ios_parity_pass=true
-    local ios_wt_checked=0
-    local ios_inner_root
-    while IFS= read -r ios_inner_root; do
-      [ -z "$ios_inner_root" ] && continue
-      local ios_wt
-      while IFS= read -r ios_wt; do
-        [ -z "$ios_wt" ] && continue
-        ios_wt_checked=$((ios_wt_checked + 1))
-        local ios_wt_count
-        ios_wt_count=$(find "${ios_wt}/.claude/agents" -maxdepth 1 -name '*.md' -type f 2>/dev/null | wc -l | tr -d ' ')
-        if [ "$ios_wt_count" -ne "$ios_canonical_count" ]; then
-          _warn "[selftest] iOS parity FAIL: $(basename "$ios_wt") has $ios_wt_count personas, expected $ios_canonical_count"
-          ios_parity_pass=false
-        else
-          _info "[selftest]   iOS $(basename "$ios_wt"): $ios_wt_count/$ios_canonical_count personas ✓"
-        fi
-      done < <(_list_repo_worktrees "$ios_inner_root")
-    done < <(_resolve_git_roots "$ios_container")
-
-    if [ "$ios_wt_checked" -eq 0 ]; then
-      _info "[selftest] SKIP: Test 15 — no active iOS worktrees on this machine"
-    elif [ "$ios_parity_pass" = true ]; then
-      _info "[selftest] PASS: Test 15 (iOS parity: $ios_wt_checked worktrees all at $ios_canonical_count personas)"
-      pass=$((pass + 1))
-    else
-      _err "[selftest] FAIL: Test 15 — iOS parity mismatch (run 'kb-sync-personas sync-worktrees ios' to fix)"
-      fail=$((fail + 1))
-    fi
-  fi
+  # --- Test 15: RETIRED (XACA-2015) ---
+  # It was a live parity check of the ios team's Main Event worktrees. The ios
+  # team definition is retired (its crew is the TNG theme pack), so there is no
+  # ios deployment to check. The number is kept so later tests keep their ids.
 
   # --- Test 16: nested main-root deploy — personas land in inner git root ---
   # Scenario: container-layout team where the git checkout is nested below the

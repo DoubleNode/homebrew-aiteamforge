@@ -327,30 +327,6 @@ DEFAULT_TEAMS: dict[str, dict[str, Any]] = {
             }
         ],
     },
-    "ios": {
-        "team_code": "IOS",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-iOS/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-iOS",
-        "lcars_port_base": 8260,
-        "lcars_port_range": 10,
-        "lcars_port": 8260,
-    },
-    "android": {
-        "team_code": "AND",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-Android/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-Android",
-        "lcars_port_base": 8280,
-        "lcars_port_range": 10,
-        "lcars_port": 8280,
-    },
-    "firebase": {
-        "team_code": "FIR",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-Functions/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-Functions",
-        "lcars_port_base": 8240,
-        "lcars_port_range": 10,
-        "lcars_port": 8240,
-    },
     "command": {
         "team_code": "CMD",
         "kanban_dir": "/Users/Shared/Development/Main Event/dev-team/kanban",
@@ -459,139 +435,6 @@ DEFAULT_TEAMS: dict[str, dict[str, Any]] = {
         "lcars_port": 8620,
         "primary_host": "darren-m1-mini",
     },
-    # ── Aliases (backward-compat, mirrors kanban_utils.py) ────────────────
-    # NOTE (XACA-0463): mainevent moves from 8234 → 8400 to resolve the existing
-    # command/mainevent collision. 8234 is in command's band [8230, 8240);
-    # mainevent's authoritative band is [8400, 8401) (XACA-0806 narrowed it from
-    # [8400, 8410): a board-less alias binds exactly its one fixed port).
-    #
-    # XACA-0727: mainevent is now a BOARD-LESS alias — it carries NO kanban_dir /
-    # working_dir. 'command' is the operative kanban identity for Main Event
-    # cross-platform coordination (it owns command-board.json in
-    # /Users/Shared/Development/Main Event/dev-team/kanban); mainevent has no
-    # board of its own. Previously mainevent DUPLICATED command's kanban_dir, so
-    # any kb-* op resolving team 'mainevent' derived a phantom
-    # mainevent-board.json (which never existed) and failed. The entry persists
-    # ONLY for its port / identity — LCARS port 8400, team_code MEV — used by the
-    # mainevent-<project> crew launcher (mainevent-startup.sh). Board-less means
-    # get_team_kanban_dir("mainevent") / get_team_working_dir("mainevent") raise a
-    # clear KeyError; team-iterating consumers (server.py _build_team_kanban_dirs,
-    # kanban-backup.py, kanban_utils.py) skip it via try/except. The hardcoded
-    # server.py fallback already omits mainevent, so dynamic + fallback now agree.
-    "mainevent": {
-        "team_code": "MEV",
-        # board-less alias (XACA-0727): intentionally NO kanban_dir / working_dir.
-        # XACA-0794: the ABSENCE of kanban_dir is now stated EXPLICITLY rather than
-        # left to be inferred from a bare null. JSON carries no comments, so a human
-        # reading ~/.aiteamforge/team-paths.json saw only `"kanban_dir": null` and
-        # reasonably concluded "corruption" — this misread the design twice (the
-        # XACA-0724 gate spec, and XACA-0794 itself, which was filed to DELETE this
-        # entry). These two keys make the intent self-documenting in the data:
-        #   board_less: true  → owns no kanban board; this is CORRECT, not corrupt.
-        #   alias_of: command → the operative kanban identity to use instead.
-        # DO NOT DELETE this entry: it is live infrastructure (LCARS port 8400,
-        # team_code MEV, mainevent-startup.sh crew launcher, the VOY crew personas in
-        # .claude/themes-master/voy/agents/, formerly agents-master/mainevent/). Board-less means kanban_dir/working_dir stay ABSENT.
-        "board_less": True,
-        "alias_of": "command",
-        "lcars_port_base": 8400,
-        # range 1 (XACA-0806): a board-less alias binds exactly ONE port (its
-        # fixed lcars_port 8400) and is never dynamically allocated via
-        # compute_instance_port, so it needs no multi-port band. It was 10
-        # ([8400,8410)) from XACA-0463's move off 8234; that width nominally
-        # overlapped the per-project band _TEMPLATE_PORT_BANDS["mainevent"] =
-        # (8401,19) → [8401,8419) on 8401-8409, violating the team-id-contract
-        # "bands MUST NOT overlap" rule. Narrowing to [8400,8401) removes the
-        # overlap; inert in practice (nothing allocated in the old 8401-8409 tail).
-        "lcars_port_range": 1,
-        "lcars_port": 8400,
-    },
-
-    # ── MainEvent per-project crew instances (XACA-0806) ──────────────────
-    # mainevent-startup.sh <PROJECTID> launches an 8-terminal VOY-themed crew
-    # against an arbitrary Main Event project directory; each run's LCARS server
-    # is addressed by SESSION_PREFIX = "mainevent-<project-lower>" (see
-    # LCARS_TEAM_NAME in mainevent/scripts/mainevent-lcars-startup.sh — it is
-    # passed to lcars-ui/server.py as LCARS_TEAM for data isolation, so this
-    # registry entry's kanban_dir is what that server instance actually renders).
-    # These are DELIBERATELY separate registry keys from "ios"/"android"/
-    # "firebase"/"command" even though 4 of the 5 point at the SAME physical
-    # kanban_dir as those teams — mainevent-startup.sh is an alternate,
-    # cross-platform-themed way to open a session against that same board, not
-    # a different board. This mirrors the pre-existing bare "mainevent" →
-    # 'command' relationship, just via a plain duplicate entry instead of
-    # board_less/alias_of (these instances DO own an addressable kanban_dir,
-    # unlike the coordination-only bare alias above).
-    #
-    # Port band [8401, 8419] per _TEMPLATE_PORT_BANDS["mainevent"] above. Only
-    # the 5 project directories verified to exist under
-    # "/Users/Shared/Development/Main Event/" at registration time are seeded;
-    # mainevent-startup.sh's SHELL fallback (resolve_lcars_port_fallback, now
-    # rebased to the same [8401, 8419] band) still covers any future PROJECTID
-    # run against this launcher that isn't listed here.
-    #
-    # No component_label/copyright_owner/license_type/notice_template/year_start
-    # keys: lcars-ui/server.py's copyright endpoints read those via `.get()` and
-    # tolerate absence (renders as an unfilled placeholder); inventing values for
-    # a script-driven registration risked recording incorrect licensing metadata.
-    "mainevent-dev-team": {
-        # DEFAULT_PROJECT in mainevent-connect.sh. Same working_dir/kanban_dir as
-        # team "command" (Main Event's dev-team repo IS command's board).
-        "team_code": "MDT",
-        "kanban_dir": "/Users/Shared/Development/Main Event/dev-team/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/dev-team",
-        "lcars_port_base": 8401,
-        "lcars_port_range": 19,
-        "lcars_port": 8401,
-    },
-    "mainevent-maineventapp-ios": {
-        # Same working_dir/kanban_dir as team "ios".
-        "team_code": "MAI",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-iOS/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-iOS",
-        "lcars_port_base": 8401,
-        "lcars_port_range": 19,
-        "lcars_port": 8402,
-    },
-    "mainevent-maineventapp-android": {
-        # Same working_dir/kanban_dir as team "android". Project uses a
-        # /develop worktree; kanban_dir stays at the project ROOT (matches
-        # mainevent-startup.sh's dirname($PROJECT_DIR)/kanban derivation when
-        # USE_WORKTREE=true — the develop/kanban subdir holds only gitignored
-        # per-worktree knowledge, never the live board).
-        "team_code": "MAA",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-Android/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-Android",
-        "lcars_port_base": 8401,
-        "lcars_port_range": 19,
-        "lcars_port": 8403,
-    },
-    "mainevent-maineventapp-functions": {
-        # Same working_dir/kanban_dir as team "firebase". Also has a /develop
-        # worktree; see the android entry's note above re: kanban_dir staying
-        # at the project root.
-        "team_code": "MAF",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventApp-Functions/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventApp-Functions",
-        "lcars_port_base": 8401,
-        "lcars_port_range": 19,
-        "lcars_port": 8404,
-    },
-    "mainevent-maineventwrapper-ios": {
-        # No existing "ios"-style team owns this dir — MainEventWrapper-iOS is a
-        # standalone legacy repo with no sibling team entry to duplicate. Its
-        # project directory exists (verified at registration) but has NEVER had
-        # a kanban board initialized (no kanban_dir on disk yet, no /develop
-        # worktree) — kb_ensure_team_initialized in mainevent-startup.sh will
-        # provision kanban_dir on first run, same as any other net-new team.
-        "team_code": "MWI",
-        "kanban_dir": "/Users/Shared/Development/Main Event/MainEventWrapper-iOS/kanban",
-        "working_dir": "/Users/Shared/Development/Main Event/MainEventWrapper-iOS",
-        "lcars_port_base": 8401,
-        "lcars_port_range": 19,
-        "lcars_port": 8405,
-    },
-
     # XACA-0643: bare "medical" and "freelance" aliases REMOVED. They are
     # parameterized templates (medical needs a project; freelance needs
     # client+project) per the team-id contract, so a bare key is a contract
@@ -599,10 +442,84 @@ DEFAULT_TEAMS: dict[str, dict[str, Any]] = {
     # drops them with a loud warning on every read. Seeding them here just
     # produced the warning noise + invalid team-paths.json keys. The concrete
     # instances ("medical-general", "freelance-<client>-<project>") are the
-    # only valid forms. "mainevent" stays above: it is NOT parameterized
-    # (single instance), so a bare key is legitimate — though board-less as of
-    # XACA-0727 (it owns no kanban_dir; 'command' is the operative board).
+    # only valid forms.
+    #
+    # XACA-2015 (XACA-1802 P3): the ios / android / firebase team rows, the
+    # board-less "mainevent" alias and the mainevent-<project> per-project rows
+    # are RETIRED. Their crews live on as theme packs (.claude/themes-master/,
+    # selectable via `kb-init-team --series TNG|TOS|DS9|VOY`). Their ids, team
+    # codes and port bands are RESERVED in RETIRED_TEAMS below, never freed.
 }
+
+
+# ---------------------------------------------------------------------------
+# XACA-2015: retired team ids, codes and port bands (RESERVED, never reused)
+# ---------------------------------------------------------------------------
+#
+# These were DEFAULT_TEAMS rows until XACA-2015 retired the team definitions.
+# The lead decision was to RESERVE, not free, them:
+#   * the ids may not be provisioned again (kb-init-team refuses them, and any
+#     `mainevent-<anything>` id via RETIRED_TEAM_ID_PREFIXES);
+#   * the team codes may not be handed to a new team, because historical item
+#     ids (XIOS-/XAND-/XFIR-/XMEV-/XMDT-...) must keep routing to the old team
+#     id rather than to some unrelated new team;
+#   * the LCARS port bands stay reserved so a box that still runs a stale team
+#     (XACA-1805 removes those) never collides with a newly allocated band.
+#
+# NOTHING here is a live team: list_teams(), the seed/default config, seed
+# convergence and compute_instance_port() never read this mapping. Only
+# build_team_code_map() / get_team_from_code() consult it, as a LOWEST-priority
+# base, so item-prefix routing for history is unchanged.
+#
+# SHELL MIRROR: scripts/kb-init-team carries a static copy (_KB_RETIRED_*), because
+# it also runs in LOCAL-ONLY mode where this module is absent. The parity test
+# kanban-hooks/test_retired_teams_parity.py fails if the two drift.
+RETIRED_TEAMS: dict[str, dict[str, Any]] = {
+    "ios":       {"team_code": "IOS", "lcars_port_base": 8260, "lcars_port_range": 10, "retired_by": "XACA-2015"},
+    "android":   {"team_code": "AND", "lcars_port_base": 8280, "lcars_port_range": 10, "retired_by": "XACA-2015"},
+    "firebase":  {"team_code": "FIR", "lcars_port_base": 8240, "lcars_port_range": 10, "retired_by": "XACA-2015"},
+    # The former board-less alias (alias_of "command"); bound exactly port 8400.
+    "mainevent": {"team_code": "MEV", "lcars_port_base": 8400, "lcars_port_range": 1, "retired_by": "XACA-2015"},
+    # The former mainevent-<project> template band [8401, 8420) (XACA-0806).
+    # Instance codes of the seeded per-project rows, kept for item routing.
+    "mainevent-dev-team":               {"team_code": "MDT", "lcars_port_base": 8401, "lcars_port_range": 19, "retired_by": "XACA-2015"},
+    "mainevent-maineventapp-ios":       {"team_code": "MAI", "lcars_port_base": 8401, "lcars_port_range": 19, "retired_by": "XACA-2015"},
+    "mainevent-maineventapp-android":   {"team_code": "MAA", "lcars_port_base": 8401, "lcars_port_range": 19, "retired_by": "XACA-2015"},
+    "mainevent-maineventapp-functions": {"team_code": "MAF", "lcars_port_base": 8401, "lcars_port_range": 19, "retired_by": "XACA-2015"},
+    "mainevent-maineventwrapper-ios":   {"team_code": "MWI", "lcars_port_base": 8401, "lcars_port_range": 19, "retired_by": "XACA-2015"},
+}
+
+# Any id starting with one of these prefixes is retired too: mainevent-startup.sh
+# accepted an ARBITRARY project id, so the per-project family is open-ended.
+RETIRED_TEAM_ID_PREFIXES: tuple[str, ...] = ("mainevent-",)
+
+
+def is_retired_team_id(team_id: str) -> bool:
+    """Return True iff *team_id* is a retired (reserved) team id (XACA-2015).
+
+    Exact match against RETIRED_TEAMS, or any RETIRED_TEAM_ID_PREFIXES prefix
+    (``mainevent-<anything>``). Case-sensitive, like every team id.
+    """
+    if not isinstance(team_id, str) or not team_id:
+        return False
+    return team_id in RETIRED_TEAMS or team_id.startswith(RETIRED_TEAM_ID_PREFIXES)
+
+
+def retired_team_codes() -> frozenset[str]:
+    """Return the set of reserved (retired) 3-letter team codes (XACA-2015)."""
+    return frozenset(e["team_code"].upper() for e in RETIRED_TEAMS.values())
+
+
+def retired_port_bands() -> list[tuple[int, int]]:
+    """Return the distinct reserved LCARS port bands as sorted (base, range) pairs.
+
+    Each band is the half-open interval [base, base + range). The mainevent
+    per-project rows share one band, so it appears once (XACA-2015).
+    """
+    return sorted({
+        (int(e["lcars_port_base"]), int(e["lcars_port_range"]))
+        for e in RETIRED_TEAMS.values()
+    })
 
 # ---------------------------------------------------------------------------
 # Internal config cache
@@ -760,54 +677,12 @@ _PARAMETERIZED_TEMPLATES: frozenset[str] = frozenset({"finance", "legal", "medic
 # installs. finance/legal/medical resolve via their seeded *-instance entries and
 # intentionally are NOT duplicated here (avoids band drift). (XACA-0643)
 #
-# "mainevent" (XACA-0806): mainevent-startup.sh accepts an ARBITRARY PROJECTID
-# (SESSION_PREFIX = "mainevent-<project-lower>"), so per-project instances can
-# never all be pre-seeded in DEFAULT_TEAMS — this band is what lets kb-port-fix
-# reason about (and eventually renumber) any mainevent-<project> instance, seeded
-# or not. Base is 8401, NOT 8400: 8400 is the bare board-less "mainevent" alias's
-# own lcars_port (team_code MEV, alias_of "command" — see that entry above) and
-# must stay uncollidable with a per-project instance landing at the band's first
-# slot. Range 19 gives [8401, 8419], deliberately clear of freelance's band
-# [8500, 8600) — the whole point of this ticket was that mainevent per-project
-# instances were landing inside freelance's band via a stale 8510/90 shell
-# fallback (see mainevent-startup.sh's resolve_lcars_port_fallback call site).
-#
-# RESOLVED (XACA-0806 subitem 3): unlike freelance, "mainevent" DOES have a
-# bare entry in DEFAULT_TEAMS (board-less alias, lcars_port_base 8400 /
-# lcars_port_range 1 — narrowed from 10 by XACA-0806's review response so the
-# alias band [8400, 8401) no longer overlaps this per-project band).
-# _resolve_template_band() used to resolve "mainevent-<anything>" to that bare
-# entry's OWN (8400, 1) band via its strip-dash tolerant-lookup step, BEFORE
-# this dict was ever consulted — so an UNREGISTERED mainevent-<project> run
-# through compute_instance_port() would allocate from the bare alias's
-# [8400, 8401) band instead of [8401, 8419] and collide with the alias's own
-# port 8400. Fixed by reordering _resolve_template_band() so an explicit
-# _TEMPLATE_PORT_BANDS declaration is checked BEFORE the strip-dash heuristic
-# (see that function's ORDERING RATIONALE docstring).
-#
-# RESIDUAL CAVEAT (flagged for follow-up, NOT fixable from a dev-team-only
-# change): kb-port-fix.py (homebrew-tap/libexec/commands/ — tap-only, no
-# dev-team mirror) computes the template for an existing team-paths.json
-# instance id via its OWN `_split_template(iid)` helper (first dash-component
-# only) BEFORE calling compute_instance_port(), e.g.
-# `compute_instance_port(_split_template("mainevent-someproject"), ...)` ==
-# `compute_instance_port("mainevent", ...)`. That pre-strip throws away the
-# child suffix this fix relies on — _resolve_template_band("mainevent") alone
-# still (correctly, for a literal bare-alias query) returns (8400, 1) at step
-# 1's direct match. So kb-port-fix.py's RENUMBERING path (used when an
-# existing mainevent-<project> entry collides or has a null port) would still
-# misallocate into the bare alias's [8400, 8401) band. The fix belongs in
-# kb-port-fix.py itself: pass the FULL iid to compute_instance_port(iid, ...)
-# instead of the pre-split base, letting this function's own tolerant
-# resolution (steps 1-4 below) disambiguate correctly. Requires a tap-side
-# commit; out of reach from this worktree (tap submodule uninitialized here,
-# and homebrew-tap/ in the main repo is read-only reference-only per policy).
-# The mainevent-startup.sh SHELL fallback (a separate, cksum-based mechanism —
-# see resolve_lcars_port_fallback in scripts/lcars-launch-helpers.sh) does NOT
-# go through this function at all and is unaffected either way.
+# XACA-2015: the "mainevent" per-project band (8401, 19) that XACA-0806 declared
+# here is retired with the team and is now RESERVED in RETIRED_TEAMS.
 _TEMPLATE_PORT_BANDS: dict[str, tuple[int, int]] = {
     "freelance": (8500, 100),
-    "mainevent": (8401, 19),
+    # XACA-2015: "mainevent" (8401, 19) removed with the team; the band is now
+    # RESERVED in RETIRED_TEAMS, so compute_instance_port() cannot allocate it.
 }
 
 
@@ -816,8 +691,10 @@ _TEMPLATE_PORT_BANDS: dict[str, tuple[int, int]] = {
 # ---------------------------------------------------------------------------
 #
 # A board-less team owns NO kanban board but retains its other identities (LCARS
-# port, team_code, crew launcher, personas). "mainevent" is the canonical case:
-# 'command' is the operative kanban identity for Main Event coordination.
+# port, team_code, crew launcher, personas). "mainevent" was the canonical case
+# until XACA-2015 retired it; DEFAULT_TEAMS now seeds NO board-less team, but
+# this machinery stays because a stale per-machine overlay may still carry a
+# board-less entry (and its board_less/alias_of markers) until XACA-1805.
 #
 # Absence of kanban_dir/working_dir is representable four ways across the two
 # canonical registry seeds (K661 — dual-canonical registry):
@@ -1004,7 +881,8 @@ def _available_teams_hint(config: dict) -> str:
     """Return a comma-separated list of team names for error messages."""
     teams = list(config.get("teams", {}).keys())
     # Filter out the non-parameterized alias name to keep the hint shorter.
-    # (medical/freelance bare aliases removed in XACA-0643.)
+    # (medical/freelance bare aliases removed in XACA-0643.) "mainevent" is
+    # retired (XACA-2015) but a stale overlay may still carry it.
     primary = [t for t in teams if t not in ("mainevent",)]
     return ", ".join(sorted(primary)) or "(none)"
 
@@ -3698,6 +3576,11 @@ def get_team_from_code(code: str, *, config: dict | None = None) -> str:
     for team_id, entry in DEFAULT_TEAMS.items():
         if entry.get("team_code", "").upper() == code_upper:
             return team_id
+    # 3. XACA-2015: retired teams keep routing their historical item ids
+    #    (XIOS-/XAND-/XFIR-/XMEV-...) to the old team id.
+    for team_id, entry in RETIRED_TEAMS.items():
+        if entry.get("team_code", "").upper() == code_upper:
+            return team_id
     return ""
 
 
@@ -3727,6 +3610,13 @@ def build_team_code_map(*, config: dict | None = None) -> dict[str, str]:
     should use this function instead. (XACA-0542, XACA-0628)
     """
     result: dict[str, str] = {}
+    # 0. XACA-2015: retired team codes (IOS/AND/FIR/MEV/MDT/...) as the
+    #    LOWEST-priority base, so historical item-prefix routing is unchanged
+    #    after their DEFAULT_TEAMS rows were removed. Live teams override.
+    for team_id, entry in RETIRED_TEAMS.items():
+        code = entry.get("team_code", "")
+        if code:
+            result[code.upper()] = team_id
     # 1. Base: DEFAULT_TEAMS team_codes (always present, even if the loader is
     #    entirely unavailable).
     for team_id, entry in DEFAULT_TEAMS.items():
@@ -3753,9 +3643,9 @@ def _resolve_template_band(template_id: str) -> tuple[int, int]:
 
     Lookup strategy (in order):
     1. Direct key match in DEFAULT_TEAMS. Covers both a bare template queried
-       by its own name (e.g. "mainevent" → its own board-less-alias entry)
-       and a fully-seeded instance queried by its own name (e.g.
-       "mainevent-dev-team", "finance-personal").
+       by its own name and a fully-seeded instance queried by its own name
+       (e.g. "finance-personal"). Retired ids (RETIRED_TEAMS, XACA-2015) are
+       never DEFAULT_TEAMS keys, so they resolve to no band and raise.
     2. Explicit band declaration: an exact or base-template hit in
        _TEMPLATE_PORT_BANDS. Checked BEFORE any heuristic derivation because
        an explicit declaration is authoritative — it exists precisely to
@@ -3774,7 +3664,9 @@ def _resolve_template_band(template_id: str) -> tuple[int, int]:
         ValueError: if no matching entry or the entry has no band declared.
 
     ORDERING RATIONALE (XACA-0806 subitem 3 — fixes the shadowing bug flagged
-    where _TEMPLATE_PORT_BANDS is defined above):
+    where _TEMPLATE_PORT_BANDS is defined above). HISTORICAL: the "mainevent"
+    example below describes the pre-XACA-2015 registry; the general rule
+    (explicit band before heuristics) still holds.
     Step 3 (strip-dash) used to run BEFORE the explicit-band lookup. That is
     fine for freelance (no bare DEFAULT_TEAMS entry exists for it, so step 3
     always misses and falls through) but wrong for mainevent: mainevent DOES

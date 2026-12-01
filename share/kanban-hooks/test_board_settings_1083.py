@@ -4,7 +4,7 @@ test_board_settings_1083.py — Tests for XACA-1083-001 board start-gate setting
 
 Covers:
   T1 — Module import sanity
-  T2 — Schema / loader (11 teams, shipped-config validation, command seed)
+  T2 — Schema / loader (7 live teams, shipped-config validation, command seed)
   T3 — Fail-closed booleans (every malformed-input class from the task brief)
   T4 — Grandfather cutoff (fail-closed in BOTH directions, never "all exempt")
   T5 — Setter: atomic write success path, seeding, and every failure path
@@ -38,10 +38,12 @@ _REPO_ROOT = Path(__file__).parent.parent
 _KANBAN_HOOKS = Path(__file__).parent
 
 # XACA-2014 (XACA-1802 P2): the Main Event client team entry was removed.
+# XACA-2015 (XACA-1802 P3): the ios / android / firebase entries were removed too.
 EXPECTED_TEAMS = {
-    "academy", "ios", "android", "firebase", "command",
+    "academy", "command",
     "dns", "freelance", "legal", "medical", "finance",
 }
+RETIRED_TEAM_IDS = {"ios", "android", "firebase", "mainevent"}
 
 
 class _EnvOverride:
@@ -110,8 +112,8 @@ def test_t1_aiteamforge_paths_py_syntax():
 # T2 — Schema / loader
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_t2_shipped_config_has_11_teams():
-    """T2a: the shipped board_settings.json declares exactly the 11 expected teams."""
+def test_t2_shipped_config_has_the_live_teams():
+    """T2a: the shipped board_settings.json declares exactly the 7 live expected teams (ios/android/firebase were retired by XACA-2015)."""
     cfg_path = _KANBAN_HOOKS / "board_settings.json"
     with open(cfg_path, encoding="utf-8") as f:
         config = json.load(f)
@@ -120,7 +122,8 @@ def test_t2_shipped_config_has_11_teams():
     extra = teams - EXPECTED_TEAMS
     assert not missing, f"Missing teams: {missing}"
     assert not extra, f"Unexpected teams: {extra}"
-    print("PASS T2a: shipped board_settings.json has all 11 expected teams")
+    assert not (teams & RETIRED_TEAM_IDS), "a retired (reserved) team id came back"
+    print("PASS T2a: shipped board_settings.json has exactly the 7 live expected teams")
 
 
 def test_t2_shipped_config_validates_clean():
@@ -1200,7 +1203,7 @@ def test_t5_setter_concurrent_writers_no_lost_update():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         cfg_path = Path(tmpdir) / "runtime.json"
-        # Seed from the real committed schema (11 teams + comments), not a
+        # Seed from the real committed schema (7 live teams + comments), not a
         # bare skeleton -- _atomic_write_json's XACA-1059-006 plausibility
         # floor refuses to write anything under 200 bytes, and a
         # few-teams-only skeleton is too small to survive that floor once
@@ -1210,7 +1213,7 @@ def test_t5_setter_concurrent_writers_no_lost_update():
         ))
         # Strip the (irrelevant, purely descriptive) "_comment" key so the
         # fixture isn't accidentally coupled to its prose changing later;
-        # the 11-team "teams" block alone is already well over the floor.
+        # the 7-team "teams" block alone is already well over the floor.
         shipped.pop("_comment", None)
         _write_json(cfg_path, shipped)
 
@@ -1369,7 +1372,7 @@ def run_all() -> bool:
         test_t1_board_settings_py_syntax,
         test_t1_aiteamforge_paths_py_syntax,
         # T2
-        test_t2_shipped_config_has_11_teams,
+        test_t2_shipped_config_has_the_live_teams,
         test_t2_shipped_config_validates_clean,
         test_t2_shipped_config_command_seeded_false,
         test_t2_grandfather_cutoff_and_field_shipped,

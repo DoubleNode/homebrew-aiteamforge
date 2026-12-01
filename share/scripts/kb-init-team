@@ -8,6 +8,9 @@
 #
 # OPTIONS
 #   --team-id <id>         Team identifier, e.g. freelance-acme-ios (required)
+#                          Retired ids are refused (XACA-2015): ios, android,
+#                          firebase, mainevent, mainevent-*; their codes and
+#                          LCARS port bands are reserved too.
 #   --team-code <CODE>     3-letter code, e.g. FAI (required for a new team; must be
 #                          globally unique). A team already in DEFAULT_TEAMS (e.g.
 #                          command) defaults to its own code, port band and port,
@@ -370,6 +373,100 @@ _warn() { echo -e "${YELLOW}[WARN]${NC} $*" >&2; }
 _fail() { echo -e "${RED}[FAIL]${NC} $*" >&2; }
 _dry()  { echo -e "${CYAN} [DRY]${NC} $*"; }
 
+# ── XACA-2015: retired (RESERVED) team ids, codes and port bands ──────────────
+#
+# The ios / android / firebase / mainevent team definitions (and the
+# mainevent-<project> family) were retired by XACA-2015 (XACA-1802 P3). Their
+# crews live on as theme packs: provision a NEW team id with
+# `--series TNG|TOS|DS9|VOY` instead. The ids, codes and port bands are
+# RESERVED, never freed: historical item ids (XIOS-/XAND-/...) still route to
+# them, and a box that still runs a stale team must not collide with a new one.
+#
+# STATIC COPY of RETIRED_TEAMS / RETIRED_TEAM_ID_PREFIXES in
+# kanban-hooks/aiteamforge_paths.py, because kb-init-team also runs in
+# LOCAL-ONLY (tap-consumer) mode where that module is absent. The parity test
+# kanban-hooks/test_retired_teams_parity.py fails if the two drift.
+# Row format: <team_id>:<TEAM_CODE>:<lcars_port_base>:<lcars_port_range>
+_KB_RETIRED_TEAMS=(
+    "ios:IOS:8260:10"
+    "android:AND:8280:10"
+    "firebase:FIR:8240:10"
+    "mainevent:MEV:8400:1"
+    "mainevent-dev-team:MDT:8401:19"
+    "mainevent-maineventapp-ios:MAI:8401:19"
+    "mainevent-maineventapp-android:MAA:8401:19"
+    "mainevent-maineventapp-functions:MAF:8401:19"
+    "mainevent-maineventwrapper-ios:MWI:8401:19"
+)
+_KB_RETIRED_TEAM_ID_PREFIXES=("mainevent-")
+
+# rc 0 iff $1 is a retired team id (exact row, or a retired prefix).
+_kbit_is_retired_team_id() {
+    local id="${1-}" row pfx
+    [[ -z "$id" ]] && return 1
+    for row in "${_KB_RETIRED_TEAMS[@]}"; do
+        [[ "${row%%:*}" == "$id" ]] && return 0
+    done
+    for pfx in "${_KB_RETIRED_TEAM_ID_PREFIXES[@]}"; do
+        [[ "$id" == "$pfx"* ]] && return 0
+    done
+    return 1
+}
+
+# Echo the retired team id that owns code $1 (case-insensitive); rc 1 if none.
+_kbit_retired_code_owner() {
+    local code row rest
+    code=$(printf '%s' "${1-}" | tr '[:lower:]' '[:upper:]')
+    [[ -z "$code" ]] && return 1
+    for row in "${_KB_RETIRED_TEAMS[@]}"; do
+        rest="${row#*:}"
+        [[ "${rest%%:*}" == "$code" ]] && { echo "${row%%:*}"; return 0; }
+    done
+    return 1
+}
+
+# rc 0 iff $1 is a CANONICAL decimal port number: no sign, no leading zero, no
+# whitespace, no hex/octal/fraction, 1..65535. Port values are later written
+# into DEFAULT_TEAMS as RAW Python literals (and read by bash `(( ))`, which
+# treats a leading 0 as octal), so a non-canonical spelling such as 08265,
+# " 8265", +8265 or 0x2049 would mean a different number to each reader and
+# slip past the reserved-band check below (XACA-2015 QA gate).
+_kbit_is_canonical_port() {
+    [[ "${1-}" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 ))
+}
+
+# Echo "[lo, hi) (<team_id>)" for the first retired band that overlaps the
+# half-open band [$1, $1+$2); rc 1 if none overlap. FAILS CLOSED: input that is
+# not a canonical decimal (see _kbit_is_canonical_port) is reported as an
+# overlap ("unparseable"), never waved through as "no overlap".
+_kbit_retired_band_overlap() {
+    local base="${1-}" range="${2-}" row id rest rbase rrange
+    if ! _kbit_is_canonical_port "$base" || ! _kbit_is_canonical_port "$range"; then
+        echo "(unparseable input '${base}'/'${range}': not a canonical decimal)"
+        return 0
+    fi
+    base=$((10#$base)); range=$((10#$range))
+    for row in "${_KB_RETIRED_TEAMS[@]}"; do
+        id="${row%%:*}"; rest="${row#*:}"; rest="${rest#*:}"
+        rbase="${rest%%:*}"; rrange="${rest#*:}"
+        if (( base < rbase + rrange && rbase < base + range )); then
+            echo "[${rbase}, $((rbase + rrange))) (${id})"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Comma-separated "base:range" list of every retired band, for _compute_port.
+_kbit_retired_bands_csv() {
+    local row rest out=""
+    for row in "${_KB_RETIRED_TEAMS[@]}"; do
+        rest="${row#*:}"; rest="${rest#*:}"
+        out="${out:+${out},}${rest}"
+    done
+    printf '%s' "$out"
+}
+
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
 TEAM_ID=""
@@ -395,7 +492,8 @@ PORT_BAND_BASE=""
 # XACA-1804: empty = not given; _derive_defaults fills the team's own
 # DEFAULT_TEAMS range for a known team, else 100.
 PORT_BAND_RANGE=""
-# XACA-1804-012: 1 = --port-band-base or --port-band-range was given.
+# XACA-1804-012 / XACA-2015: 1 = --port-band-base or --port-band-range was
+# given (skip the fixed-port inheritance; refuse a retired-band overlap).
 PORT_BAND_EXPLICIT=0
 # XACA-1804-011: 1 = no --series was given and SERIES was taken from the
 # team's resolved theme pack (_series_for_team). It sets the crew only: the
@@ -1105,7 +1203,7 @@ _compute_port() {
     fi
 
     # Python-based scan: find first free port in band
-    port=$(python3 - "${TEAM_PATHS_JSON}" "${PORT_BAND_BASE}" "${PORT_BAND_RANGE}" 2>/dev/null <<'PYEOF'
+    port=$(python3 - "${TEAM_PATHS_JSON}" "${PORT_BAND_BASE}" "${PORT_BAND_RANGE}" "$(_kbit_retired_bands_csv)" 2>/dev/null <<'PYEOF'
 import sys, json
 from pathlib import Path
 
@@ -1114,6 +1212,10 @@ base = int(base_str)
 band_range = int(range_str)
 
 used = set()
+# XACA-2015: retired teams' port bands are RESERVED, never allocated.
+for band in filter(None, sys.argv[4].split(",")):
+    rbase, rrange = (int(x) for x in band.split(":"))
+    used.update(range(rbase, rbase + rrange))
 if Path(team_paths_file).exists():
     try:
         config = json.loads(Path(team_paths_file).read_text(encoding="utf-8"))
@@ -2464,6 +2566,14 @@ main() {
         exit 1
     fi
 
+    # XACA-2015: retired team ids are RESERVED (all modes, including
+    # --check-only and --backfill-tiers). Their crews are theme packs now.
+    if _kbit_is_retired_team_id "$TEAM_ID"; then
+        _fail "team_id '${TEAM_ID}' is a RETIRED team id (XACA-2015) and is reserved: it cannot be provisioned again."
+        _fail "Its crew lives on as a theme pack: pick a new team id and pass --series TNG|TOS|DS9|VOY."
+        exit 1
+    fi
+
     # ── --backfill-tiers: standalone knowledge-tier-only mode (XACA-0754-002) ──
     # Only needs TEAM_ID (validated above) — deliberately bypasses TEAM_CODE /
     # KANBAN_DIR prompts and the full sites 1–14 registration flow below; an
@@ -2531,6 +2641,13 @@ print(get_team_code('${TEAM_ID}'))
         _fail "team_code must be 3 uppercase alphanumeric characters; got: '${TEAM_CODE}'"
         exit 1
     fi
+    # XACA-2015: a retired team's code is RESERVED so its historical item ids
+    # (X<CODE>-####) keep routing to the retired team, never to a new one.
+    local _retired_owner
+    if _retired_owner=$(_kbit_retired_code_owner "$TEAM_CODE"); then
+        _fail "team_code '${TEAM_CODE}' is reserved by retired team '${_retired_owner}' (XACA-2015); choose a different team_code."
+        exit 1
+    fi
 
     # XACA-0542-021: KANBAN_DIR is passed as an argument to _chk_* helpers;
     # reject non-absolute paths and shell metacharacters as defense-in-depth
@@ -2541,6 +2658,42 @@ print(get_team_code('${TEAM_ID}'))
     fi
 
     _derive_defaults
+
+    # XACA-2015 (QA gate): every port value, explicit OR derived, must be a
+    # canonical decimal before it reaches the overlap check below or the
+    # DEFAULT_TEAMS / heredoc writers (which interpolate it as a raw literal).
+    if ! _kbit_is_canonical_port "$PORT_BAND_BASE"; then
+        _fail "--port-band-base must be a plain decimal port 1-65535 (no sign, leading zero, whitespace, hex or fraction); got: '${PORT_BAND_BASE}'"
+        exit 1
+    fi
+    if ! _kbit_is_canonical_port "$PORT_BAND_RANGE"; then
+        _fail "--port-band-range must be a plain decimal integer >= 1 (no sign, leading zero, whitespace, hex or fraction); got: '${PORT_BAND_RANGE}'"
+        exit 1
+    fi
+    # XACA-2015-021: the band [base, base+range) must fit in the port space.
+    if (( PORT_BAND_BASE + PORT_BAND_RANGE > 65536 )); then
+        _fail "port band [${PORT_BAND_BASE}, $((PORT_BAND_BASE + PORT_BAND_RANGE))) runs past port 65535; lower --port-band-base or --port-band-range."
+        exit 1
+    fi
+    if [[ -n "$LCARS_PORT" ]] && ! _kbit_is_canonical_port "$LCARS_PORT"; then
+        _fail "--lcars-port must be a plain decimal port 1-65535 (no sign, leading zero, whitespace, hex or fraction); got: '${LCARS_PORT}'"
+        exit 1
+    fi
+
+    # XACA-2015: retired LCARS port bands are RESERVED. An explicit band that
+    # overlaps one is refused; a derived default band is left alone (its range
+    # default of 100 is wider than the real template bands) because
+    # _compute_port never hands out a retired port. An explicit --lcars-port
+    # inside a retired band is refused too.
+    local _retired_band
+    if [[ "$PORT_BAND_EXPLICIT" -eq 1 ]] && _retired_band=$(_kbit_retired_band_overlap "$PORT_BAND_BASE" "$PORT_BAND_RANGE"); then
+        _fail "port band [${PORT_BAND_BASE}, $((PORT_BAND_BASE + PORT_BAND_RANGE))) overlaps the reserved band ${_retired_band} of a retired team (XACA-2015); choose another --port-band-base/--port-band-range."
+        exit 1
+    fi
+    if [[ -n "$LCARS_PORT" ]] && _retired_band=$(_kbit_retired_band_overlap "$LCARS_PORT" 1); then
+        _fail "--lcars-port ${LCARS_PORT} is inside the reserved band ${_retired_band} of a retired team (XACA-2015); choose another port."
+        exit 1
+    fi
 
     # XACA-1804-011: no --series -> wear the series the team already resolves
     # to (board theme, else the pack whose legacy team_prefix matches), so the

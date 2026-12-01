@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2015 retire the iOS/Android/Firebase/Main Event team definitions (ids reserved, packs stay selectable)
+- Tap files updated in this publish: `fleet-monitor/server/server.js`,`share/kanban-hooks/aiteamforge_paths.py` `share/kanban-hooks/board_settings.json`,`share/kanban-hooks/test_aiteamforge_paths.py` `share/kanban-hooks/test_board_settings_1083.py`,`share/kanban-hooks/test_retired_teams_parity.py` `share/lcars-ui/config/android/calendar-config.json`,`share/lcars-ui/config/firebase/calendar-config.json` (+193 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1804: Make the Command team reusable - one-command re-provision with the clean CMD theme (XACA-1804)
 - Tap files updated in this publish: `share/scripts/kb-init-team`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2016 P4d-1 theme-pack retirements and P4 review follow-ups

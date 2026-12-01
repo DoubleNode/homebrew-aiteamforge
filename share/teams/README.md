@@ -18,15 +18,13 @@ Each `.conf` file defines a team's properties:
 **Format:** Shell-sourceable key-value pairs
 
 **Current Teams:**
+(XACA-2015 retired the ios / android / firebase / mainevent team definitions; their crews are theme packs, selectable with `kb-init-team --series TNG|TOS|DS9|VOY`. Their ids, codes and LCARS port bands stay reserved.)
+
 - `academy.conf` - Starfleet Academy (infrastructure)
-- `android.conf` - Android Development (platform)
 - `command.conf` - Starfleet Command (strategic)
 - `dns.conf` - DNS Framework (infrastructure)
-- `firebase.conf` - Firebase Development (platform)
 - `freelance.conf` - Freelance Projects (project)
-- `ios.conf` - iOS Development (platform)
 - `legal.conf` - JAG Legal (strategic)
-- `mainevent.conf` - MainEvent Coordination (coordination)
 - `medical.conf` - Starfleet Medical (strategic)
 
 ### Team Registry (registry.json)
@@ -124,10 +122,9 @@ See: `../../docs/ADDING_A_TEAM.md`
 
 | Category | Description |
 |----------|-------------|
-| `platform` | Platform-specific dev teams (iOS, Android, Firebase) |
+| `platform` | Platform and framework teams (DNS) |
 | `infrastructure` | Infrastructure and frameworks (Academy, DNS) |
 | `project` | Project-based full-stack teams (Freelance) |
-| `coordination` | Cross-platform coordination (MainEvent) |
 | `strategic` | Planning, legal, research (Command, Legal, Medical) |
 
 ## Design Principles

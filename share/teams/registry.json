@@ -13,17 +13,6 @@
       "recommended": true
     },
     {
-      "id": "android",
-      "name": "Star Trek: TOS - Android",
-      "category": "platform",
-      "description": "Android app development with Kotlin",
-      "color": "#3DDC84",
-      "theme": "Star Trek: The Original Series",
-      "icon": "🤖",
-      "order": 2,
-      "recommended": true
-    },
-    {
       "id": "command",
       "name": "Starfleet Command",
       "category": "strategic",
@@ -35,17 +24,6 @@
       "recommended": false
     },
     {
-      "id": "firebase",
-      "name": "Star Trek: DS9 - Firebase",
-      "category": "platform",
-      "description": "Firebase backend and cloud functions",
-      "color": "#FFCA28",
-      "theme": "Star Trek: Deep Space Nine",
-      "icon": "☁️",
-      "order": 4,
-      "recommended": true
-    },
-    {
       "id": "freelance",
       "name": "Star Trek: Enterprise - Full Stack Team",
       "category": "project",
@@ -55,17 +33,6 @@
       "icon": "💼",
       "order": 5,
       "recommended": false
-    },
-    {
-      "id": "ios",
-      "name": "Star Trek: TNG - iOS",
-      "category": "platform",
-      "description": "iOS app development with Swift/SwiftUI",
-      "color": "#FF9500",
-      "theme": "Star Trek: The Next Generation",
-      "icon": "📱",
-      "order": 6,
-      "recommended": true
     },
     {
       "id": "legal",
@@ -139,7 +106,7 @@
   "categories": {
     "platform": {
       "name": "Platform Development",
-      "description": "iOS, Android, and Firebase platform teams",
+      "description": "Platform and framework teams",
       "order": 1
     },
     "infrastructure": {

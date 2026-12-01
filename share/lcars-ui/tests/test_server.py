@@ -1160,10 +1160,19 @@ class TestGetPlanDocPath(unittest.TestCase):
         # Academy kanban dir is ~/dev-team/kanban (Path is stored in TEAM_KANBAN_DIRS['academy'])
         self.assertEqual(path, server.TEAM_KANBAN_DIRS.get("academy"))
 
-    def test_known_xios_prefix_maps_to_ios_kanban(self):
-        path = self.handler._get_plan_doc_path_for_item("XIOS-0001")
+    def test_known_xdns_prefix_maps_to_dns_kanban(self):
+        path = self.handler._get_plan_doc_path_for_item("XDNS-0001")
         self.assertIsNotNone(path)
-        self.assertIn("ios", str(path).lower())
+        self.assertIn("dns", str(path).lower())
+
+    def test_retired_xios_prefix_has_no_kanban_dir_and_falls_back(self):
+        """XACA-2015: ios is a retired team (no board, no kanban dir), so the
+        historical XIOS prefix resolves like any prefix without a board: the
+        current team's kanban dir, the same answer an unknown prefix gets."""
+        retired = self.handler._get_plan_doc_path_for_item("XIOS-0001")
+        unknown = self.handler._get_plan_doc_path_for_item("ZZZZ-0001")
+        self.assertEqual(retired, unknown)
+        self.assertNotIn("ios", server.TEAM_KANBAN_DIRS)
 
     def test_no_dash_in_item_id_returns_none(self):
         path = self.handler._get_plan_doc_path_for_item("NODASH")
@@ -1425,8 +1434,13 @@ class TestModuleLevelConfig(unittest.TestCase):
         self.assertGreater(len(server.TEAM_KANBAN_DIRS), 0)
 
     def test_known_teams_present_in_dirs(self):
-        for expected_team in ("academy", "ios", "android", "firebase"):
+        for expected_team in ("academy", "command", "dns"):
             self.assertIn(expected_team, server.TEAM_KANBAN_DIRS)
+
+    def test_retired_teams_absent_from_dirs(self):
+        """XACA-2015: ios / android / firebase / mainevent are retired and reserved."""
+        for retired_team in ("ios", "android", "firebase", "mainevent"):
+            self.assertNotIn(retired_team, server.TEAM_KANBAN_DIRS)
 
 
 # ---------------------------------------------------------------------------

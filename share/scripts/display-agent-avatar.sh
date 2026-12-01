@@ -4,7 +4,7 @@
 #
 # Function: display_agent_avatar
 # Arguments:
-#   $1 - TEAM (e.g., "academy", "ios", "firebase")
+#   $1 - TEAM (e.g., "academy", "dns", "finance")
 #   $2 - DEVELOPER_NAME (e.g., "Captain Nahla Ake", "Commander Jett Reno")
 #
 # Environment variables used (set by banner scripts):
@@ -147,47 +147,6 @@ display_agent_avatar() {
         "academy:The Doctor (EMH Mark I)") avatar_codename="emh"; amb_handle="the-doctor-emh" ;;
         "academy:Lal") ;;  # no avatar image yet: panel shows initials, no warning
 
-        # iOS team (TNG)
-        "ios:Captain Jean-Luc Picard") avatar_codename="picard"; amb_handle="captain-picard" ;;
-        "ios:Lt Cmdr Data"|"ios:Lt. Cmdr. Data"|"ios:Lieutenant Commander Data") avatar_codename="data"; amb_handle="lt-cmdr-data" ;;
-        "ios:Chief Engineer Geordi La Forge"|"ios:Lieutenant Commander Geordi La Forge") avatar_codename="geordi"; amb_handle="geordi-laforge" ;;
-        "ios:Lt Cmdr Worf"|"ios:Lt. Cmdr. Worf"|"ios:Lieutenant Worf") avatar_codename="worf"; amb_handle="batleth" ;;
-        "ios:Counselor Deanna Troi") avatar_codename="deanna"; amb_handle="counselor-troi" ;;
-        "ios:Dr Beverly Crusher"|"ios:Dr. Beverly Crusher"|"ios:Doctor Beverly Crusher") avatar_codename="beverly"; amb_handle="beverly-crusher" ;;
-        "ios:Wesley Crusher") avatar_codename="wesley"; amb_handle="wesley-crusher" ;;
-        "ios:Jean-Luc Picard") avatar_codename="picard"; amb_handle="captain-picard" ;;
-        "ios:Data") avatar_codename="data"; amb_handle="lt-cmdr-data" ;;
-        "ios:Geordi La Forge") avatar_codename="geordi"; amb_handle="geordi-laforge" ;;
-        "ios:Worf") avatar_codename="worf"; amb_handle="batleth" ;;
-        "ios:Deanna Troi") avatar_codename="deanna"; amb_handle="counselor-troi" ;;
-        "ios:Beverly Crusher") avatar_codename="beverly"; amb_handle="beverly-crusher" ;;
-
-        # Android team (TOS)
-        "android:Captain James T. Kirk") avatar_codename="kirk"; amb_handle="kirk" ;;
-        "android:Commander Spock") avatar_codename="spock"; amb_handle="spock" ;;
-        "android:Chief Engineer Montgomery Scott"|"android:Lieutenant Commander Montgomery Scott") avatar_codename="scotty"; amb_handle="scotty" ;;
-        "android:Lt. Nyota Uhura"|"android:Lieutenant Uhura"|"android:Lieutenant Nyota Uhura") avatar_codename="uhura"; amb_handle="uhura" ;;
-        "android:Lieutenant Hikaru Sulu") avatar_codename="sulu"; amb_handle="sulu" ;;
-        "android:Ensign Pavel Chekov") avatar_codename="chekov"; amb_handle="chekov" ;;
-        "android:Dr. Leonard McCoy"|"android:Doctor Leonard McCoy") avatar_codename="mccoy"; amb_handle="mccoy" ;;
-        android:Montgomery\ *Scotty*\ Scott) avatar_codename="scotty"; amb_handle="scotty" ;;
-        android:Dr.\ Leonard\ *Bones*\ McCoy) avatar_codename="mccoy"; amb_handle="mccoy" ;;
-
-        # Firebase team (DS9)
-        "firebase:Commander Benjamin Sisko"|"firebase:Captain Benjamin Sisko") avatar_codename="sisko"; amb_handle="captain-sisko" ;;
-        "firebase:Major Kira Nerys") avatar_codename="kira"; amb_handle="kira-nerys" ;;
-        "firebase:Chief Miles O'Brien"|firebase:"Chief Miles O\'Brien") avatar_codename="obrien"; amb_handle="chief-obrien" ;;
-        "firebase:Lt. Commander Jadzia Dax"|"firebase:Lieutenant Jadzia Dax") avatar_codename="dax"; amb_handle="dax" ;;
-        "firebase:Dr. Julian Bashir"|"firebase:Doctor Julian Bashir") avatar_codename="bashir"; amb_handle="bashir" ;;
-        "firebase:Constable Odo") avatar_codename="odo"; amb_handle="constable-odo" ;;
-        "firebase:Quark") avatar_codename="quark"; amb_handle="quark" ;;
-        "firebase:Benjamin Sisko") avatar_codename="sisko"; amb_handle="captain-sisko" ;;
-        "firebase:Kira Nerys") avatar_codename="kira"; amb_handle="kira-nerys" ;;
-        "firebase:Miles Edward O'Brien") avatar_codename="obrien"; amb_handle="chief-obrien" ;;
-        "firebase:Jadzia Dax") avatar_codename="dax"; amb_handle="dax" ;;
-        "firebase:Julian Bashir") avatar_codename="bashir"; amb_handle="bashir" ;;
-        "firebase:Odo") avatar_codename="odo"; amb_handle="constable-odo" ;;
-
         # Finance team (Ferengi Commerce Authority)
         "finance:Grand Nagus Zek") avatar_codename="zek"; amb_handle="grand-nagus-zek" ;;
         "finance:Quark") avatar_codename="quark-fin"; amb_handle="quark-fin" ;;
@@ -202,16 +161,6 @@ display_agent_avatar() {
         "command:Admiral William Ross") avatar_codename="ross" ;;
         "command:Admiral Charles Vance") avatar_codename="vance" ;;
         "command:Admiral Owen Paris"|"command:Lieutenant Tom Paris") avatar_codename="paris" ;;
-
-        # MainEvent team (Voyager)
-        "mainevent:Captain Kathryn Janeway") avatar_codename="janeway" ;;
-        "mainevent:Commander Chakotay") avatar_codename="chakotay" ;;
-        "mainevent:Lieutenant B'Elanna Torres") avatar_codename="torres" ;;
-        "mainevent:Lieutenant Tom Paris") avatar_codename="paris" ;;
-        "mainevent:Ensign Harry Kim") avatar_codename="kim" ;;
-        "mainevent:Seven of Nine") avatar_codename="seven" ;;
-        "mainevent:Lieutenant Commander Tuvok") avatar_codename="tuvok" ;;
-        "mainevent:The Doctor") avatar_codename="doctor" ;;
 
         # DNS Framework team (Lower Decks)
         "dns:Beckett Mariner") avatar_codename="mariner" ;;

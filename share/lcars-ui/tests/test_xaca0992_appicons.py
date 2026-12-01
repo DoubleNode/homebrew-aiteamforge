@@ -162,30 +162,42 @@ def _headers_dict(handler):
 # Each entry is (runtime_team_id, expected_base_brand).
 _REGISTERED_RUNTIME_TEAM_IDS = [
     ("academy", "academy"),
-    ("android", "android"),
     ("command", "command"),
     ("dns", "dns"),  # pinned special case — see class docstring below
     ("finance-personal", "finance"),
+    ("legal-coparenting", "legal"),
+    ("medical-general", "medical"),
+    ("richmond", "richmond"),
+    ("spacedock", "spacedock"),
+    # XACA-2015: the parametric (multi-segment) id shape the retired
+    # mainevent-* ids used to cover, re-pointed at a live multi-project base.
+    ("freelance-acme-starwords", "freelance"),
+]
+
+# XACA-2015: ios / android / firebase / mainevent[-*] are RETIRED team
+# definitions (reserved in aiteamforge_paths.RETIRED_TEAMS). Their appicon
+# masters were deleted with them; _resolve_base_team() is pure string-splitting
+# so it still splits these ids, but no appicon directory may exist for them.
+_RETIRED_RUNTIME_TEAM_IDS = [
+    ("android", "android"),
     ("firebase", "firebase"),
     ("ios", "ios"),
-    ("legal-coparenting", "legal"),
     ("mainevent", "mainevent"),
     ("mainevent-dev-team", "mainevent"),
     ("mainevent-maineventapp-android", "mainevent"),
     ("mainevent-maineventapp-functions", "mainevent"),
     ("mainevent-maineventapp-ios", "mainevent"),
-    ("mainevent-maineventwrapper-ios", "mainevent"),  # the gap XACA-0992 closed
-    ("medical-general", "medical"),
+    ("mainevent-maineventwrapper-ios", "mainevent"),
 ]
 
 
 class TestResolveBaseTeam(unittest.TestCase):
     """_resolve_base_team() collapses a runtime team id to its base brand."""
 
-    def test_all_15_registered_runtime_ids_resolve_correctly(self):
+    def test_all_9_registered_runtime_ids_resolve_correctly(self):
         self.assertEqual(
-            len(_REGISTERED_RUNTIME_TEAM_IDS), 15,
-            "This list itself is the fixture — if it's not 15, the comment "
+            len(_REGISTERED_RUNTIME_TEAM_IDS), 9,
+            "This list itself is the fixture — if it's not 9, the comment "
             "documenting how it was derived is now stale, not just the count.",
         )
         for team_id, expected_base in _REGISTERED_RUNTIME_TEAM_IDS:
@@ -195,13 +207,27 @@ class TestResolveBaseTeam(unittest.TestCase):
                     expected_base,
                 )
 
-    def test_mainevent_maineventwrapper_ios_resolves_to_mainevent(self):
-        """The specific gap this ticket closed (previously fell through to
-        no base brand / an unhandled parametric id)."""
+    def test_parametric_freelance_id_resolves_to_base_brand(self):
+        """The gap XACA-0992 closed (an unhandled parametric id), now pinned
+        on a live multi-segment id instead of the retired mainevent-* ones."""
         self.assertEqual(
-            server.LCARSHandler._resolve_base_team("mainevent-maineventwrapper-ios"),
-            "mainevent",
+            server.LCARSHandler._resolve_base_team("freelance-acme-starwords"),
+            "freelance",
         )
+
+    def test_retired_ids_still_split_but_have_no_appicon_master(self):
+        """XACA-2015 new truth: the splitter is pure string logic, so retired
+        ids still split the same way, but their appicon masters are gone."""
+        appicons = server.UI_DIR / "images" / "appicons"
+        for team_id, expected_base in _RETIRED_RUNTIME_TEAM_IDS:
+            with self.subTest(team_id=team_id):
+                self.assertEqual(
+                    server.LCARSHandler._resolve_base_team(team_id), expected_base
+                )
+                self.assertFalse(
+                    (appicons / expected_base).exists(),
+                    f"retired team {expected_base!r} must have no appicons directory",
+                )
 
     def test_dns_stays_dns_not_dns_framework(self):
         """Pinned special case: unlike serve_image (which further remaps
@@ -255,29 +281,29 @@ class TestServeAppiconPerTeamResolution(unittest.TestCase):
             self.assertEqual(handler._response_code, 200, f"team={team} filename={filename}")
             return buf.getvalue()
 
-    def test_academy_and_ios_return_different_icon_bytes(self):
+    def test_academy_and_dns_return_different_icon_bytes(self):
         academy_bytes = self._fetch("academy", "icon-192.png")
-        ios_bytes = self._fetch("ios", "icon-192.png")
+        dns_bytes = self._fetch("dns", "icon-192.png")
         self.assertNotEqual(
-            academy_bytes, ios_bytes,
-            "academy and ios served byte-identical icons for a team-resolved "
+            academy_bytes, dns_bytes,
+            "academy and dns served byte-identical icons for a team-resolved "
             "route — per-team resolution is not actually happening",
         )
 
     def test_parametric_team_resolves_to_base_brand_icon_not_fallback(self):
-        """A parametric team (mainevent-maineventwrapper-ios) must resolve to
-        the SAME bytes as its base brand (mainevent), not to the generic
+        """A parametric team (freelance-acme-starwords) must resolve to
+        the SAME bytes as its base brand (freelance), not to the generic
         fallback (academy) and not 404."""
-        mainevent_bytes = self._fetch("mainevent", "icon-192.png")
-        wrapper_bytes = self._fetch("mainevent-maineventwrapper-ios", "icon-192.png")
+        base_bytes = self._fetch("freelance", "icon-192.png")
+        param_bytes = self._fetch("freelance-acme-starwords", "icon-192.png")
         academy_bytes = self._fetch("academy", "icon-192.png")
-        self.assertEqual(mainevent_bytes, wrapper_bytes)
-        self.assertNotEqual(wrapper_bytes, academy_bytes)
+        self.assertEqual(base_bytes, param_bytes)
+        self.assertNotEqual(param_bytes, academy_bytes)
 
     def test_four_teams_all_pairwise_differ(self):
         """Stronger than the 2-team check above: guards against a subtler bug
         where e.g. two teams happen to share a fallback while others differ."""
-        teams = ["academy", "ios", "android", "firebase"]
+        teams = ["academy", "dns", "command", "spacedock"]
         bytes_by_team = {t: self._fetch(t, "icon-192.png") for t in teams}
         for i, t1 in enumerate(teams):
             for t2 in teams[i + 1:]:
@@ -325,29 +351,29 @@ class TestServeAppiconRejectsInvalidAndTraversal(unittest.TestCase):
 
     def test_traversal_defense_can_actually_fail(self):
         """Mutation proof: bypass the whitelist membership check (patched to
-        accept anything) and request '../ios/icon-192.png' while running as
+        accept anything) and request '../dns/icon-192.png' while running as
         'academy'. The containment check (path.relative_to(appicons_root))
-        does NOT catch this one, because '../ios/icon-192.png' resolves to
+        does NOT catch this one, because '../dns/icon-192.png' resolves to
         a path that is still inside appicons_root (just a different team's
         subdirectory) — it only rejects escapes from appicons_root entirely.
         So this specific traversal name is a case the whitelist alone
         blocks and the containment check alone would not. With the real
         whitelist this 404s (name isn't one of the 7 exact strings); with
-        the whitelist bypassed it must instead succeed and serve iOS's icon
+        the whitelist bypassed it must instead succeed and serve dns's icon
         bytes while LCARS_TEAM is academy — a clean, unambiguous behavior
         change proving the whitelist test above is not vacuous."""
         with patch.object(server, "LCARS_TEAM", "academy"):
             # Sanity: the real whitelist blocks this today.
-            handler, buf = _make_handler("/appicons/../ios/icon-192.png")
-            handler.serve_appicon("/appicons/../ios/icon-192.png")
+            handler, buf = _make_handler("/appicons/../dns/icon-192.png")
+            handler.serve_appicon("/appicons/../dns/icon-192.png")
             self.assertEqual(handler._response_code, 404)
 
             # Mutation: bypass the whitelist gate only.
             with patch.object(
                 server.LCARSHandler, "APPICON_FILENAMES", _PermissiveContainsEverything()
             ):
-                mut_handler, mut_buf = _make_handler("/appicons/../ios/icon-192.png")
-                mut_handler.serve_appicon("/appicons/../ios/icon-192.png")
+                mut_handler, mut_buf = _make_handler("/appicons/../dns/icon-192.png")
+                mut_handler.serve_appicon("/appicons/../dns/icon-192.png")
 
         self.assertEqual(
             mut_handler._response_code, 200,
@@ -356,12 +382,12 @@ class TestServeAppiconRejectsInvalidAndTraversal(unittest.TestCase):
             "what blocks it normally) — got non-200, so this mutation no "
             "longer demonstrates what the whitelist test guards against",
         )
-        # And it serves iOS's icon while LCARS_TEAM is academy — the actual
+        # And it serves dns's icon while LCARS_TEAM is academy — the actual
         # traversal payoff the whitelist exists to prevent.
-        ios_handler, ios_buf = _make_handler("/appicons/icon-192.png")
-        with patch.object(server, "LCARS_TEAM", "ios"):
-            ios_handler.serve_appicon("/appicons/icon-192.png")
-        self.assertEqual(mut_buf.getvalue(), ios_buf.getvalue())
+        dns_handler, dns_buf = _make_handler("/appicons/icon-192.png")
+        with patch.object(server, "LCARS_TEAM", "dns"):
+            dns_handler.serve_appicon("/appicons/icon-192.png")
+        self.assertEqual(mut_buf.getvalue(), dns_buf.getvalue())
 
 
 class _NeverRemembers:
@@ -627,10 +653,10 @@ class TestServeAppiconManifest(unittest.TestCase):
                 return json.loads(buf.getvalue())["name"]
 
         academy_name = _name_for("academy")
-        ios_name = _name_for("ios")
+        dns_name = _name_for("dns")
         self.assertTrue(academy_name)
-        self.assertTrue(ios_name)
-        self.assertNotEqual(academy_name, ios_name)
+        self.assertTrue(dns_name)
+        self.assertNotEqual(academy_name, dns_name)
 
 
 # ---------------------------------------------------------------------------
@@ -647,7 +673,7 @@ class TestServeAppiconManifest(unittest.TestCase):
 # + _base_brand_short_name() (server.py, next to MULTI_PROJECT_BASE_TEAMS).
 
 class TestManifestShortNameAllRegisteredIds(unittest.TestCase):
-    """Every one of the 15 registered runtime ids must produce a non-empty
+    """Every one of the 9 registered runtime ids must produce a non-empty
     `name` and a non-empty, <=12-character, correctly-cased `short_name`."""
 
     _SHORT_NAME_MAX_LEN = 12
@@ -659,7 +685,7 @@ class TestManifestShortNameAllRegisteredIds(unittest.TestCase):
             self.assertEqual(handler._response_code, 200, team)
             return json.loads(buf.getvalue())
 
-    def test_all_15_registered_ids_have_nonempty_bounded_short_name(self):
+    def test_all_9_registered_ids_have_nonempty_bounded_short_name(self):
         for team_id, _base in _REGISTERED_RUNTIME_TEAM_IDS:
             with self.subTest(team_id=team_id):
                 manifest = self._manifest_for(team_id)
@@ -679,10 +705,9 @@ class TestManifestShortNameAllRegisteredIds(unittest.TestCase):
         bug, reproduced by the mutation test below)."""
         expected = {
             "dns": "DNS",
-            "ios": "iOS",
-            "mainevent": "MainEvent",
-            "mainevent-dev-team": "MainEvent",
-            "android": "Android",
+            "command": "Command",
+            "spacedock": "Space Dock",
+            "richmond": "Richmond",
             "finance-personal": "Finance",
             "legal-coparenting": "Legal",
             "medical-general": "Medical",
@@ -692,10 +717,10 @@ class TestManifestShortNameAllRegisteredIds(unittest.TestCase):
                 self.assertEqual(self._manifest_for(team_id)["short_name"], expected_short)
 
     def test_name_is_never_empty_even_with_no_registry_entry(self):
-        """dns and mainevent have NO registry.json entry at all — `name`
+        """dns has NO registry.json entry at all — `name`
         must still be non-empty (falls back to the short_name, itself
         guaranteed non-empty by _base_brand_short_name)."""
-        for team_id in ("dns", "mainevent"):
+        for team_id in ("dns",):
             with self.subTest(team_id=team_id):
                 self.assertTrue(self._manifest_for(team_id)["name"].strip())
 

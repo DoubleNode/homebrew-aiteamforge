@@ -12,30 +12,6 @@
       "isGitRepo": true
     },
     {
-      "team": "ios",
-      "targetRepo": "~/ios",
-      "targetDir": ".claude/agents",
-      "groups": ["ios"],
-      "exists": true,
-      "isGitRepo": true
-    },
-    {
-      "team": "android",
-      "targetRepo": "~/android",
-      "targetDir": ".claude/agents",
-      "groups": ["android"],
-      "exists": true,
-      "isGitRepo": true
-    },
-    {
-      "team": "firebase",
-      "targetRepo": "~/firebase",
-      "targetDir": ".claude/agents",
-      "groups": ["firebase"],
-      "exists": true,
-      "isGitRepo": true
-    },
-    {
       "team": "command",
       "targetRepo": "~/command",
       "targetDir": ".claude/agents",

@@ -207,9 +207,6 @@ done
 # no-op because the socket was wrong), not new behavior for the mechanism
 # itself, which already ran this way for every other team.
 declare -a _LCARS_INFRA=(
-    "8443:ios:ios:ios-lcars"
-    "8444:android:android:android-lcars"
-    "8445:firebase:firebase:firebase-lcars"
     "8446:academy:academy:academy-lcars"
     "8447:dns:dns:dns-lcars"
     "8449:command:command:command-lcars"

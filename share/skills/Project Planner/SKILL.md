@@ -560,9 +560,6 @@ Any project that modifies a user-facing interface MUST include a dedicated **"[U
 │  It MUST be resolved before PR can merge via the kb-sweep gate.            │
 │                                                                             │
 │  UX Expert Routing (see docs/ux-eval-gate.md for full table):             │
-│  • iOS: wesley (substitute: deanna)                                        │
-│  • Android: uhura (substitute: sulu)                                       │
-│  • Firebase: quark (API/DX focus, not UI graphics)                         │
 │  • Freelance: mayweather                                                   │
 │  • Academy: lal (substitute: emh)                                          │
 │  • Command: n/a (non-UI team — auto-cancel without user approval)         │
@@ -1458,7 +1455,7 @@ The skill auto-detects the target team from:
 3. Terminal name mapping
 4. Working directory context
 
-**Valid teams:** `ios`, `android`, `firebase`, `academy`, `command`, `dns`, `freelance`
+**Valid teams:** `academy`, `command`, `dns`, `freelance` (the ios, android and firebase teams are retired and reserved; their XIOS/XAND/XFIR item prefixes still route for history)
 
 ---
 
@@ -2235,7 +2232,7 @@ Include enough detail that:
 - Updated verification commands to check correct project repository
 - Updated quick reference checklist with repository mapping
 - ⚠️ **CRITICAL**: Plan docs go in the PROJECT'S REPOSITORY, not subdirectories of another repo
-- **Mobile teams**: Academy, iOS, Android, Firebase (separate repos)
+- **Retired teams**: iOS, Android, Firebase (XACA-2015) no longer have team definitions; their item prefixes still route
 - **Freelance**: Each project (Starwords, AppPlanning, etc.) has its OWN repo
 - **Legal**: CoParenting has its own repo with XLCP-* prefix
 

@@ -206,7 +206,8 @@ fi
 # EXPLICIT OVERLAY MARKER FIRST, built-in fallback second.
 _kb_board_less_builtin_alias_of() {
     case "${1-}" in
-        mainevent) echo "command"; return 0 ;;
+        # XACA-2015: "mainevent" (the only built-in board-less alias) is retired;
+        # overlay markers (strategy 1) still apply to a stale per-machine entry.
     esac
     return 1
 }
@@ -322,16 +323,6 @@ PYEOF
     case "$team" in
         academy)
             echo "${_atf_dir}/kanban"
-            ;;
-        ios)
-            # TODO(installer): replace {{SHARED_DEV_ROOT}} with paths.shared_dev_root at install time
-            echo "{{SHARED_DEV_ROOT}}/{{ORG_NAME}}App-iOS/kanban"
-            ;;
-        android)
-            echo "{{SHARED_DEV_ROOT}}/{{ORG_NAME}}App-Android/kanban"
-            ;;
-        firebase)
-            echo "{{SHARED_DEV_ROOT}}/{{ORG_NAME}}App-Functions/kanban"
             ;;
         command)
             echo "{{SHARED_DEV_ROOT}}/dev-team/kanban"
@@ -4345,12 +4336,8 @@ _kb_get_team_code() {
                 local _builtin_code=""
                 case "$team" in
                     academy)           _builtin_code="ACA" ;;
-                    ios)                _builtin_code="IOS" ;;
-                    android)            _builtin_code="AND" ;;
-                    firebase)           _builtin_code="FIR" ;;
                     dns)                _builtin_code="DNS" ;;
                     command)            _builtin_code="CMD" ;;
-                    mainevent)          _builtin_code="MEV" ;;
                     legal-coparenting)  _builtin_code="LCP" ;;
                     medical-general)    _builtin_code="MED" ;;
                     finance-personal)   _builtin_code="FIN" ;;
@@ -4412,12 +4399,8 @@ _kb_get_team_code() {
         local _builtin_code=""
         case "$team" in
             academy)           _builtin_code="ACA" ;;
-            ios)                _builtin_code="IOS" ;;
-            android)            _builtin_code="AND" ;;
-            firebase)           _builtin_code="FIR" ;;
             dns)                _builtin_code="DNS" ;;
             command)            _builtin_code="CMD" ;;
-            mainevent)          _builtin_code="MEV" ;;
             legal-coparenting)  _builtin_code="LCP" ;;
             medical-general)    _builtin_code="MED" ;;
             finance-personal)   _builtin_code="FIN" ;;
@@ -4446,9 +4429,6 @@ _kb_get_team_code() {
 
     local _builtin=""
     case "$team" in
-        ios)                               _builtin="IOS" ;;
-        android)                           _builtin="AND" ;;
-        firebase)                          _builtin="FIR" ;;
         freelance)                         _builtin="FRE" ;;
         # NOTE: per-client freelance-<client>-<project> slugs have NO arm here.
         # They resolve from the team-paths.json overlay (step 1 above), which is
@@ -4457,10 +4437,6 @@ _kb_get_team_code() {
         academy)                           _builtin="ACA" ;;
         dns)                               _builtin="DNS" ;;
         command)                           _builtin="CMD" ;;
-        # NOTE: "mainevent" is a registered team slug example — xaca-0139:allowed (legacy slug constant, not org branding)
-        # At install time, the org team slug ({{ORG_SLUG}}) would be registered instead.
-        # xaca-0139:allowed — "mainevent" is a legacy team slug constant (backward-compat alias, not user-facing org branding)
-        mainevent)                         _builtin="MEV" ;;
         legal-coparenting)                 _builtin="LCP" ;;
         medical-general)                   _builtin="MED" ;;
         finance-personal)                  _builtin="FIN" ;;
@@ -4534,6 +4510,8 @@ _kb_get_team_from_code() {
         fi
     fi
 
+    # XACA-2015: IOS/AND/FIR/MEV are RETIRED teams (RETIRED_TEAMS in aiteamforge_paths.py),
+    # kept here ON PURPOSE so historical XIOS-/XAND-/XFIR-/XMEV- ids still route.
     case "$code" in
         IOS) echo "ios" ;;
         AND) echo "android" ;;
@@ -14696,51 +14674,6 @@ _kb_get_persona_delegation_guide() {
     local guide=""
 
     case "$team" in
-        ios)
-            guide+="| Work Type | subagent_type | Persona |\n"
-            guide+="|---|---|---|\n"
-            guide+="| Feature Development | captain | Picard |\n"
-            guide+="| Bug Fixing | beverly | Beverly Crusher |\n"
-            guide+="| Refactoring / Optimization | data | Data |\n"
-            guide+="| Testing / QA | worf | Worf |\n"
-            guide+="| UI/UX / Accessibility | wesley | Wesley |\n"
-            guide+="| Documentation | counselor | Deanna Troi |\n"
-            guide+="| Release / CI/CD | geordi | Geordi |"
-            ;;
-        android)
-            guide+="| Work Type | subagent_type | Persona |\n"
-            guide+="|---|---|---|\n"
-            guide+="| Feature Development | kirk | Kirk |\n"
-            guide+="| Refactoring / Optimization | spock | Spock |\n"
-            guide+="| Bug Fixing | mccoy | McCoy |\n"
-            guide+="| Testing / QA | chekov | Chekov |\n"
-            guide+="| UI/UX / Accessibility | uhura | Uhura |\n"
-            guide+="| Documentation | sulu | Sulu |\n"
-            guide+="| Release / CI/CD | scotty | Scotty |"
-            ;;
-        firebase)
-            guide+="| Work Type | subagent_type | Persona |\n"
-            guide+="|---|---|---|\n"
-            guide+="| Feature Development | sisko | Sisko |\n"
-            guide+="| Bug Fixing | kira | Kira |\n"
-            guide+="| Testing / QA | odo | Odo |\n"
-            guide+="| Refactoring / Optimization | dax | Dax |\n"
-            guide+="| Documentation | bashir | Bashir |\n"
-            guide+="| Release / CI/CD | obrien | O'Brien |\n"
-            guide+="| UX / Developer Experience | quark | Quark |"
-            ;;
-        # xaca-0139:allowed — "mainevent" is a legacy team slug constant in guide routing (not user-facing org branding)
-        mainevent)
-            guide+="| Work Type | subagent_type | Persona |\n"
-            guide+="|---|---|---|\n"
-            guide+="| Feature Development / Strategy | janeway | Janeway |\n"
-            guide+="| Bug Fixing | doctor | The Doctor |\n"
-            guide+="| Refactoring / Optimization | seven | Seven |\n"
-            guide+="| Security / Testing | tuvok | Tuvok |\n"
-            guide+="| Documentation | kim | Kim |\n"
-            guide+="| Release / CI/CD | torres | Torres |\n"
-            guide+="| Communications / UX | paris | Paris |"
-            ;;
         dns|dns-framework)
             guide+="| Work Type | subagent_type | Persona |\n"
             guide+="|---|---|---|\n"
@@ -16856,9 +16789,8 @@ _kb_orch_resolve_effort() {
 # _kb_orch_parametric_family <team> -> the shared script family of a PARAMETRIC team (XACA-1877), rc 1 otherwise.
 # A freelance team id is freelance-<group>-<project>, but no per-team scripts exist: every project's terminals are
 # built by the ONE shared set freelance/scripts/freelance-<terminal>-startup.sh, driven by freelance-startup.sh
-# <GROUP> <PROJECT>. Bare "freelance" is not parametric (it has no project). Main Event is not parametric either:
-# it has its own mainevent-<terminal>-startup.sh. Since XACA-1889 _kb_orch_startup_core gives team mainevent (and
-# only it) the guard family "mainevent", so its USE_WORKTREE block is accepted; see _kb_orch_guard_family.
+# <GROUP> <PROJECT>. Bare "freelance" is not parametric (it has no project). XACA-2015 retired team mainevent and
+# with it the XACA-1889 "mainevent" guard family.
 _kb_orch_parametric_family() {
     [[ "${1-}" =~ ^freelance-[a-z0-9][a-z0-9_-]*$ ]] && { echo freelance; return 0; }
     return 1
@@ -16866,23 +16798,14 @@ _kb_orch_parametric_family() {
 
 # _kb_orch_guard_family <family> -> the EXACT guard line of that family's setup_window block (XACA-1889), rc 1 if
 # none. One row per family; a family is assigned by TEAM in _kb_orch_startup_core (freelance-<g>-<p> teams on the
-# shared freelance script, team mainevent on its own mainevent-<terminal>-startup.sh), never by matching a pattern,
+# shared freelance script), never by matching a pattern,
 # so a look-alike block in another team's script still refuses. Every guarded block must hold exactly
 # wt-project <family> / wt-dev / onscreen, and is never replayed.
 _kb_orch_guard_family() {
     case "${1-}" in
         freelance) printf '%s\n' 'if [ -n "$GROUPID" ] && [ -n "$PROJECTID" ]; then' ;;
-        mainevent) printf '%s\n' 'if [[ "$USE_WORKTREE" == "true" ]]; then' ;;
         *) return 1 ;;
     esac
-}
-
-# _kb_orch_session_absent_note <team> -> extra SESSION_ABSENT text for that team (XACA-1889), empty for the rest.
-# A Main Event terminal launched with MAINEVENT_PROJECT_DIR runs in mainevent-<project>-<terminal>, not the
-# mainevent-<terminal> session kb-dispatch targets. Routing those is out of scope (USER DECISION 2a): say so.
-_kb_orch_session_absent_note() {
-    [[ "${1-}" == mainevent ]] || return 0
-    printf '%s' "; project-scoped Main Event sessions (mainevent-<project>-<terminal>) are not dispatchable yet (follow-up XACA-1995)"
 }
 
 # _kb_orch_startup_script <team> <terminal> -> path of that terminal's startup script (rc 1 if none).
@@ -16906,8 +16829,8 @@ _kb_orch_startup_script() {
 }
 
 # _kb_orch_parametric_values <family> <team>   (XACA-1877; any guard family since XACA-1889)
-# A guard-family script cannot say where ITS project lives: its SESSION_DIRECTORY is $FREELANCE_PROJECT_DIR (or,
-# for mainevent, $MAINEVENT_PROJECT_DIR inside an if/else), set by the launcher, which kb-dispatch cannot see.
+# A guard-family script cannot say where ITS project lives: its SESSION_DIRECTORY is $FREELANCE_PROJECT_DIR,
+# set by the launcher, which kb-dispatch cannot see.
 # The team registry can: teams[<team>].working_dir is the project container. freelance-startup.sh
 # opens /Users/Shared/Development/<G>/<P>/develop, which equals <working_dir>/develop only BY CONVENTION (kb-freelance
 # --working-dir accepts any path; every live fleet entry measured 2026-11-18 follows it). The lane therefore uses
@@ -16969,9 +16892,6 @@ _kb_orch_assignment() {
 # PARAMETRIC teams (XACA-1877, _kb_orch_parametric_family) run the shared family script, whose form is:
 #   cd "$SESSION_DIRECTORY" ; . ~/.zshrc_${SESSION_TYPE}_${SESSION_NAME} ; [. $KANBAN_HELPERS] ; . <banner>
 #   if [ -n "$GROUPID" ] && [ -n "$PROJECTID" ]; then  wt-project freelance ; wt-dev ; onscreen  fi
-# Team mainevent (XACA-1889) runs its OWN mainevent-<terminal>-startup.sh, whose form is the four core steps then
-#   if [[ "$USE_WORKTREE" == "true" ]]; then  wt-project mainevent ; wt-dev ; onscreen  fi
-# and whose SESSION_DIRECTORY is set inside an if/else on $MAINEVENT_PROJECT_DIR, so it is a guard family too.
 # The guarded block must be EXACTLY those three steps and is NOT replayed: wt-project + wt-dev only export the WT_*
 # worktree context and cd to the project's develop/ worktree (the lane cds there directly), and onscreen is display
 # only; kb-run derives its repo and team itself. Identity is <family>-<terminal>; DIR/helpers come from the registry.
@@ -16987,9 +16907,6 @@ _kb_orch_startup_core() {
     # Family rules never apply to a parametric team's OWN <team>-<term>-startup.sh (which _kb_orch_startup_script
     # prefers): that script is judged by the core rules and its own values, exactly as on develop (XACA-1877-015).
     [[ "${script##*/}" == "${team}-${term}-startup.sh" ]] && fam=""
-    # XACA-1889: team mainevent on its own mainevent-<terminal>-startup.sh is the "mainevent" guard family. Keyed by
-    # team AND script name, so neither a mainevent-<project> team nor another team's look-alike block qualifies.
-    [[ "$team" == mainevent && "${script##*/}" == "mainevent-${term}-startup.sh" ]] && fam=mainevent
     if ! grep -qE '^setup_window\(\)[[:space:]]*\{' "$script"; then
         _KB_ORCH_BOOT_REASON="$(basename "$script") defines no setup_window()"
         return 1
@@ -17043,11 +16960,6 @@ _kb_orch_startup_core() {
         return 1
     fi
     local p1 p2 p3 p4 bstep=4
-    # The mainevent form always carries its . $KANBAN_HELPERS step (the freelance one may omit it).
-    if [[ "$fam" == mainevent ]] && (( ${#payloads[@]} != 4 )); then
-        _KB_ORCH_BOOT_REASON="setup_window has ${#payloads[@]} send-keys steps, the mainevent form has 4"
-        return 1
-    fi
     if [[ -n "$fam" ]]; then
         # The family form has no kanban-helpers step; one is tolerated in the core position (3 of 4).
         if (( ${#payloads[@]} == 4 )) && [[ "${payloads[@]:2:1}" == '. $KANBAN_HELPERS' ]]; then
@@ -17058,7 +16970,6 @@ _kb_orch_startup_core() {
             return 1
         fi
         p1="${payloads[@]:0:1}" p2="${payloads[@]:1:1}" p3='. $KANBAN_HELPERS' p4="${payloads[@]:2:1}" bstep=3
-        [[ "$fam" == mainevent ]] && bstep=4   # its . $KANBAN_HELPERS step is mandatory, so the banner is step 4
     else
         if (( ${#payloads[@]} != 4 )); then
             _KB_ORCH_BOOT_REASON="setup_window has ${#payloads[@]} send-keys steps, the core form has 4"
@@ -17458,7 +17369,7 @@ kb-dispatch() {
         _kb_dispatch_refuse NO_ROLES "${terminal} has no roles (never dispatchable)"; return 3
     fi
     if [[ "$t_state" != "present" ]]; then
-        _kb_dispatch_refuse SESSION_ABSENT "tmux session ${session} does not exist; the dispatcher never starts one$(_kb_orch_session_absent_note "$team")"; return 3
+        _kb_dispatch_refuse SESSION_ABSENT "tmux session ${session} does not exist; the dispatcher never starts one"; return 3
     fi
 
     # ── duplicate window, anywhere on the server ─────────────────────────────
@@ -19995,26 +19906,6 @@ _kb_build_ux_prompt() {
     # for completeness; callers should not reach this builder for those teams.
     local ux_persona ux_substitute ux_role
     case "$team" in
-        ios)
-            ux_persona="wesley"
-            ux_substitute="deanna"
-            ux_role="SwiftUI interface design, accessibility, animations, and design systems"
-            ;;
-        android)
-            ux_persona="uhura"
-            ux_substitute="sulu"
-            ux_role="Jetpack Compose, Material Design 3, accessibility, and user experience"
-            ;;
-        firebase)
-            ux_persona="quark"
-            ux_substitute=""
-            ux_role="API design, developer experience, client SDK integration, and Firebase usability"
-            ;;
-        mainevent)
-            ux_persona="paris-me"
-            ux_substitute=""
-            ux_role="user experience and interface design, cross-platform coordination, and interaction optimization"
-            ;;
         freelance|freelance-*)
             # XACA-1881: real freelance teams are slugged freelance-<client>-<project>
             # (_kb_detect_context / .kb-team), so a bare `freelance` arm never matched them.
@@ -30714,9 +30605,6 @@ _kb_team_lcars_port() {
     # (b) Built-in fallback table — keep in sync with aiteamforge-paths.sh defaults
     local _port=""
     case "$team" in
-        ios)                                    _port="8260" ;;
-        android)                                _port="8280" ;;
-        firebase)                               _port="8240" ;;
         # XACA-1752: LAST-RESORT value only (registry first, see (a)/(a2) above). 8203 is the
         # legacy home-host pin; a fresh consumer install is allocated the band base 8200 and
         # records it in team-paths.json, which wins at runtime.
@@ -30726,10 +30614,6 @@ _kb_team_lcars_port() {
         # overlay-first branch above (XACA-0628) — no hardcoded arms here.
         freelance)                              _port="8505" ;;
         command)                                _port="8234" ;;
-        # XACA-0727 / XACA-0463: mainevent is a board-less alias on its own LCARS
-        # band (8400), NOT command's 8234. The prior shared arm was a stale
-        # collision left over before the 8234→8400 renumber.
-        mainevent)                              _port="8400" ;;
         spacedock)                           _port="8380" ;;
         richmond)                            _port="8620" ;;
         *)                                      _port="" ;;

@@ -281,16 +281,13 @@ Confirm all `export_database` entries pass SCHEMA.
 
 The transfer toolkit ships one YAML per canonical team plus alias symlinks where two team names share a working_dir.
 
-### Canonical configs (9)
+### Canonical configs (6)
 
 | Team | YAML | Working dir | Board | Prefix |
 |---|---|---|---|---|
 | finance | finance.yaml | ~/finance/personal | finance-personal-board.json | XFIN- |
 | academy | academy.yaml | ~/dev-team | academy-board.json | XACA- |
 | command | command.yaml | per-machine registry working_dir (`--repo-root` required; exit 2 without) | command-board.json | XCMD- |
-| ios | ios.yaml | /Users/Shared/Development/Main Event/MainEventApp-iOS | ios-board.json | XIOS- |
-| android | android.yaml | /Users/Shared/Development/Main Event/MainEventApp-Android | android-board.json | XAND- |
-| firebase | firebase.yaml | /Users/Shared/Development/Main Event/MainEventApp-Functions | firebase-board.json | XFIR- |
 | dns | dns.yaml | /Users/Shared/Development/DNSFramework | dns-board.json | XDNS- |
 | legal-coparenting | legal-coparenting.yaml | ~/legal/coparenting | legal-coparenting-board.json | XLCP- |
 | medical-general | medical-general.yaml | ~/medical/general | medical-general-board.json | XMED- |
