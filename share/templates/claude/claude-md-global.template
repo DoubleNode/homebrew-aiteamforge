@@ -86,7 +86,7 @@ final stdout line: VERDICT: <NAME> pr=<N> item=<ID> detail=<...>
 ```
 - **0** — already merged; run `kb-done`.
 - **10 / 11** — push fixes, re-launch the named gate in full AND the other gate per its `*_mode=` hint (`kb-run-test` / `kb-run-review <ITEM-ID> [--delta <sha>] --yes`), re-run the monitor.
-- **13** — a gate's only review is on an older commit. Any push after an APPROVE (e.g. fixing an advisory) makes it stale. No fix push: re-launch each `stale_bots=` gate per its `*_mode=` hint (`current` = leave it), re-run.
+- **13** — a gate's only review is on an older commit. Any push after an APPROVE (e.g. fixing an advisory) makes it stale. No fix push: re-launch each `stale_bots=` gate per its `*_mode=` hint (`current` = leave it), re-run. If that gate's session is still running, let it finish instead of launching a second one.
 - **12** — `gh pr update-branch` ran, so both approvals are stale: re-launch BOTH gates, re-run.
 - **20** — resolve by hand (merge the base in, fix, push); `update-branch` does not fix content conflicts. `CHANGELOG.md`: **union-resolve, keep BOTH blocks**, then count occurrences and drop genuine duplicates. Re-launch BOTH gates, re-run.
 - **21** — the diff touches UI but `[UX]` was cancelled: re-open it, get a UX evaluation, re-run.
