@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.35] - 2026-12-04
 - XACA-2022: disk-watch mod - free-disk band, toast/notify and /disk in aiteamforge-mods (XACA-2022)
 - Tap files updated in this publish: `share/claude-mods/.claude-plugin/marketplace.json`,`share/claude-mods/README.md` `share/claude-mods/disk-watch/.claude-plugin/plugin.json`,`share/claude-mods/disk-watch/README.md` `share/claude-mods/disk-watch/hooks/hooks.json`,`share/claude-mods/disk-watch/hooks/register.tsx` `share/claude-mods/disk-watch/hooks/switches.ts`,`share/claude-mods/disk-watch/tests/disk-watch.test.tsx` (+4 more). Run `brew upgrade aiteamforge` to receive them.
 
@@ -8415,7 +8417,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...HEAD
+[0.21.35]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...v0.21.35
 [0.21.34]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.33...v0.21.34
 [0.21.33]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.32...v0.21.33
 [0.21.32]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.31...v0.21.32
