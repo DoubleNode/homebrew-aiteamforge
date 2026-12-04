@@ -1,0 +1,29 @@
+{
+  "name": "disk-watch",
+  "version": "0.2.0",
+  "description": "Watches free space on the macOS data volume: a band above the prompt when it runs low, a toast when it crosses the warning line, a notification when it turns critical, and /disk.",
+  "author": {
+    "name": "AITeamForge"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "warnGb": {
+      "type": "number",
+      "title": "Warning level (GB free)",
+      "description": "Under this many GB free, a yellow band shows above the prompt and a toast fires once per crossing.",
+      "default": 10
+    },
+    "criticalGb": {
+      "type": "number",
+      "title": "Critical level (GB free)",
+      "description": "Under this many GB free, the band turns red and a native notification fires once per crossing. Held at or below the warning level.",
+      "default": 3
+    },
+    "intervalSec": {
+      "type": "number",
+      "title": "Check every (seconds)",
+      "description": "How often free space is read with df. At least 10.",
+      "default": 60
+    }
+  }
+}

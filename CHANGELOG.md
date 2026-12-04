@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2022: disk-watch mod - free-disk band, toast/notify and /disk in aiteamforge-mods (XACA-2022)
+- Tap files updated in this publish: `share/claude-mods/.claude-plugin/marketplace.json`,`share/claude-mods/README.md` `share/claude-mods/disk-watch/.claude-plugin/plugin.json`,`share/claude-mods/disk-watch/README.md` `share/claude-mods/disk-watch/hooks/hooks.json`,`share/claude-mods/disk-watch/hooks/register.tsx` `share/claude-mods/disk-watch/hooks/switches.ts`,`share/claude-mods/disk-watch/tests/disk-watch.test.tsx` (+4 more). Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.34] - 2026-12-01
 
