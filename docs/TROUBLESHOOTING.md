@@ -454,7 +454,7 @@ If you use cockpit connect (XACA-0607) to SSH into a remote machine and run agen
 - Each team startup/connect resets the window to the same size, undoing a manual resize
 - The agent panel is too narrow/wide, or snaps back to 30 columns a few seconds after you drag it
 
-**Cause:** the agent-panel split sets the window geometry: main pane 195 columns, agent panel 30 columns, 60 rows by default. The agent panel also re-checks its own width every 30 seconds and resizes itself if it drifts more than 5 columns from its target.
+**Cause:** the agent-panel split sets the window geometry: main pane 195 columns, agent panel 30 columns, 60 rows by default. The agent panel has a **fixed** width (XACA-1988): when the window is resized, the main pane takes all the extra or missing width and the panel is put back to exactly its target. A background `watch-panels` process does this within about a second of a resize, and the panel's own 30-second check is the fallback.
 
 **Solution:** set the size you want in your shell profile (for example `~/.zshrc`), then start or connect the team again:
 
@@ -468,6 +468,17 @@ export ITERM2_TEAM_ROWS=60         # window rows
 - The main width only applies when a window is split; existing windows keep their current size until the next startup/connect.
 - Keep the panel at about **24 columns or more**. Below that the usage bar and labels wrap.
 - `python3 ~/aiteamforge/iterm2_window_manager.py --help` lists the variables and their defaults (use your install directory if it is not `~/aiteamforge`).
+
+**Remote clients (Yosei on iPad/iPhone) and other window resizes:**
+A remote-desktop client resizes each iTerm2 window to fit the device screen, and iTerm2 scales split panes in proportion, so the panel briefly grows or shrinks with the window. `watch-panels` puts it back to its width within about a second; the main pane absorbs the difference and the window keeps the size the client gave it.
+
+- **Each panel remembers its own width.** When a panel is created, the `ITERM2_TEAM_PANEL_COLS` value in effect is stored on that panel. The watcher and the panel's 30-second check both use the stored value, so changing the variable and restarting or reconnecting the team applies to the new panels without restarting the watcher. Panels with different widths can coexist. A panel made before this existed gets the first width either check uses stored on it, and both use that from then on. The 30-second check also takes the width `resize-pane` reports, so it stops re-checking a panel that is already right.
+- To change the width of panels that already exist, run `python3 ~/aiteamforge/iterm2_window_manager.py -a reset-panels --target-cols 40` (all panels), or `-a resize-pane --target-cols 40` from inside one panel. An explicit `--target-cols` is stored too, so the new width sticks.
+
+- `split-agent-panel` (run by every team startup/connect) starts one `watch-panels` process per machine. It logs to `/tmp/lcars-watch-panels.log` and holds `/tmp/lcars-watch-panels.lock` (mode 600, never opened through a symlink), so a second copy exits at once.
+- It only touches panes made by `split-agent-panel` (or using the **Agent Panel** profile); your own split panes are left alone. To snap every 2-pane tab at once, run `python3 ~/aiteamforge/iterm2_window_manager.py -a reset-panels`.
+- If a window is too narrow for the panel plus a 10-column main pane (a phone in portrait), the panel is left as iTerm2 sized it until the window grows again.
+- To turn the watcher off, set `export ITERM2_TEAM_PANEL_WATCH=0` before startup/connect and stop the running one (`pkill -f 'iterm2_window_manager.py --action watch-panels'`). The 30-second check in the panel still runs.
 
 ---
 

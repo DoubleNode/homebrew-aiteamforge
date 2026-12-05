@@ -343,6 +343,38 @@ resolve_panel_target_cols() {
     fi
 }
 
+# XACA-1988: succeed (0) when the watchdog should ask the window manager to
+# re-pin this panel: an exact width mismatch, not the old +/-5 tolerance.
+# The tolerance kept a panel that a remote client (Yosei iPad/iPhone) grew
+# from 30 to 35 cols there forever. It existed because the old resize nudged
+# the layout every time; pin_agent_panel keeps the window frame and is a
+# no-op once the panel is at target, so an exact check cannot cascade.
+# Needs ITERM_SESSION_ID: resize-pane finds the pane by it, and a panel run
+# over `ssh -t` (the *-connect.sh scripts) has none, so polling there would
+# only spawn a python that can never resize anything. The watch-panels
+# daemon on the iTerm2 host (started by split-agent-panel) covers those.
+# Portable bash/zsh on purpose: the test harness extracts it under bash.
+panel_width_needs_pin() {
+    local current="$1" target="$2"
+    [[ -n "${ITERM_SESSION_ID:-}" ]] || return 1
+    [[ "$current" =~ ^[0-9]+$ && "$target" =~ ^[0-9]+$ ]] || return 1
+    (( current != target ))
+}
+
+# XACA-1988 (PR #1463 advisory): print the width resize-pane reported
+# ("target_cols=N" line) when it is a plain integer in 10..1000 (GEOMETRY_MIN..MAX), else nothing.
+# The watchdog adopts it as TARGET_COLS so it compares against the width the
+# panel is actually pinned to. Portable bash/zsh (the tests run it under bash).
+panel_target_from_resize_output() {
+    local line value=""
+    while IFS= read -r line; do
+        [[ "$line" =~ ^target_cols=([0-9]+)$ ]] || continue
+        value="${line#target_cols=}"
+    done <<< "$1"
+    [[ -n "$value" && ${#value} -le 4 ]] && (( 10#$value >= 10 && 10#$value <= 1000 )) || return 0
+    echo $(( 10#$value ))
+}
+
 # Word-wrap text at word boundaries to fit within pane width.
 # Usage: word_wrap "long text here" [max_width]
 # Outputs wrapped lines, one per echo. Caller applies color codes per line.
@@ -2242,14 +2274,15 @@ while true; do
         render_panel
     fi
 
-    # Enforce fixed pane width (check every ~30 seconds).
-    # ±5 col tolerance prevents cascading from layout nudges.
-    # 10s lockfile cooldown serializes resizes system-wide.
+    # Enforce fixed pane width (check every ~30 seconds). This is the
+    # FALLBACK: the watch-panels daemon (XACA-1988) re-pins within ~1s of a
+    # resize; this catches panels it missed. Exact width, see
+    # panel_width_needs_pin. 10s lockfile cooldown serializes resizes system-wide.
     local now=$(date +%s)
     if (( now - LAST_WIDTH_CHECK >= 30 )); then
         LAST_WIDTH_CHECK=$now
         local current_cols=$(tput cols 2>/dev/null)
-        if [[ -n "$current_cols" ]] && (( current_cols < TARGET_COLS - 5 || current_cols > TARGET_COLS + 5 )); then
+        if panel_width_needs_pin "$current_cols" "$TARGET_COLS"; then
             local lockfile="/tmp/lcars-resize-lock"
             if [[ -f "$lockfile" ]]; then
                 local lock_age=$(( now - $(stat -f %m "$lockfile" 2>/dev/null || echo 0) ))
@@ -2258,7 +2291,15 @@ while true; do
                 fi
             fi
             touch "$lockfile"
-            python3 "$WINDOW_MGR" -a resize-pane --target-cols "$TARGET_COLS" &>/dev/null
+            # No --target-cols (XACA-1988): resize-pane pins to the width
+            # stored on this panel at split time, so the watchdog and the
+            # watch-panels daemon can never want different widths. It reports
+            # that width; adopt it, or a watchdog whose env differs would
+            # spawn a no-op resize every 30s.
+            local resize_out="" adopted=""
+            resize_out=$(python3 "$WINDOW_MGR" -a resize-pane 2>/dev/null)
+            adopted=$(panel_target_from_resize_output "$resize_out")
+            [[ -n "$adopted" ]] && TARGET_COLS=$adopted
         fi
     fi
 done

@@ -35,6 +35,17 @@ GEOMETRY_MAX = 1000  # inclusive bounds
 ENV_MAIN_COLS = "ITERM2_TEAM_MAIN_COLS"
 ENV_PANEL_COLS = "ITERM2_TEAM_PANEL_COLS"
 ENV_ROWS = "ITERM2_TEAM_ROWS"
+# XACA-1988: set to 0/false/no/off to stop split-agent-panel auto-starting the
+# watch-panels daemon (the 30s watchdog in agent-panel-display.sh still runs).
+ENV_PANEL_WATCH = "ITERM2_TEAM_PANEL_WATCH"
+AGENT_PANEL_PROFILE = "Agent Panel"
+AGENT_PANEL_MARK_VAR = "user.agent_panel"
+AGENT_PANEL_COLS_VAR = "user.agent_panel_cols"  # the panel's own target width
+WATCH_LOCK_PATH = "/tmp/lcars-watch-panels.lock"
+WATCH_LOG_PATH = "/tmp/lcars-watch-panels.log"
+# resize-pane prints this + the width it pinned to; agent-panel-display.sh's
+# watchdog adopts it (panel_target_from_resize_output).
+TARGET_COLS_REPORT = "target_cols="
 
 WindowGeometry = collections.namedtuple("WindowGeometry", ["main_cols", "panel_cols", "rows"])
 
@@ -561,6 +572,27 @@ async def split_agent_panel(connection, window_title, tab_name, command):
         session.preferred_size = iterm2.util.Size(g.main_cols, g.rows)
         await target_tab.async_update_layout()
 
+        # XACA-1988: the window can't always grow to main+panel (screen edge,
+        # remote client), and then iTerm2 splits in proportion. Pin the panel
+        # to its exact width inside whatever frame the window ended up with.
+        # Mark the panel and record ITS width BEFORE pinning: the pin fires a
+        # `columns` event, and the shared watch-panels daemon must pin this
+        # panel to its own width, not to whatever env the daemon started
+        # with (PR #1463 review: two actors with different targets fight).
+        try:
+            await agent_session.async_set_variable(AGENT_PANEL_MARK_VAR, "1")
+            await agent_session.async_set_variable(AGENT_PANEL_COLS_VAR, str(g.panel_cols))
+        except Exception:
+            pass  # markers are an optimisation for watch-panels, never fatal
+        # Refresh first: grid sizes from the split response can be stale.
+        try:
+            await app.async_refresh()
+        except Exception:
+            pass
+        await pin_agent_panel(app, window, target_tab, agent_session, session,
+                              g.panel_cols, g.rows)
+        ensure_panel_watcher()
+
         # Run the display command in the agent panel pane.
         # Prefix with "stty -echo" so the command string is not echoed to the
         # terminal when async_send_text simulates typing it.  The display
@@ -602,16 +634,100 @@ def extract_session_uuid(env_id):
     return env_id
 
 
+def _stable_height(session, min_rows):
+    """Preferred row count for a pane without the XACA-0340/0352 feedback loop.
+
+    Only grow to min_rows when the pane is shorter. Otherwise keep the stable
+    preferred height: round-tripping grid_size.height into preferred_size
+    inflates the window every cycle (chrome padding). `preferred_size.height
+    or current`: a fresh session reports preferred height 0 until the layout
+    settles, so fall back to the grid height there instead of pinning 0 rows.
+    """
+    current = session.grid_size.height
+    if current < min_rows:
+        return min_rows
+    return session.preferred_size.height or current
+
+
+def split_panes(tab):
+    """Return (agent, main) for a 2-pane tab, else (None, None).
+
+    The agent panel is the narrower pane (ties go to the first session).
+    """
+    sessions = tab.sessions
+    if len(sessions) != 2:
+        return None, None
+    s0, s1 = sessions[0], sessions[1]
+    if s0.grid_size.width <= s1.grid_size.width:
+        return s0, s1
+    return s1, s0
+
+
+async def pin_agent_panel(app, window, tab, agent, main, target_cols, min_rows,
+                          max_attempts=2):
+    """Hold the agent panel at exactly target_cols; the main pane takes the rest.
+
+    XACA-1988. Remote clients (Yosei on iPad/iPhone) resize the whole iTerm2
+    window, and iTerm2 rescales split panes IN PROPORTION, so a 30-col panel
+    becomes 40+ on a wide screen. The old fix set only the panel's
+    preferred_size, ran async_update_layout, then restored the window frame;
+    restoring the frame re-applies the proportional split, so the panel never
+    came back (verified on a scratch window: [181, 55] stayed [181, 55]).
+
+    The fix gives BOTH panes a preferred width that sums to the columns the
+    tab already has: panel = target, main = main_now + panel_now - target. The
+    layout pass then lands on the size the window already is, so restoring
+    the frame changes nothing (scratch window: [181, 55] -> [206, 30]).
+
+    Feedback-loop guards kept from XACA-0340/0352:
+      * the frame is still captured before and restored after the layout pass,
+        so the window can never drift, whatever the preferred sizes say;
+      * the column budget is the tab's current grid widths (cells), never a
+        frame-pixel division, so no rounding error feeds back in;
+      * heights go through _stable_height (no grid->preferred round trip);
+      * at most max_attempts passes, each recomputed from fresh grid sizes.
+
+    Returns "ok" (already at target), "pinned", "too-narrow" (the window
+    cannot fit the panel plus a GEOMETRY_MIN-col main pane), or "unconverged".
+    """
+    if agent.grid_size.width == target_cols:
+        return "ok"
+    for _attempt in range(max_attempts):
+        agent_w = agent.grid_size.width
+        main_w = main.grid_size.width
+        if agent_w == target_cols:
+            return "pinned"
+        main_target = main_w + agent_w - target_cols
+        if main_target < GEOMETRY_MIN:
+            return "too-narrow"
+        agent.preferred_size = iterm2.util.Size(target_cols, _stable_height(agent, min_rows))
+        main.preferred_size = iterm2.util.Size(main_target, _stable_height(main, min_rows))
+        saved_frame = await window.async_get_frame()
+        await tab.async_update_layout()
+        await window.async_set_frame(saved_frame)
+        try:
+            await app.async_refresh()  # sessions are updated in place
+        except Exception:
+            break  # cannot re-read sizes; report what we know
+    return "pinned" if agent.grid_size.width == target_cols else "unconverged"
+
+
 async def resize_pane_by_env(connection, target_cols=None, min_rows=None):
     """Resize the current pane (identified by ITERM_SESSION_ID env var) to a fixed column width.
 
     Called by agent-panel-display.sh when pane width drifts from target.
-    target_cols/min_rows default (None) to the env/default geometry (XACA-1673).
+    In a 2-pane tab this pins the panel exactly (XACA-1988, pin_agent_panel);
+    any other layout only gets the panel's own preferred width.
+
+    Width precedence (XACA-1988, PR #1463 review): an explicit target_cols
+    (--target-cols) wins AND is stored on the panel, so the watch-panels
+    daemon keeps it instead of reverting it; otherwise the width the panel
+    stored at split time; otherwise env > default (XACA-1673). The watchdog
+    calls this WITHOUT --target-cols, because its own env may not match the
+    env the panel was split with (e.g. a per-launch override).
     """
-    import os
     g = resolve_window_geometry()
-    if target_cols is None:
-        target_cols = g.panel_cols
+    explicit = target_cols is not None
     if min_rows is None:
         min_rows = g.rows
     app = await iterm2.async_get_app(connection)
@@ -626,113 +742,305 @@ async def resize_pane_by_env(connection, target_cols=None, min_rows=None):
         for tab in window.tabs:
             for session in tab.sessions:
                 if session.session_id == session_uuid:
+                    if explicit:
+                        await _store_panel_target_cols(session, target_cols)
+                    else:
+                        target_cols = await _panel_target_cols(
+                            session, g.panel_cols, store_default=True)
+                    # The watchdog adopts this as its own target (PR #1463
+                    # advisory): without it a watchdog whose env differs from
+                    # the stored width spawns a no-op resize every 30s.
+                    print(f"{TARGET_COLS_REPORT}{target_cols}")
                     current_width = session.grid_size.width
                     if current_width == target_cols:
                         return True  # already correct
 
-                    # Only set the agent panel's preferred size.
-                    # Do NOT compute or set the other pane's size —
-                    # reading total_cols and subtracting creates a
-                    # feedback loop where rounding/divider errors
-                    # accumulate, shrinking the window each cycle.
-                    #
-                    # Height: only grow to min_rows if currently shorter.
-                    # Round-tripping grid_size.height into preferred_size
-                    # also feedback-loops (chrome padding inflates grid each
-                    # cycle, causing monotonic window growth). Preserve the
-                    # stable preferred height when current is already tall enough.
-                    current_height = session.grid_size.height
-                    if current_height < min_rows:
-                        target_height = min_rows
-                    else:
-                        # `preferred_size.height or current_height`: on a freshly-created
-                        # session iTerm2 reports preferred_size.height as 0 (falsy) until
-                        # the layout has stabilized — fall back to current_height in that
-                        # window to avoid pinning the pane to a 0-row preference.
-                        target_height = session.preferred_size.height or current_height
-                    session.preferred_size = iterm2.util.Size(target_cols, target_height)
-                    # Capture window frame BEFORE update_layout, restore AFTER.
-                    # async_update_layout uses preferred_sizes as the layout target;
-                    # because main pane's preferred_size is frozen at split-time
-                    # (DEFAULT_MAIN_COLS = 195) and never tracks user-driven window growth,
-                    # the layout pass pulls the window down toward the preferred
-                    # sum (~225 cols = DEFAULT_MAIN_COLS + DEFAULT_PANEL_COLS) — shrinking the window monotonically each
-                    # tick where this branch fires. Restoring the pixel frame
-                    # cancels that pull without disturbing pane ratios.
+                    others = [s for s in tab.sessions if s is not session]
+                    if len(others) == 1:
+                        result = await pin_agent_panel(
+                            app, window, tab, session, others[0],
+                            target_cols, min_rows)
+                        print(f"Pinned pane {session.session_id}: "
+                              f"{current_width} -> {session.grid_size.width} "
+                              f"cols (target {target_cols}, {result})")
+                        return True
+
+                    # Not a plain 2-pane split: only set the panel's preferred
+                    # size and keep the frame (the pre-XACA-1988 behaviour).
+                    session.preferred_size = iterm2.util.Size(
+                        target_cols, _stable_height(session, min_rows))
                     saved_frame = await window.async_get_frame()
                     await tab.async_update_layout()
                     await window.async_set_frame(saved_frame)
                     print(f"Resized pane {session.session_id}: "
-                          f"{current_width} -> {target_cols} cols, "
-                          f"height {current_height} (min {min_rows})")
+                          f"{current_width} -> {target_cols} cols "
+                          f"({len(tab.sessions)}-pane tab, not pinned)")
                     return True
     print(f"Session not found: {env_session_id} (uuid: {session_uuid})", file=sys.stderr)
     return False
-
 
 
 async def reset_all_agent_panels(connection, target_cols=None, min_rows=None):
     """Reset ALL agent panel panes across all windows to the target width.
 
     Iterates through every tab in every window. For tabs with exactly 2 panes,
-    sets the narrower pane (the agent panel) to target_cols and the wider pane
-    to the remainder. Processes one tab at a time to avoid cascading.
-    target_cols/min_rows default (None) to the env/default geometry (XACA-1673).
+    pins the narrower pane (the agent panel) to target_cols and gives the wider
+    pane the rest (pin_agent_panel). Processes one tab at a time to avoid
+    cascading. Width precedence matches resize-pane: an explicit target_cols
+    wins and is stored on each pinned pane; otherwise each pane's stored
+    width; otherwise env > default (XACA-1673).
     """
-    import asyncio
     g = resolve_window_geometry()
-    if target_cols is None:
-        target_cols = g.panel_cols
+    explicit = target_cols is not None
     if min_rows is None:
         min_rows = g.rows
     app = await iterm2.async_get_app(connection)
     fixed = 0
     skipped = 0
+    failed = 0
 
     for window in app.windows:
         for tab in window.tabs:
-            sessions = tab.sessions
-            if len(sessions) != 2:
+            agent, main = split_panes(tab)
+            if agent is None:
                 continue  # skip tabs without a 2-pane split
-
-            # Identify the agent panel (narrower pane) vs main terminal
-            s0, s1 = sessions[0], sessions[1]
-            w0, w1 = s0.grid_size.width, s1.grid_size.width
-            if w0 <= w1:
-                agent, main = s0, s1
-                agent_w, main_w = w0, w1
+            if explicit:
+                await _store_panel_target_cols(agent, target_cols)
+                tab_target = target_cols
             else:
-                agent, main = s1, s0
-                agent_w, main_w = w1, w0
-
-            if agent_w == target_cols:
+                tab_target = await _panel_target_cols(agent, g.panel_cols)
+            result = await pin_agent_panel(app, window, tab, agent, main,
+                                           tab_target, min_rows)
+            if result == "ok":
                 skipped += 1
                 continue
-
-            # Height: only grow to min_rows if shorter; otherwise preserve the
-            # stable preferred height. Using grid_size.height round-trips
-            # chrome-padded values back into preferred and inflates the window.
-            current_h = agent.grid_size.height
-            if current_h < min_rows:
-                target_h = min_rows
+            if result == "pinned":
+                fixed += 1
             else:
-                # See `preferred_size.height or current_h` note in resize_pane_by_env:
-                # a fresh session reports preferred_size.height = 0 until layout settles.
-                target_h = agent.preferred_size.height or current_h
-            agent.preferred_size = iterm2.util.Size(target_cols, target_h)
-            # See window-frame capture/restore note in resize_pane_by_env:
-            # the layout pass otherwise pulls the window toward the sum of
-            # preferred_sizes (agent_target + main_frozen ≈ 225 cols),
-            # shrinking the window each cycle.
-            saved_frame = await window.async_get_frame()
-            await tab.async_update_layout()
-            await window.async_set_frame(saved_frame)
-            fixed += 1
-
+                failed += 1
             # Small delay between tabs to let iTerm2 settle
             await asyncio.sleep(0.1)
 
-    print(f"Reset {fixed} panels, {skipped} already correct")
+    print(f"Reset {fixed} panels, {skipped} already correct, {failed} not pinned")
+
+
+async def _is_agent_panel(session):
+    """True when a session is a known agent panel (watch-panels only).
+
+    watch-panels runs unattended, so unlike the manual reset-panels it does not
+    trust "the narrower pane of any 2-pane tab". It needs the marker variable
+    split-agent-panel sets, or the Agent Panel profile (panels made before the
+    marker existed).
+    """
+    for name, wanted in ((AGENT_PANEL_MARK_VAR, "1"),
+                         ("profileName", AGENT_PANEL_PROFILE)):
+        try:
+            if await session.async_get_variable(name) == wanted:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+async def _panel_target_cols(session, default, store_default=False):
+    """The width THIS panel should be pinned to.
+
+    split-agent-panel stores the width it resolved from its own environment
+    in AGENT_PANEL_COLS_VAR. The panel's watchdog resolves the same variable
+    from the same profile, so the shared watcher must use the per-panel value:
+    a watcher-wide target would fight any panel whose
+    ITERM2_TEAM_PANEL_COLS differs from the env the watcher started with.
+    Panels without a valid stored width (profile-only, made before the marker)
+    fall back to the caller's default. With store_default the fallback is
+    then stored (PR #1463 advisory): otherwise the watchdog (panel env) and
+    the watcher (its own default) could each fall back to a different width
+    and re-pin the same unstored panel back and forth. The first one to run
+    decides; everyone after reads the same stored value.
+    """
+    try:
+        raw = await session.async_get_variable(AGENT_PANEL_COLS_VAR)
+    except Exception:
+        return default
+    text = str(raw).strip() if raw is not None else ""
+    if _DIGITS_RE.match(text) and GEOMETRY_MIN <= int(text) <= GEOMETRY_MAX:
+        return int(text)
+    if store_default:
+        await _store_panel_target_cols(session, default)
+    return default
+
+
+async def _store_panel_target_cols(session, cols):
+    """Record the panel's target width on the panel. Never raises."""
+    try:
+        await session.async_set_variable(AGENT_PANEL_COLS_VAR, str(cols))
+    except Exception:
+        pass
+
+
+async def pin_marked_agent_panels(app, target_cols, min_rows, stuck):
+    """One watch-panels pass: pin every marked agent panel. Returns #pinned.
+
+    Each panel is pinned to its own stored width (_panel_target_cols);
+    target_cols is only the fallback for panels without one.
+    `stuck` maps tab_id -> the (agent, main) widths a pin last failed at, so a
+    layout that cannot converge is not retried until its size changes again
+    (no event storm from our own failed attempts).
+    """
+    pinned = 0
+    for window in list(app.windows):
+        for tab in list(window.tabs):
+            agent, main = split_panes(tab)
+            if agent is None:
+                continue
+            if not await _is_agent_panel(agent):
+                # The narrower pane may not be the panel (e.g. panel grew wide).
+                if await _is_agent_panel(main):
+                    agent, main = main, agent
+                else:
+                    continue
+            panel_target = await _panel_target_cols(agent, target_cols,
+                                                    store_default=True)
+            if agent.grid_size.width == panel_target:
+                stuck.pop(tab.tab_id, None)
+                continue
+            widths = (agent.grid_size.width, main.grid_size.width)
+            if stuck.get(tab.tab_id) == widths:
+                continue
+            result = await pin_agent_panel(app, window, tab, agent, main,
+                                           panel_target, min_rows)
+            if result == "pinned":
+                pinned += 1
+                stuck.pop(tab.tab_id, None)
+            else:
+                stuck[tab.tab_id] = (agent.grid_size.width, main.grid_size.width)
+                print(f"watch-panels: tab {tab.tab_id} {result} at {widths}",
+                      file=sys.stderr)
+    return pinned
+
+
+def _open_watch_lock(path):
+    """Open the lock file without following a symlink (fixed /tmp path).
+
+    O_NOFOLLOW makes a pre-planted symlink fail with OSError instead of
+    letting the truncate below clobber its target; 0o600 keeps it private.
+    """
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    return os.fdopen(fd, "r+")
+
+
+def _acquire_watch_lock(path=WATCH_LOCK_PATH):
+    """Take the watch-panels singleton lock; return the open file or None."""
+    import fcntl
+    try:
+        fh = _open_watch_lock(path)
+    except OSError as e:
+        print(f"watch-panels: cannot open lock {path}: {e}", file=sys.stderr)
+        return None
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
+def panel_watcher_running(path=WATCH_LOCK_PATH):
+    """True when some process holds the watch-panels lock."""
+    import fcntl
+    try:
+        fh = _open_watch_lock(path)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+    finally:
+        fh.close()
+
+
+def ensure_panel_watcher(environ=None):
+    """Start `--action watch-panels` detached unless one is running (XACA-1988).
+
+    Called from split-agent-panel, which every team startup/connect script
+    runs on the machine whose iTerm2 shows the window, so the watcher comes up
+    with the first panel and needs no per-script wiring. Opt out with
+    ITERM2_TEAM_PANEL_WATCH=0. Never raises: a missing watcher only means the
+    30s watchdog in agent-panel-display.sh is the fallback.
+    """
+    if environ is None:
+        environ = os.environ
+    if str(environ.get(ENV_PANEL_WATCH, "1")).strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        if panel_watcher_running():
+            return False
+        with open(WATCH_LOG_PATH, "a") as log:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--action", "watch-panels"],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, close_fds=True)
+        return True
+    except Exception as e:
+        print(f"Warning: could not start watch-panels: {e}", file=sys.stderr)
+        return False
+
+
+async def watch_agent_panels(connection, target_cols=None, min_rows=None,
+                             debounce=0.5, sweep_interval=30.0):
+    """Keep every agent panel at target_cols as windows resize (XACA-1988).
+
+    Event-driven: a VariableMonitor on every session's `columns` wakes the
+    loop when any pane changes width (a Yosei client resizing the window,
+    a manual drag, a new split). Events are debounced until quiet for
+    `debounce` seconds, then one pass pins every marked panel. A sweep also
+    runs every `sweep_interval` seconds in case an event is missed.
+
+    Our own pins change `columns` too; the pass after them finds every panel
+    at target and does nothing, so the loop settles. Singleton via flock on
+    WATCH_LOCK_PATH; returns False if another watcher holds it. Exits when
+    iTerm2 closes the API connection.
+    """
+    g = resolve_window_geometry()
+    if target_cols is None:
+        target_cols = g.panel_cols
+    if min_rows is None:
+        min_rows = g.rows
+    lock = _acquire_watch_lock()
+    if lock is None:
+        print("watch-panels: already running")
+        return False
+    app = await iterm2.async_get_app(connection)
+    stuck = {}
+    print(f"watch-panels: pid {os.getpid()} holding panels at {target_cols} cols",
+          flush=True)
+    async with iterm2.VariableMonitor(
+            connection, iterm2.VariableScopes.SESSION, "columns", "all") as mon:
+        while True:
+            await pin_marked_agent_panels(app, target_cols, min_rows, stuck)
+            try:
+                await asyncio.wait_for(mon.async_get(), timeout=sweep_interval)
+                got_event = True
+            except asyncio.TimeoutError:
+                got_event = False  # periodic sweep
+            while got_event:  # debounce: wait for the resize to finish
+                try:
+                    await asyncio.wait_for(mon.async_get(), timeout=debounce)
+                except asyncio.TimeoutError:
+                    break
+            # Refresh on the sweep path too, so a missed event does not
+            # leave the sweep reading stale grid sizes.
+            try:
+                await app.async_refresh()
+            except Exception:
+                pass
 
 
 async def set_default_profile_font(connection, font_spec):
@@ -939,6 +1247,11 @@ async def main_async(args):
         min_rows = int(args.min_rows) if args.min_rows else None
         await reset_all_agent_panels(connection, target, min_rows)
 
+    elif args.action == "watch-panels":
+        target = int(args.target_cols) if args.target_cols else None
+        min_rows = int(args.min_rows) if args.min_rows else None
+        await watch_agent_panels(connection, target, min_rows)
+
     elif args.action == "list-windows":
         app = await iterm2.async_get_app(connection)
         print("Windows:")
@@ -964,7 +1277,13 @@ def main():
             f"  Integers {GEOMETRY_MIN}-{GEOMETRY_MAX}; an invalid value warns and uses the default.\n"
             "  Main width applies when a window is split; existing windows keep theirs.\n"
             "  Panels narrower than ~24 cols wrap the usage bar and labels.\n"
-            "  Precedence for resize-pane/reset-panels: --target-cols/--min-rows > env > default."
+            "  Precedence for resize-pane/reset-panels/watch-panels: --target-cols/--min-rows > env > default.\n"
+            "\n"
+            "Fixed-width agent panel (XACA-1988):\n"
+            f"  The panel stays at exactly ${ENV_PANEL_COLS} cols; the main pane takes any\n"
+            "  extra width when a window is resized (e.g. a Yosei iPad/iPhone client).\n"
+            "  split-agent-panel starts one detached watch-panels daemon that re-pins\n"
+            f"  panels within ~1s of a resize. {ENV_PANEL_WATCH}=0 disables the auto-start."
         ),
     )
     parser.add_argument("--window-title", "-t", help="Window title to find or set")
@@ -978,7 +1297,7 @@ def main():
     parser.add_argument("--font", "-f", help="Font spec for set-font action (e.g. 'FiraCodeNFM-Light 8')")
     parser.add_argument(
         "--action", "-a",
-        choices=["create-window", "init-team-window", "create-tab", "set-title", "select-tab", "split-agent-panel", "resize-pane", "reset-panels", "set-font", "set-default-font", "list-windows"],
+        choices=["create-window", "init-team-window", "create-tab", "set-title", "select-tab", "split-agent-panel", "resize-pane", "reset-panels", "watch-panels", "set-font", "set-default-font", "list-windows"],
         default="create-window",
         help="Action to perform (init-team-window should be called FIRST in startup scripts, select-tab after all tabs created)"
     )

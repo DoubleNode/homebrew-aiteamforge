@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1988: Pin agent panel to a fixed width when remote clients resize team windows (XACA-1988)
+- Tap files updated in this publish: `docs/TROUBLESHOOTING.md`,`share/scripts/agent-panel-display.sh` `share/scripts/iterm2_window_manager.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2020: ci-host recycle no longer wedges a fleet-pool JIT host (XACA-2020)
 - Tap files updated in this publish: `share/scripts/ci-runner/lib/ci-host-lib.sh`. Run `brew upgrade aiteamforge` to receive them.
 
