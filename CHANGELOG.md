@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2020: ci-host recycle no longer wedges a fleet-pool JIT host (XACA-2020)
+- Tap files updated in this publish: `share/scripts/ci-runner/lib/ci-host-lib.sh`. Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.35] - 2026-12-04
 - XACA-2022: disk-watch mod - free-disk band, toast/notify and /disk in aiteamforge-mods (XACA-2022)

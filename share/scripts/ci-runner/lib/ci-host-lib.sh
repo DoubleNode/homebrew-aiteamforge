@@ -1688,15 +1688,33 @@ _cih_recycle_idle_check() { # HOST
 # Wait (local, no GitHub) until the guest runner units are active again: every unit the recycle
 # stopped plus every listed actions.runner.* unit must be active, and there must be at least one.
 # rc 0 ok, 8 timeout.
-_cih_units_active_now() { # HOST  (single pass, no polling; rc 0 only when >=1 unit and all active)
-  local h="$1" listed rec u n=0 all=1
-  listed="$(cih_guest_units_all 2>/dev/null)" || listed=""
+#
+# XACA-2020: a fleet-pool JIT host has NO persistent actions.runner.* units (the pool agent starts a
+# transient fcp-jit-<slot> unit per job through the guest entrypoint $CIH_JIT_GUEST_ENTRY), so the
+# ">=1 unit" rule could never pass there: every recycle on m1mini timed out at 'online' and left the
+# sentinel in state=error, holding the pool agent's claims until a human moved it (2026-11-07, -21,
+# -25, 2026-11-30/12-02). Zero units is accepted ONLY with positive proof that the host is JIT: the
+# listing itself succeeded, nothing was recorded as stopped, the VM is Running and the guest answers
+# `test -x` on the JIT entrypoint. Zero units WITHOUT that entrypoint stays "not active"
+# (XACA-1708-016/017 row c: a persistent host whose units vanished must never read as healthy).
+: "${CIH_JIT_GUEST_ENTRY:=/usr/local/sbin/ci-runner-jit.sh}"
+_cih_units_active_now() { # HOST  (single pass, no polling; rc 0 only when >=1 unit and all active, or a proven JIT guest)
+  local h="$1" listed rec u n=0 all=1 lrc vst
+  listed="$(cih_guest_units_all 2>/dev/null)"; lrc=$?
+  [ "$lrc" = "0" ] || listed=""
   rec="$(_CIH_MARKER_KIND=recycle cih_marker_list "$h" stopped.runner_units 2>/dev/null)" || rec=""
   for u in $(printf '%s\n%s\n' "$listed" "$rec" | awk 'NF && !seen[$0]++'); do
     n=$((n + 1))
     _cih_guest systemctl is-active "$u" >/dev/null 2>&1 || all=0
   done
-  [ "$n" -gt 0 ] && [ "$all" = "1" ]
+  if [ "$n" = "0" ]; then
+    [ "$lrc" = "0" ] || return 1
+    vst="$(cih_vm_state 2>/dev/null)" || return 1
+    [ "$vst" = "Running" ] || return 1
+    _cih_guest test -x "$CIH_JIT_GUEST_ENTRY" >/dev/null 2>&1
+    return $?
+  fi
+  [ "$all" = "1" ]
 }
 
 _cih_wait_units_active() { # HOST TIMEOUT
