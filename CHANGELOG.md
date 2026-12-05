@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.36] - 2026-12-05
+
 - XACA-1988: Pin agent panel to a fixed width when remote clients resize team windows (XACA-1988)
 - Tap files updated in this publish: `docs/TROUBLESHOOTING.md`,`share/scripts/agent-panel-display.sh` `share/scripts/iterm2_window_manager.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2020: ci-host recycle no longer wedges a fleet-pool JIT host (XACA-2020)
@@ -8421,7 +8424,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...HEAD
+[0.21.36]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...v0.21.36
 [0.21.35]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...v0.21.35
 [0.21.34]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.33...v0.21.34
 [0.21.33]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.32...v0.21.33
