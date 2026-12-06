@@ -3373,12 +3373,123 @@ _kb_get_main_branch() {
     echo "develop"
 }
 
+# XACA-2054-004: list live Claude Code sessions whose cwd is inside a worktree.
+# Usage: _kb_worktree_live_claude_pids <worktree_root>
+# Prints one "<pid> <cwd>" line per live Claude process whose cwd == <root> or is under <root>/.
+# Returns: 0 = probe ran (empty output = none found), 3 = probe unavailable/failed (no pgrep or
+#          lsof, or both errored). Callers MUST treat 3 as "unknown" and NOT block on it: a false
+#          refusal here would stop every kb-run, so the probe fails OPEN, while a probe that RAN
+#          and matched must refuse.
+# Detector: `ps -A -o comm=` basename == "claude" (the native Claude Code binary, which is how every
+# session on the fleet shows up) PLUS `ps -A -o args=` containing @anthropic-ai/claude-code (an npm
+# install runs as `node .../@anthropic-ai/claude-code/cli.js`, process name "node"). Not pgrep: it
+# hides the caller's ancestors, i.e. the very Claude session that ran kb-run (see the body).
+# The cwd comes from `lsof -a -d cwd -p <pids> -Fn` (macOS + Linux). lsof exits 1 when ANY listed pid
+# vanished between ps and lsof, so its output is parsed regardless of rc.
+# Paths are compared physically (`pwd -P`) with a leading /private stripped from /private/{tmp,var,etc},
+# since lsof reports /private/var/... for a /var/... worktree on macOS.
+# Self-exclusion: deliberately NONE. The incident (2026-12-05) came from a coordinator in ANOTHER
+# directory, so excluding the caller's ancestry would not have mattered there; but a Claude session
+# whose OWN cwd is inside the target worktree calling kb-run for it is the same damage (hard reset
+# under a live session + a duplicate worker in the same tree). Refusing that too is correct; the
+# user-only KB_FORCE_RESET=1 covers any genuine exception.
+_kb_worktree_live_claude_pids() {
+    local root="${1-}"
+    [[ -n "$root" ]] && [[ -d "$root" ]] || return 3
+    command -v ps >/dev/null 2>&1 || return 3
+    command -v lsof >/dev/null 2>&1 || return 3
+    root=$(cd "$root" 2>/dev/null && pwd -P) || return 3
+    case "$root" in /private/tmp/*|/private/var/*|/private/etc/*|/private/tmp|/private/var) root="${root#/private}" ;; esac
+
+    # Enumerate with `ps -A`, NOT pgrep: pgrep silently EXCLUDES itself and every ANCESTOR of the
+    # caller (macOS `pgrep -a` re-includes them, but on Linux procps -a means "print the command
+    # line"), so a Claude session running kb-run from its own Bash tool was invisible and the guard
+    # failed open (XACA-2054 test gate, PR #1484). `ps -A -o pid= -o comm=` is POSIX (macOS + Linux).
+    # Snapshot first, filter after: nothing alive during the ps carries the npm marker in its argv
+    # (the marker below is assembled from two awk variables, never written out whole).
+    local pids="" out ok=0
+    if out=$(ps -A -o pid= -o comm= 2>/dev/null) && [[ -n "$out" ]]; then
+        ok=1
+        pids="$pids $(printf '%s\n' "$out" | awk '{ c = $0; sub(/^ *[0-9]+ +/, "", c); n = split(c, parts, "/"); if (parts[n] == "claude") print $1 }')"
+    fi
+    if out=$(ps -A -o pid= -o args= 2>/dev/null) && [[ -n "$out" ]]; then
+        ok=1
+        pids="$pids $(printf '%s\n' "$out" | awk -v a='@anthropic-ai' -v b='/claude-code' 'index($0, a b) { print $1 }')"
+    fi
+    (( ok == 1 )) || return 3
+    # One comma-separated list, no blanks (each probe prints one pid per line).
+    local plist
+    # Every whitespace-separated field (zsh does not word-split $pids, and the two probe outputs are
+    # joined by a space, so one line can carry two pids).
+    plist=$(printf '%s\n' "$pids" | awk '{for (i = 1; i <= NF; i++) if (!seen[$i]++) printf "%s%s", (n++ ? "," : ""), $i}')
+    [[ -z "$plist" ]] && return 0
+
+    local lsof_out lsof_rc=0
+    lsof_out=$(lsof -a -d cwd -p "$plist" -Fn 2>/dev/null) || lsof_rc=$?
+    if [[ -z "$lsof_out" ]] && (( lsof_rc > 1 )); then
+        return 3
+    fi
+    local line pid="" cwd
+    while IFS= read -r line; do
+        case "$line" in
+            p*) pid="${line#p}" ;;
+            n*)
+                cwd="${line#n}"
+                case "$cwd" in /private/tmp/*|/private/var/*|/private/etc/*|/private/tmp|/private/var) cwd="${cwd#/private}" ;; esac
+                if [[ "$cwd" == "$root" ]] || [[ "$cwd" == "$root"/* ]]; then
+                    printf '%s %s\n' "$pid" "$cwd"
+                fi
+                ;;
+        esac
+    done <<< "$lsof_out"
+    return 0
+}
+
+# XACA-2054-004: refuse to hard-reset a worktree that a live Claude session is working in.
+# Usage: _kb_refuse_if_live_claude_in_worktree
+# Returns: 0 = proceed (none found, probe unavailable -> warning, or KB_FORCE_RESET=1),
+#          2 = refused (a live Claude session's cwd is inside this worktree).
+# Applied ONLY to the destructive _kb_reset_worktree, NOT to _kb_sync_worktree_to_branch: sync is
+# fast-forward only and never discards, and kb-run-test/-review/-ux/-debug sync the item's worktree
+# while its worker is (expectedly) live in it, so guarding sync would block every gate launch.
+_kb_refuse_if_live_claude_in_worktree() {
+    local root
+    root=$(git rev-parse --show-toplevel 2>/dev/null)
+    if [[ -z "$root" ]]; then
+        echo "⚠️  Warning: could not resolve the worktree root; skipping the live-session check." >&2
+        return 0
+    fi
+    local live probe_rc=0
+    live=$(_kb_worktree_live_claude_pids "$root") || probe_rc=$?
+    if (( probe_rc != 0 )); then
+        echo "⚠️  Warning: could not check for live Claude sessions in ${root} (ps/lsof unavailable or failed); continuing." >&2
+        return 0
+    fi
+    [[ -z "$live" ]] && return 0
+    if [[ "${KB_FORCE_RESET-}" == "1" ]]; then
+        echo "⚠️  KB_FORCE_RESET=1: resetting ${root} even though a live Claude session is in it:" >&2
+        echo "$live" | sed 's/^/     pid /' >&2
+        return 0
+    fi
+    echo "" >&2
+    echo "⛔ Refusing to reset: a live Claude session is working in this worktree." >&2
+    echo "   Worktree: ${root}" >&2
+    echo "$live" | sed 's/^/     pid /' >&2
+    echo "   A reset would wipe its tree and kb-run would launch a duplicate worker beside it." >&2
+    echo "   Nothing was reset. Finish or exit that session first." >&2
+    echo "   (Override, USER ONLY, agents must never set it: KB_FORCE_RESET=1 kb-run ...)" >&2
+    echo "─────────────────────────────────────" >&2
+    return 2
+}
+
 # Reset the current worktree to the latest main branch from remote
 # Usage: _kb_reset_worktree [branch_override]
 # Auto-detects the remote name and main branch. XACA-1352: when branch_override is
 # non-empty (the item's release branch) it replaces the detected main branch; empty
 # or omitted = the pre-XACA-1352 behaviour, unchanged.
-# Returns: 0 = success, 1 = failed but user chose to continue, 2 = user aborted
+# Returns: 0 = success, 1 = failed but user chose to continue, 2 = user aborted / refused
+# XACA-2054-004: also refuses (rc 2, before any fetch) when a live Claude session's cwd is inside
+# this worktree (_kb_refuse_if_live_claude_in_worktree); user-only override KB_FORCE_RESET=1.
 # On failure, prompts user for confirmation before continuing
 # XACA-1372 contract: this is a DESTRUCTIVE hard reset to <remote>/<base>, meant only for a
 # FRESHLY CREATED worktree. It refuses (rc 2, no reset) when the tree is dirty or HEAD has
@@ -3388,6 +3499,8 @@ _kb_get_main_branch() {
 # probe is fail-closed: a failing `git rev-list` refuses (rc 2) rather than reading as "nothing unpushed".
 _kb_reset_worktree() {
     local branch_override="${1-}"
+    # XACA-2054-004: before ANY fetch/reset, refuse if a live Claude session is in this worktree.
+    _kb_refuse_if_live_claude_in_worktree || return 2
     # Auto-detect remote name (first remote listed)
     local remote
     remote=$(git remote 2>/dev/null | head -1)

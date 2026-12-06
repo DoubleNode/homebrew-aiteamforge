@@ -1010,9 +1010,13 @@ rotate_log_if_needed() {
 # Check if a tmux session exists (meaning the team is "active")
 # Supports simple patterns with grep matching
 # ============================================================================
-# Explicitly compute socket dir at runtime for launchd compatibility
+# Explicitly compute socket dir at runtime for launchd compatibility.
+# XACA-2054: computed exactly the way tmux computes it — ${TMUX_TMPDIR:-/tmp}
+# (empty TMUX_TMPDIR = unset) — so the health check looks where the servers
+# actually are when sockets live outside /tmp.
 TMUX_UID=$(id -u)
-TMUX_SOCKET_DIR="/tmp/tmux-${TMUX_UID}"
+TMUX_SOCKET_DIR="${TMUX_TMPDIR:-/tmp}"
+TMUX_SOCKET_DIR="${TMUX_SOCKET_DIR%/}/tmux-${TMUX_UID}"
 
 # Debug: Show socket dir if it doesn't exist or is empty
 if [[ ! -d "$TMUX_SOCKET_DIR" ]]; then
@@ -1054,6 +1058,56 @@ _hc_resolve_tmux() {
         log "WARNING: tmux not found (PATH=$PATH; also tried /opt/homebrew/bin, /usr/local/bin) - tmux session state is UNKNOWN this sweep and tmux sessions cannot be killed/recreated (XACA-1241-002)"
         return 1
     fi
+    return 0
+}
+
+# ============================================================================
+# XACA-2054: socketless tmux server sweep (once per run, before any team check)
+# ============================================================================
+# A live tmux server whose socket file was unlinked keeps every session, but
+# `tmux -L <name>` can no longer reach it: check_tmux_session reads the team as
+# having no session, and the heal path's ensure_lcars_tmux_session would then
+# start a SECOND server on the path (incident 2026-12-05, ai-sol/XSPA-0001).
+# This sweep finds every live server bound inside $TMUX_SOCKET_DIR whose socket
+# is missing and recovers it in place with SIGUSR1 (tmux_ensure_socket in
+# scripts/lcars-launch-helpers.sh) — lossless: sessions, panes and processes
+# survive. It covers every socket in the directory, not just LCARS teams.
+# Servers are matched by the path their listening socket is bound to, so a
+# test server in a private TMUX_TMPDIR is never touched.
+# Status-only mode reports and never signals. Split-brain (two or more live
+# servers on one path) is logged loudly every run and never auto-repaired.
+_hc_tmux_socket_sweep() {
+    if ! typeset -f tmux_ensure_socket >/dev/null 2>&1; then
+        log "⚠️  tmux socket sweep skipped: tmux_ensure_socket unavailable (scripts/lcars-launch-helpers.sh not sourced) (XACA-2054)"
+        return 0
+    fi
+    local _hcs_names _hcs_split _hcs_n _hcs_out _hcs_rc _hcs_line
+    _hcs_names="$(lcars_tmux_socketless_names "$TMUX_SOCKET_DIR")" || {
+        log "⚠️  tmux socket sweep: cannot scan for tmux servers (lsof/ps unavailable) - socketless servers NOT detected this run (XACA-2054)"
+        return 0
+    }
+    _hcs_split="$(lcars_tmux_split_brain_names "$TMUX_SOCKET_DIR")" || _hcs_split=""
+    while IFS= read -r _hcs_line; do
+        [[ -n "$_hcs_line" ]] || continue
+        log "🚨 tmux SPLIT-BRAIN on ${TMUX_SOCKET_DIR}/${_hcs_line%% *}: live server PIDs (oldest first) ${_hcs_line#* } - the oldest normally holds the real sessions; a human must move the current socket aside and 'kill -USR1 <oldest>' (XACA-2054)"
+    done <<< "$_hcs_split"
+    while IFS= read -r _hcs_n; do
+        [[ -n "$_hcs_n" ]] || continue
+        if [[ "$STATUS_ONLY" == "true" ]]; then
+            log "⚠️  tmux server for socket '${_hcs_n}' is running but ${TMUX_SOCKET_DIR}/${_hcs_n} is MISSING (status-only: not recovered) (XACA-2054)"
+            continue
+        fi
+        _hcs_rc=0
+        _hcs_out="$(tmux_ensure_socket "$_hcs_n" 2>&1)" || _hcs_rc=$?
+        while IFS= read -r _hcs_line; do
+            [[ -n "$_hcs_line" ]] && log "  ${_hcs_line}"
+        done <<< "$_hcs_out"
+        if [[ $_hcs_rc -eq 0 ]]; then
+            log "🔧 recovered socketless tmux server '${_hcs_n}' (SIGUSR1)"
+        else
+            log "❌ could NOT recover socketless tmux server '${_hcs_n}' (rc ${_hcs_rc}) - sessions on it are unreachable; no second server will be started"
+        fi
+    done <<< "$_hcs_names"
     return 0
 }
 
@@ -2441,6 +2495,11 @@ run_health_check() {
     log "═══════════════════════════════════════════════════════"
     log "LCARS Health Check"
     log "═══════════════════════════════════════════════════════"
+
+    # XACA-2054: recover socketless tmux servers BEFORE any team's session
+    # check, so a team whose socket was unlinked reads as alive (and its heal
+    # path never starts a second server on the path).
+    _hc_tmux_socket_sweep
 
     # XACA-1223 §3/§9: log the once-per-sweep roster diagnostic (built at
     # source time into $_HC_ROSTER_NOTE — see the "XACA-1223 — Host Roster"

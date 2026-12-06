@@ -2499,8 +2499,8 @@ _spd_run_all_checks() {
 # check that only works on one machine is not a fleet tool):
 #   * Autologin/ARD-user expectation defaults to `id -un` (this session's
 #     actual user) instead of a literal "darrenehlers".
-#   * Tmux socket dir is `/tmp/tmux-$(id -u)` (computed), not a hardcoded
-#     uid-501 path.
+#   * Tmux socket dir is `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)` (computed the
+#     way tmux computes it, XACA-2054), not a hardcoded uid-501 path.
 #   * The Tier 4 team list is DERIVED per-host from
 #     ~/.aiteamforge/team-machines.json (every team whose declared machine
 #     normalizes to this host's id) instead of a hardcoded
@@ -3093,7 +3093,8 @@ _spd_reboot_check_teams() {
     fi
     local uid socket_dir team sessions n down="" up=0 total=0
     uid=$(id -u)
-    socket_dir="/tmp/tmux-${uid}"
+    socket_dir="${TMUX_TMPDIR:-/tmp}"    # XACA-2054: where tmux itself looks
+    socket_dir="${socket_dir%/}/tmux-${uid}"
     while IFS= read -r team; do
         [ -z "$team" ] && continue
         total=$((total + 1))

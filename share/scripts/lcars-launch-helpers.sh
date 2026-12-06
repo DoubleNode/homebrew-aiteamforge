@@ -5,6 +5,9 @@
 # Source this file in team-startup scripts; it provides these functions:
 #
 #   resolve_lcars_tmux_bin   (echo an absolute tmux path; rc 1 if none)
+#   tmux_ensure_socket <tmux_socket>  (XACA-2054: recover a socketless server; rc!=0 = do NOT create sessions)
+#   lcars_startup_socket_guard <tmux_socket>  (XACA-2054: startup-script wrapper; `|| exit 1`)
+#   lcars_tmux_socket_dir / lcars_tmux_socket_path <name> / lcars_tmux_server_pids <path>
 #   ensure_lcars_tmux_session <session_name> <tmux_socket> [working_dir]
 #   start_lcars_server <team> <port> [session_name]
 #   open_lcars_tab <port> <window_title> <tab_name> <tmux_socket> <lcars_session> <startup_log>
@@ -1098,6 +1101,358 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# XACA-2054: socketless tmux server detection and LOSSLESS recovery.
+#
+# INCIDENT (2026-12-05, ai-sol/XSPA-0001): something unlinked the per-uid tmux
+# socket directory (/private/tmp/tmux-502) while the academy server (18 panes,
+# a live coordinator and two workers) kept running. `tmux -L academy
+# has-session` then failed, academy-startup.sh concluded "no sessions" and
+# started a SECOND server on the same path, and every live session looked lost.
+# A coordinator then drove kb-run into the new server, which reset a live
+# worktree and spawned a duplicate worker.
+#
+# SPLIT-BRAIN (two servers bound to one path): do NOT assume the oldest holds
+# the live sessions. On 2026-12-05 spacedock's NEWER server (from the restart)
+# held all four attached iTerm clients and a live Claude, while the older one
+# had a single idle pane. Before choosing, check each server's attached
+# clients (`tmux -S <path> list-clients`) and its pane processes; remove the
+# stale server, and SIGUSR1 the survivor only if its socket file is missing.
+#
+# A running tmux server recreates its socket on SIGUSR1, with every session,
+# pane and process intact. So the rule for anything that is about to create a
+# session on a named socket is: FIRST find out whether a live server already
+# owns that socket path; if it does and the socket file is gone, SIGUSR1 it;
+# never start a second server on the path; abort if recovery fails.
+#
+# HOW A SERVER IS IDENTIFIED: not by argv (a server can be started with -L,
+# -S, a different binary path or option order), but by the path its LISTENING
+# unix socket is bound to. lsof keeps reporting the bound name after the file
+# is unlinked (measured on macOS 2026-12-05). Only servers are considered, so
+# attached clients never count: on macOS a daemonised `tmux` (ppid 1); on Linux
+# tmux renames its server process to "tmux: server" (comm), which also holds
+# under a subreaper where the server's ppid is not 1. Because
+# the match is on the full path, a sandboxed test server (private
+# TMUX_TMPDIR) that reuses a real team's -L name is never mistaken for the real
+# one, and is never signalled.
+#
+#   lcars_tmux_socket_dir          echo ${TMUX_SOCKET_DIR:-${TMUX_TMPDIR:-/tmp}/tmux-<uid>}
+#   lcars_tmux_socket_path <name>  echo <socket dir>/<name>
+#   lcars_tmux_server_pids <path>  echo, oldest first, PIDs of servers bound to <path>
+#   lcars_tmux_socketless_names    echo names of live servers in the socket dir with no socket file
+#   lcars_tmux_split_brain_names   echo "<name> <pids>" where 2+ live servers share one socket path
+#   tmux_ensure_socket <name>      detect + recover (see its own header for rcs)
+# ---------------------------------------------------------------------------
+
+# lcars_tmux_socket_dir — the per-uid socket directory, computed exactly the way
+# tmux computes it (TMUX_TMPDIR, empty = unset, else /tmp). TMUX_SOCKET_DIR, if a
+# caller already set it (lcars-health-check.sh does), wins.
+lcars_tmux_socket_dir() {
+    if [[ -n "${TMUX_SOCKET_DIR:-}" ]]; then
+        echo "${TMUX_SOCKET_DIR%/}"
+        return 0
+    fi
+    local _tsd_base="${TMUX_TMPDIR:-/tmp}"
+    echo "${_tsd_base%/}/tmux-$(id -u)"
+}
+
+lcars_tmux_socket_path() {
+    local _tsp_name="${1:?lcars_tmux_socket_path: socket name required}"
+    echo "$(lcars_tmux_socket_dir)/${_tsp_name}"
+}
+
+# _lcars_norm_sock_path <path> — canonical form for comparing socket paths.
+# tmux realpath()s its base dir before binding, so lsof reports
+# /private/tmp/... for a socket a client asked for at /tmp/... . Resolve the
+# directory when it still exists; when it was wiped (the incident) fall back to
+# stripping macOS's /private prefix from /tmp and /var paths.
+_lcars_norm_sock_path() {
+    local _nsp_p="$1" _nsp_dir _nsp_real
+    _nsp_dir="${_nsp_p%/*}"
+    if [[ -n "$_nsp_dir" && -d "$_nsp_dir" ]]; then
+        _nsp_real="$(cd -P -- "$_nsp_dir" 2>/dev/null && pwd -P)" && [[ -n "$_nsp_real" ]] \
+            && _nsp_p="${_nsp_real}/${_nsp_p##*/}"
+    fi
+    case "$_nsp_p" in
+        /private/tmp/*|/private/var/*) _nsp_p="${_nsp_p#/private}" ;;
+    esac
+    echo "$_nsp_p"
+}
+
+# _lcars_tmux_bound_sockets — the scanner every function below builds on.
+# Echo "<pid> <age-seconds> <normalised socket path>" for every unix socket
+# NAME held by a tmux SERVER process: comm "tmux: server" (Linux, any ppid) or
+# a daemonised (ppid 1) `tmux` (macOS). A server's listening socket is
+# reported even after its file was unlinked. Linux lsof appends " type=STREAM
+# ..." to a unix socket name; that suffix is stripped. rc 2 = cannot scan (no
+# ps/lsof): callers must read that as "unknown", never as "no server".
+_lcars_tmux_bound_sockets() {
+    local _tbs_lsof _tbs_cands _tbs_list _tbs_line _tbs_pid="" _tbs_age _tbs_name
+    if [[ -x /usr/sbin/lsof ]]; then
+        _tbs_lsof=/usr/sbin/lsof
+    else
+        _tbs_lsof="$(command -v lsof 2>/dev/null)" || _tbs_lsof=""
+    fi
+    [[ -n "$_tbs_lsof" ]] || return 2
+    # "<pid> <age-seconds>" for tmux servers (etime = [[dd-]hh:]mm:ss). comm is
+    # everything after the third field: Linux's "tmux: server" has a space.
+    # `ps -A -o` is POSIX (macOS + Linux procps).
+    _tbs_cands="$(ps -A -o pid= -o ppid= -o etime= -o comm= 2>/dev/null | awk '
+        {
+            c = $0; sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ +/, "", c)
+            if (c ~ /^tmux: server/) { }
+            else {
+                if ($2 != 1) next
+                n = c; sub(/.*\//, "", n)
+                if (n != "tmux") next
+            }
+            e = $3; d = 0
+            if (index(e, "-")) { split(e, dp, "-"); d = dp[1]; e = dp[2] }
+            k = split(e, t, ":"); s = 0
+            for (i = 1; i <= k; i++) s = s * 60 + t[i]
+            print $1, d * 86400 + s
+        }')" || return 2
+    [[ -n "$_tbs_cands" ]] || return 0
+    _tbs_list="$(printf '%s\n' "$_tbs_cands" | awk '{ printf "%s%s", (NR > 1 ? "," : ""), $1 }')"
+    # -Fpn: "p<pid>" then one "n<name>" per unix fd of that pid.
+    while IFS= read -r _tbs_line; do
+        case "$_tbs_line" in
+            p*) _tbs_pid="${_tbs_line#p}" ;;
+            n/*)
+                [[ -n "$_tbs_pid" ]] || continue
+                _tbs_age="$(printf '%s\n' "$_tbs_cands" | awk -v p="$_tbs_pid" '$1 == p { print $2; exit }')"
+                _tbs_name="${_tbs_line#n}"
+                _tbs_name="${_tbs_name%% type=*}"
+                _tbs_name="$(_lcars_norm_sock_path "$_tbs_name")"
+                echo "${_tbs_pid} ${_tbs_age:-0} ${_tbs_name}"
+                ;;
+        esac
+    done <<EOF_TBS
+$("$_tbs_lsof" -w -a -U -p "$_tbs_list" -Fpn 2>/dev/null)
+EOF_TBS
+    return 0
+}
+
+# lcars_tmux_server_pids <socket_path>
+# Echo one PID per line, OLDEST FIRST, for every running tmux server whose
+# listening socket is bound to <socket_path>, whether or not the socket file
+# still exists. rc 0 = scan ran (output may be empty), rc 2 = cannot scan.
+lcars_tmux_server_pids() {
+    local _tsp_want _tsp_rows
+    _tsp_want="$(_lcars_norm_sock_path "${1:?lcars_tmux_server_pids: socket path required}")"
+    _tsp_rows="$(_lcars_tmux_bound_sockets)" || return 2
+    [[ -n "$_tsp_rows" ]] || return 0
+    # Oldest first: age descending. etime has 1 s resolution, so a tie (two
+    # servers started in the same second) falls back to the lower PID.
+    printf '%s\n' "$_tsp_rows" | awk -v want="$_tsp_want" '
+        { p = $0; sub(/^[^ ]+ [^ ]+ /, "", p) }
+        p == want && !seen[$1]++ { print $2, $1 }' | sort -k1,1rn -k2,2n | awk '{ print $2 }'
+    return 0
+}
+
+# _lcars_tmux_answering_pid <socket_path>
+# Echo the PID of the tmux server that ACTUALLY answers on <socket_path>
+# (`display -p '#{pid}'`), or nothing when nothing answers (no listener, a
+# stale socket file, a foreign listener). A socket FILE existing is not proof
+# that the live server can be reached: a dead second server leaves its file
+# behind, and a tmux client unlinks such a stale file and starts a NEW server
+# (XACA-2054 review, PR #1484). Bounded by a 3 s alarm (a stopped server still
+# accepts the connection but never replies). rc 2 = no tmux binary, unknown.
+_lcars_tmux_answering_pid() {
+    local _tap_sock="${1:?_lcars_tmux_answering_pid: socket path required}" _tap_tmux
+    if typeset -f resolve_lcars_tmux_bin >/dev/null 2>&1; then
+        _tap_tmux="$(resolve_lcars_tmux_bin 2>/dev/null)" || _tap_tmux=""
+    else
+        _tap_tmux="$(command -v tmux 2>/dev/null)" || _tap_tmux=""
+    fi
+    [[ -n "$_tap_tmux" ]] || return 2
+    if command -v perl >/dev/null 2>&1; then
+        perl -e 'alarm shift; exec @ARGV' 3 "$_tap_tmux" -S "$_tap_sock" display-message -p '#{pid}' 2>/dev/null
+    else
+        "$_tap_tmux" -S "$_tap_sock" display-message -p '#{pid}' 2>/dev/null
+    fi
+    return 0
+}
+
+# _lcars_tmux_reaches <socket_path> <pid>
+# rc 0 = the file exists AND the server answering on it is <pid>; rc 1 = not;
+# rc 2 = the file exists but reachability cannot be checked (no tmux binary),
+# which callers read as the pre-review "file exists" behaviour.
+_lcars_tmux_reaches() {
+    local _tr_sock="$1" _tr_pid="$2" _tr_ans _tr_rc=0
+    [[ -S "$_tr_sock" ]] || return 1
+    _tr_ans="$(_lcars_tmux_answering_pid "$_tr_sock")" || _tr_rc=$?
+    [[ $_tr_rc -eq 2 ]] && return 2
+    [[ -n "$_tr_ans" && "$_tr_ans" == "$_tr_pid" ]] && return 0
+    return 1
+}
+
+# lcars_tmux_socketless_names [socket_dir]
+# Echo, one per line, the socket NAME (basename) of every live tmux server
+# bound inside <socket_dir> (default: lcars_tmux_socket_dir) that a
+# `tmux -L <name>` client can no longer reach: the socket file is missing, OR
+# a file is there but no server bound to that path answers on it (a stale
+# file; XACA-2054 review). A path held by 2+ servers whose file reaches one
+# of them is split-brain (lcars_tmux_split_brain_names), not listed here.
+# rc 2 = cannot scan.
+lcars_tmux_socketless_names() {
+    local _tsn_dir _tsn_rows _tsn_p _tsn_ans _tsn_arc _tsn_pids
+    _tsn_dir="$(_lcars_norm_sock_path "${1:-$(lcars_tmux_socket_dir)}/x")"
+    _tsn_dir="${_tsn_dir%/x}"
+    _tsn_rows="$(_lcars_tmux_bound_sockets)" || return 2
+    [[ -n "$_tsn_rows" ]] || return 0
+    printf '%s\n' "$_tsn_rows" | awk -v d="$_tsn_dir/" '
+        { p = $0; sub(/^[^ ]+ [^ ]+ /, "", p) }
+        index(p, d) == 1 && index(substr(p, length(d) + 1), "/") == 0 { print p }' | sort -u |
+    while IFS= read -r _tsn_p; do
+        if [[ ! -S "$_tsn_p" ]]; then
+            echo "${_tsn_p##*/}"
+            continue
+        fi
+        _tsn_arc=0
+        _tsn_ans="$(_lcars_tmux_answering_pid "$_tsn_p")" || _tsn_arc=$?
+        [[ $_tsn_arc -eq 2 ]] && continue            # no tmux binary: cannot tell, keep old behaviour
+        _tsn_pids=" $(printf '%s\n' "$_tsn_rows" | awk -v w="$_tsn_p" '
+            { p = $0; sub(/^[^ ]+ [^ ]+ /, "", p) } p == w { printf "%s ", $1 }')"
+        case "$_tsn_pids" in *" ${_tsn_ans:-none} "*) ;; *) echo "${_tsn_p##*/}" ;; esac
+    done
+    return 0
+}
+
+# lcars_tmux_split_brain_names [socket_dir]
+# Echo "<name> <pid> <pid>..." (oldest PID first) for every socket name in
+# <socket_dir> that MORE THAN ONE live tmux server is bound to. That is the
+# state the incident left behind: a socketless original plus a second server
+# started over it. Never auto-repaired (a human picks the survivor). rc 2 =
+# cannot scan.
+lcars_tmux_split_brain_names() {
+    local _tsb_dir _tsb_rows
+    _tsb_dir="$(_lcars_norm_sock_path "${1:-$(lcars_tmux_socket_dir)}/x")"
+    _tsb_dir="${_tsb_dir%/x}"
+    _tsb_rows="$(_lcars_tmux_bound_sockets)" || return 2
+    [[ -n "$_tsb_rows" ]] || return 0
+    printf '%s\n' "$_tsb_rows" | awk -v d="$_tsb_dir/" '
+        { p = $0; sub(/^[^ ]+ [^ ]+ /, "", p) }
+        index(p, d) == 1 && index(substr(p, length(d) + 1), "/") == 0 && !seen[$1 " " p]++ {
+            print substr(p, length(d) + 1), $2, $1
+        }' | sort -k1,1 -k2,2rn -k3,3n | awk '
+        $1 != cur { if (n > 1) print line; cur = $1; line = $1; n = 0 }
+        { line = line " " $3; n++ }
+        END { if (n > 1) print line }'
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# tmux_ensure_socket <socket_name>
+#
+# Call BEFORE any `has-session`/`new-session` decision on `-L <socket_name>`.
+#   rc 0  safe to proceed: the socket is live, OR no server owns the path (a
+#         fresh server may be started), OR a socketless server was just
+#         recovered with SIGUSR1 (its sessions are visible again).
+#   rc 1  a live server owns the path, its socket is missing, and SIGUSR1 did
+#         not bring it back. The caller MUST NOT start a server or create
+#         sessions: that would orphan the live one.
+#   rc 3  more than one live server is bound to the path (split-brain, e.g. a
+#         second server already started over a socketless one). The caller
+#         MUST NOT create sessions; a human picks which server survives.
+# A scan that cannot run (no lsof) is reported on stderr and returns 0, which
+# is the pre-XACA-2054 behaviour, never worse.
+# Messages go to stderr, prefixed "tmux_ensure_socket:". Set
+# LCARS_TMUX_RECOVER_TIMEOUT (tenths of a second, default 30) to change how
+# long to wait for the socket after SIGUSR1.
+# ---------------------------------------------------------------------------
+tmux_ensure_socket() {
+    local _tes_name="${1:?tmux_ensure_socket: socket name required}"
+    local _tes_dir _tes_sock _tes_pids _tes_rc _tes_n _tes_pid
+    _tes_dir="$(lcars_tmux_socket_dir)"
+    _tes_sock="${_tes_dir}/${_tes_name}"
+
+    _tes_pids="$(lcars_tmux_server_pids "$_tes_sock")"; _tes_rc=$?
+    if [[ $_tes_rc -ne 0 ]]; then
+        echo "tmux_ensure_socket: WARNING cannot scan for tmux servers (lsof/ps unavailable); socket '${_tes_sock}' not verified" >&2
+        return 0
+    fi
+    _tes_n=0
+    [[ -n "$_tes_pids" ]] && _tes_n="$(printf '%s\n' "$_tes_pids" | grep -c .)"
+
+    if [[ "$_tes_n" -gt 1 ]]; then
+        echo "tmux_ensure_socket: REFUSING: ${_tes_n} live tmux servers are bound to ${_tes_sock} (PIDs, oldest first: $(printf '%s\n' "$_tes_pids" | tr '\n' ' '))." >&2
+        echo "tmux_ensure_socket:   The OLDEST normally holds the real sessions. Recover by hand: move the current socket file aside, then 'kill -USR1 <oldest PID>' (XACA-2054)." >&2
+        return 3
+    fi
+    if [[ "$_tes_n" -eq 0 ]]; then
+        return 0
+    fi
+
+    _tes_pid="$_tes_pids"
+    # A socket FILE is not proof of reachability (XACA-2054 review): a stale
+    # file left by a dead second server makes the next tmux client unlink it
+    # and start a NEW server. Require the file to answer as THIS server's PID.
+    local _tes_reach=0
+    _lcars_tmux_reaches "$_tes_sock" "$_tes_pid" || _tes_reach=$?
+    # Any rc other than 0/1 (2 = no tmux binary; 127 = helper missing in a partial
+    # extraction) is "unknown": fall back to the file-exists rule, never signal blind.
+    if [[ $_tes_reach -ne 0 && $_tes_reach -ne 1 ]]; then
+        if [[ -S "$_tes_sock" ]]; then _tes_reach=2; else _tes_reach=1; fi
+    fi
+    if [[ $_tes_reach -eq 0 || $_tes_reach -eq 2 ]]; then
+        return 0
+    fi
+    if [[ -S "$_tes_sock" ]]; then
+        echo "tmux_ensure_socket: tmux server PID ${_tes_pid} is running but the socket file ${_tes_sock} does NOT reach it (stale or foreign file); recovering with SIGUSR1 (XACA-2054)" >&2
+    else
+        echo "tmux_ensure_socket: tmux server PID ${_tes_pid} is running but its socket ${_tes_sock} is MISSING; recovering with SIGUSR1 (XACA-2054)" >&2
+    fi
+    # The sweep that took the socket may have taken the directory too, and a
+    # server cannot bind into a missing directory. tmux insists on owner-only.
+    if [[ ! -d "$_tes_dir" ]]; then
+        mkdir -p "$_tes_dir" 2>/dev/null && chmod 700 "$_tes_dir" 2>/dev/null
+    fi
+    if ! kill -USR1 "$_tes_pid" 2>/dev/null; then
+        echo "tmux_ensure_socket: ERROR could not signal tmux server PID ${_tes_pid}; NOT starting a second server on ${_tes_sock}" >&2
+        return 1
+    fi
+    # Wait for the socket, then confirm it answers as this server (a stale
+    # file was already -S before the signal, so -S alone proves nothing).
+    local _tes_wait=0 _tes_max="${LCARS_TMUX_RECOVER_TIMEOUT:-30}" _tes_ok=1
+    while [[ $_tes_wait -lt $_tes_max ]]; do
+        if [[ -S "$_tes_sock" ]]; then
+            _tes_reach=0
+            _lcars_tmux_reaches "$_tes_sock" "$_tes_pid" || _tes_reach=$?
+            if [[ $_tes_reach -ne 1 ]]; then
+                _tes_ok=0
+                break
+            fi
+        fi
+        sleep 0.1
+        _tes_wait=$((_tes_wait + 1))
+    done
+    if [[ $_tes_ok -ne 0 ]]; then
+        echo "tmux_ensure_socket: ERROR SIGUSR1 did not make ${_tes_sock} reach server PID ${_tes_pid}; NOT starting a second server. Run 'kill -USR1 ${_tes_pid}' by hand and check the socket directory." >&2
+        return 1
+    fi
+    echo "tmux_ensure_socket: recovered ${_tes_sock} (server PID ${_tes_pid}); its sessions are reachable again" >&2
+    return 0
+}
+
+# lcars_startup_socket_guard <tmux_socket>
+# The startup-script form of tmux_ensure_socket: recover a socketless server,
+# and on any refusal print one unmissable abort banner and return non-zero.
+# Every <team>-startup.sh (and per-agent station script) runs
+#   lcars_startup_socket_guard "$TMUX_SOCKET" || exit 1
+# before its first has-session/new-session on the socket (XACA-2054).
+lcars_startup_socket_guard() {
+    local _ssg_name="${1:?lcars_startup_socket_guard: tmux socket name required}"
+    local _ssg_rc=0
+    tmux_ensure_socket "$_ssg_name" || _ssg_rc=$?
+    [[ $_ssg_rc -eq 0 ]] && return 0
+    echo "" >&2
+    echo "❌ ABORTING STARTUP: tmux socket '$(lcars_tmux_socket_path "$_ssg_name")' belongs to a LIVE tmux server that could not be safely reached (tmux_ensure_socket rc ${_ssg_rc})." >&2
+    echo "   Starting now would create a SECOND server on that path and orphan every running session (XACA-2054)." >&2
+    echo "   Nothing was created. Follow the tmux_ensure_socket message above, then re-run this startup." >&2
+    return "$_ssg_rc"
+}
+
+# ---------------------------------------------------------------------------
 # ensure_lcars_tmux_session <session_name> <tmux_socket> [working_dir]
 #
 # XACA-1857: refuses (rc 3) to create a session for a team team-machines.json
@@ -1152,7 +1507,8 @@ EOF
 # Monitor gate keys on, and the colors return on the next full team startup.
 #
 # Returns 0 if the session exists on return (already present or just
-# created), 1 if tmux itself is unavailable or session creation failed.
+# created), 1 if tmux itself is unavailable, session creation failed, or
+# (XACA-2054) the socket belongs to a live server that could not be recovered.
 # ---------------------------------------------------------------------------
 ensure_lcars_tmux_session() {
     local _ets_session="${1:?ensure_lcars_tmux_session: session_name required}"
@@ -1187,10 +1543,22 @@ ensure_lcars_tmux_session() {
 
     # Match lcars-health-check.sh's socket-dir computation exactly when it
     # has already set TMUX_SOCKET_DIR (launchd-safe); otherwise derive it the
-    # same way it does, so a caller that never set it still resolves the
-    # standard per-uid tmux socket dir.
-    local _ets_socket_dir="${TMUX_SOCKET_DIR:-/tmp/tmux-$(id -u)}"
+    # same way tmux does (XACA-2054: honours TMUX_TMPDIR), so a caller that
+    # never set it still resolves the standard per-uid tmux socket dir.
+    local _ets_socket_dir
+    _ets_socket_dir="$(lcars_tmux_socket_dir)"
     local _ets_socket_path="${_ets_socket_dir}/${_ets_socket}"
+
+    # XACA-2054: a live server whose socket was unlinked answers has-session
+    # with "no server", and the new-session below would then start a SECOND
+    # server on the path, orphaning every live session. Recover it first
+    # (SIGUSR1); if that fails, refuse rather than create.
+    local _ets_sock_rc=0
+    tmux_ensure_socket "$_ets_socket" || _ets_sock_rc=$?
+    if [[ $_ets_sock_rc -ne 0 ]]; then
+        echo "ensure_lcars_tmux_session: refusing to create '$_ets_session': socket '$_ets_socket_path' belongs to a live tmux server that could not be recovered (tmux_ensure_socket rc ${_ets_sock_rc}, XACA-2054)" >&2
+        return 1
+    fi
 
     # Plain if/else (no array-of-command-words) — deliberately mirrors the
     # kill-side idiom at lcars-health-check.sh's _hc_heal_noncanonical_port

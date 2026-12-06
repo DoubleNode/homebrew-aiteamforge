@@ -709,11 +709,15 @@ find_tmux_sockets() {
         fi
     done <<< "$team_names"
 
-    # Also check standard tmux socket directory
-    local uid
+    # Also check standard tmux socket directory. XACA-2054: computed exactly the
+    # way tmux computes it (${TMUX_TMPDIR:-/tmp}, empty = unset), so sockets
+    # moved out of /tmp are still enumerated.
+    local uid tmux_sock_dir
     uid=$(id -u)
-    if [ -d "/tmp/tmux-${uid}" ]; then
-        for socket in /tmp/tmux-${uid}/*; do
+    tmux_sock_dir="${TMUX_TMPDIR:-/tmp}"
+    tmux_sock_dir="${tmux_sock_dir%/}/tmux-${uid}"
+    if [ -d "$tmux_sock_dir" ]; then
+        for socket in "$tmux_sock_dir"/*; do
             if [ -S "$socket" ]; then
                 sockets+=("$socket")
             fi

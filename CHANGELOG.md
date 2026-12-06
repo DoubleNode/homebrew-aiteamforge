@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2054 split-brain recovery note in lcars-launch-helpers
+- Tap files updated in this publish: `share/scripts/fleet-reporter.sh`,`share/scripts/kb-spacedock` `share/scripts/lcars-health-check.sh`,`share/scripts/lcars-launch-helpers.sh` `share/scripts/teams/finance-startup.sh`,`share/scripts/teams/freelance-startup.sh` `share/scripts/teams/legal-startup.sh`,`share/scripts/teams/medical-startup.sh` (+1 more). Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.36] - 2026-12-05
 

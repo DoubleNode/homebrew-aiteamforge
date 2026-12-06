@@ -59,6 +59,11 @@ cleanup_orphans
 export TMUX_SOCKET="finance"
 echo "   tmux socket: $TMUX_SOCKET"
 
+# XACA-2054: a live tmux server whose socket was unlinked looks like "no
+# sessions" to has-session. Recover it (SIGUSR1) before ANY session decision,
+# and never start a second server on the path (scripts/lcars-launch-helpers.sh).
+lcars_startup_socket_guard "$TMUX_SOCKET" || exit 1
+
 # Window name for iTerm2 (tabs will be created in this named window)
 # Includes project name to support multiple finance projects simultaneously
 ITERM_WINDOW_NAME="${PROJECTID}: Finance"

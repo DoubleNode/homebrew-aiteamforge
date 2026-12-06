@@ -94,6 +94,11 @@ cleanup_orphans
 export TMUX_SOCKET="legal"
 echo "   tmux socket: $TMUX_SOCKET"
 
+# XACA-2054: a live tmux server whose socket was unlinked looks like "no
+# sessions" to has-session. Recover it (SIGUSR1) before ANY session decision,
+# and never start a second server on the path (scripts/lcars-launch-helpers.sh).
+lcars_startup_socket_guard "$TMUX_SOCKET" || exit 1
+
 # Use the already-calculated LCARS port (exported as LEGAL_LCARS_PORT)
 LCARS_PORT="$LEGAL_LCARS_PORT"
 echo "   LCARS Port: $LCARS_PORT"
