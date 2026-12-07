@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.37] - 2026-12-06
+
 - XACA-2054 split-brain recovery note in lcars-launch-helpers
 - Tap files updated in this publish: `share/scripts/fleet-reporter.sh`,`share/scripts/kb-spacedock` `share/scripts/lcars-health-check.sh`,`share/scripts/lcars-launch-helpers.sh` `share/scripts/teams/finance-startup.sh`,`share/scripts/teams/freelance-startup.sh` `share/scripts/teams/legal-startup.sh`,`share/scripts/teams/medical-startup.sh` (+1 more). Run `brew upgrade aiteamforge` to receive them.
 
@@ -8426,7 +8429,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...HEAD
+[0.21.37]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...v0.21.37
 [0.21.36]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...v0.21.36
 [0.21.35]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...v0.21.35
 [0.21.34]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.33...v0.21.34
