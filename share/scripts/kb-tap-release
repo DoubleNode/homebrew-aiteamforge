@@ -1926,10 +1926,15 @@ if [ -n "$CUR_VERSION" ]; then
 
   # Check local tags
   EXISTING_LOCAL="$(git -C "${TAP_DIR}" tag --list "v${NEW_VERSION}" 2>/dev/null || true)"
-  # Check remote tags (fetch already done in step 8)
-  EXISTING_REMOTE="$(git -C "${TAP_DIR}" ls-remote --tags origin "refs/tags/v${NEW_VERSION}" 2>/dev/null || true)"
+  # Check remote tags. XACA-1600-011: fail CLOSED on a failed query. `|| true` turned an
+  # unreachable origin into empty output, i.e. "tag absent", and printed [PASS] "safe to create".
+  # ls-remote exits 0 with no output when the tag is genuinely absent, so a nonzero rc is a failure.
+  REMOTE_TAGS_OK=1
+  EXISTING_REMOTE="$(git -C "${TAP_DIR}" ls-remote --tags origin "refs/tags/v${NEW_VERSION}" 2>/dev/null)" || REMOTE_TAGS_OK=0
 
-  if [ -n "$EXISTING_LOCAL" ] || [ -n "$EXISTING_REMOTE" ]; then
+  if [ "$REMOTE_TAGS_OK" -eq 0 ]; then
+    check_fail "'git ls-remote --tags origin' FAILED - cannot confirm tag v${NEW_VERSION} is absent on origin, so it is NOT verified safe to create. Fix the tap's network/remote access and re-run."
+  elif [ -n "$EXISTING_LOCAL" ] || [ -n "$EXISTING_REMOTE" ]; then
     check_fail "Tag v${NEW_VERSION} already exists locally or on origin. Pick a different bump level."
   else
     check_pass "Tag v${NEW_VERSION} does not yet exist (safe to create)."
