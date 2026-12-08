@@ -1630,10 +1630,16 @@ else
 fi
 
 # 4. Outer up-to-date with <outer-remote>/develop
-git fetch "${OUTER_REMOTE}" develop 2>/dev/null || true
+# XACA-1600: fail CLOSED on a failed fetch. Swallowing it (`|| true`) compared against the
+# LAST-fetched tracking ref, so a stale ref equal to develop printed [PASS] "up-to-date" for a
+# checkout that could be behind the real remote. Read-only fetch; nothing is prescribed on failure.
+OUTER_FETCH_OK=1
+git fetch "${OUTER_REMOTE}" develop 2>/dev/null || OUTER_FETCH_OK=0
 LOCAL_SHA="$(git rev-parse develop 2>/dev/null || true)"
 REMOTE_SHA="$(git rev-parse "${OUTER_REMOTE}/develop" 2>/dev/null || true)"
-if [ -z "$LOCAL_SHA" ] || [ -z "$REMOTE_SHA" ]; then
+if [ "$OUTER_FETCH_OK" -eq 0 ]; then
+  check_fail "'git fetch ${OUTER_REMOTE} develop' FAILED - develop cannot be compared with a fresh ${OUTER_REMOTE}/develop (the local tracking ref may be stale), so up-to-date is NOT verified and nothing is prescribed. Fix the outer repo's network/remote access and re-run."
+elif [ -z "$LOCAL_SHA" ] || [ -z "$REMOTE_SHA" ]; then
   check_fail "Could not determine develop vs ${OUTER_REMOTE}/develop SHAs. Check git remote."
 elif [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
   check_pass "Outer develop is up-to-date with ${OUTER_REMOTE}/develop."
@@ -1730,10 +1736,17 @@ fi
 
 # 8. Tap inner up-to-date with origin/main
 if [ "$TAP_OK" -eq 1 ]; then
-  git -C "${TAP_DIR}" fetch origin main 2>/dev/null || true
+  # XACA-1600: fail CLOSED on a failed fetch, mirroring #6 (XACA-1132). Swallowing it compared HEAD
+  # with the LAST-fetched origin/main, and a stale ref equal to HEAD printed [PASS] "up-to-date".
+  # Read-only; on failure nothing is compared and nothing is prescribed.
+  TAP_FETCH_OK=1
+  git -C "${TAP_DIR}" fetch origin main 2>/dev/null || TAP_FETCH_OK=0
   TAP_LOCAL="$(git -C "${TAP_DIR}" rev-parse HEAD 2>/dev/null || true)"
   TAP_REMOTE="$(git -C "${TAP_DIR}" rev-parse origin/main 2>/dev/null || true)"
-  if [ -z "$TAP_LOCAL" ] || [ -z "$TAP_REMOTE" ]; then
+  if [ "$TAP_FETCH_OK" -eq 0 ]; then
+    check_fail "Tap 'git fetch origin main' FAILED - HEAD cannot be compared with a fresh origin/main (the local tracking ref may be stale), so up-to-date is NOT verified and nothing is prescribed. Fix the tap's network/remote access and re-run."
+    TAP_OK=0
+  elif [ -z "$TAP_LOCAL" ] || [ -z "$TAP_REMOTE" ]; then
     check_fail "Could not determine tap HEAD vs origin/main SHAs."
     TAP_OK=0
   elif [ "$TAP_LOCAL" = "$TAP_REMOTE" ]; then
