@@ -10470,9 +10470,14 @@ _kb_protected_cancel_guard() {
     # never widen the reason match, and never let it apply outside
     # mode=cancel, without updating this comment (the "STOP precondition
     # needs a why" rule).
+    # XACA-2007 (USER DECISION "narrow"): the reason must contain the
+    # canonical phrase "no UX/UI surface" (case-insensitive, unanchored).
+    # The old second arm, a bare "no ux" substring, let free text such as
+    # "...; no UX gate needed" cancel a [UX] gate silently (XACA-1863).
+    # There is deliberately no open-PR check here (narrow+pr was declined).
     if [[ "$tag" == "[UX]" ]] && [[ "$mode" == "cancel" ]]; then
         local reason_lower="${reason:l}"
-        if [[ "$reason_lower" == *"ux/ui surface"* ]] || [[ "$reason_lower" == *"no ux"* ]]; then
+        if [[ "$reason_lower" == *"no ux/ui surface"* ]]; then
             return 0
         fi
     fi
@@ -10505,6 +10510,11 @@ _kb_protected_cancel_guard() {
 
     echo "❌ REFUSED: '${tag}' subitems are a protected merge gate (CLAUDE.md Three-Gate PR Merge" >&2
     echo "   System). Agents must NOT ${mode} them — resolve the underlying work instead." >&2
+    if [[ "$tag" == "[UX]" ]] && [[ "$mode" == "cancel" ]]; then
+        # XACA-2007: name the only reason the [UX] exception accepts.
+        echo "   If this ticket has no UI surface, cancel with --reason \"no UX/UI surface in diff\"" >&2
+        echo "   (kb-pr-monitor re-opens it as UX_REOPEN if the diff touches UI paths)." >&2
+    fi
     echo "   The user can override with:" >&2
     # XACA-0886-031 (round-3 review): hint_target/hint_extra let each mode
     # print a command that actually WORKS when run verbatim — "remove" takes
@@ -10576,6 +10586,10 @@ kb-cancel() {
                 echo "  --user-approved     User-only: required (together with a reason) to cancel a"
                 echo "                      protected [Review]/[Test]/[UX] subitem. Same rule as"
                 echo "                      kb-done --force — agents must never pass this flag."
+                echo "                      Exception: a [UX] subitem needs no --user-approved when"
+                echo "                      the reason contains \"no UX/UI surface\", e.g."
+                echo "                      --reason \"no UX/UI surface in diff\". kb-pr-monitor"
+                echo "                      re-opens it (UX_REOPEN) if the diff touches UI paths."
                 echo "  --                  End of options. Everything after this is positional,"
                 echo "                      even if it starts with '--' (e.g. a reason that itself"
                 echo "                      begins with dashes): kb-cancel ID -- \"--weird reason\""
@@ -13005,6 +13019,10 @@ kb-backlog() {
                                 echo "Protected [Review]/[Test]/[UX] subitems are a merge gate and are REFUSED"
                                 echo "unless --user-approved is given together with --reason (user-only, same"
                                 echo "rule as kb-done --force)."
+                                echo "Exception: a [UX] subitem may be cancelled without --user-approved only"
+                                echo "when --reason states the no-UI class, e.g. --reason \"no UX/UI surface in diff\""
+                                echo "(the phrase \"no UX/UI surface\" is required). kb-pr-monitor re-opens it"
+                                echo "(UX_REOPEN) if the diff touches UI paths."
                                 echo "--  End of options; everything after is positional (e.g. a reason"
                                 echo "    starting with '--')."
                                 return 0
