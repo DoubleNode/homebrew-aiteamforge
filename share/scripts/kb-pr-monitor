@@ -3069,6 +3069,28 @@ PR_FILTER_EOF
             verdict BLOCKED "default squash refused: head branch '$PR_HEAD_REF' is protected or its protection is unknown (source rc=$PROT_SOURCE_RC, classifier rc=$PROT_CMD_RC: $PROT_REASON); $_remedy"
         fi
     fi
+    # Landing-subject check (XACA-2029). PR #1479 squashed to an id-less lone-commit subject
+    # (COMMIT_OR_PR_TITLE) and wedged the Tap Publisher. kb-merge now passes an explicit
+    # --subject built by _kb_squash_subject; compute that same subject HERE and refuse unless
+    # it names --item. Fail closed: unreadable title, missing helper (monitor/helpers version
+    # skew), or a subject without the id => BLOCKED before kb-merge runs.
+    if [ "$MERGE_METHOD" = "squash" ]; then
+        _ls_item=$(printf '%s' "$ITEM_ID" | tr '[:lower:]' '[:upper:]' | sed -E 's/^([A-Z][A-Z0-9]*-[0-9]+)-[0-9]+$/\1/')
+        LAND_SUBJECT=$(export GH_REPO="$REPO"; _kbpm_helpers_run _kb_squash_subject "$PR_NUM" "$ITEM_ID")
+        LS_RCPAIR=$(cat "$KBPM_RCFILE" 2>/dev/null)
+        LS_SOURCE_RC="${LS_RCPAIR%% *}"
+        LS_CMD_RC="${LS_RCPAIR##* }"
+        case "$LS_SOURCE_RC" in ''|*[!0-9]*) LS_SOURCE_RC=127 ;; esac
+        case "$LS_CMD_RC" in ''|*[!0-9]*) LS_CMD_RC=127 ;; esac
+        LAND_SUBJECT=$(printf '%s\n' "$LAND_SUBJECT" | head -1 | tr '\n\r' '  ')
+        if [ "$LS_SOURCE_RC" -ne 0 ] || [ "$LS_CMD_RC" -ne 0 ] || [ -z "$LAND_SUBJECT" ]; then
+            verdict BLOCKED "cannot compute the squash subject for PR #$PR_NUM (source rc=$LS_SOURCE_RC, _kb_squash_subject rc=$LS_CMD_RC: $LAND_SUBJECT); refusing to squash with a subject GitHub would choose (XACA-2029)"
+        fi
+        if ! grep -qE "(^|[^A-Za-z0-9-])${_ls_item}([^0-9]|\$)" <<<"$LAND_SUBJECT"; then
+            verdict BLOCKED "squash subject does not name $_ls_item: '$LAND_SUBJECT'; put the id in the PR title (XACA-2029)"
+        fi
+        printf '%s\n' "Landing subject: $LAND_SUBJECT"
+    fi
     MERGE_OUT=$(_kbpm_helpers_run kb-merge "$PR_NUM" "--$MERGE_METHOD" --item "$ITEM_ID")
     MERGE_RCPAIR=$(cat "$KBPM_RCFILE" 2>/dev/null)
     MERGE_SOURCE_RC="${MERGE_RCPAIR%% *}"

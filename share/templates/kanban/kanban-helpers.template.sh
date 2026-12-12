@@ -6481,6 +6481,115 @@ _kb_no_pr_record() {
     return 0
 }
 
+# XACA-2029: the EXPLICIT squash subject kb-merge passes to `gh pr merge --subject`.
+# Why: the repo's squash_merge_commit_title=COMMIT_OR_PR_TITLE lets GitHub take a lone
+# commit's subject instead of the PR title, and a merge-from-base commit does not count
+# as a second commit. PR #1479 landed as 2d76dbc0 with an id-less commit subject and
+# wedged the Tap Publisher. An explicit subject makes the landing subject the PR title,
+# whatever the branch's commit count.
+# Subject = "<PR title> (#<pr>)". When <item> is given and the title does not already
+# name it (subitem ids are reduced to their parent), it becomes "<PR title> (<ITEM>) (#<pr>)".
+# rc 0 + subject on stdout; rc 1 + nothing when the title cannot be read (callers refuse).
+_kb_squash_subject() {
+    local pr="${1-}" item="${2-}" title=""
+    [[ "$pr" =~ ^[0-9]+$ ]] || return 1
+    title=$(gh pr view "$pr" --json title --jq '.title' 2>/dev/null) || return 1
+    # One line, no control characters, trimmed: it becomes a commit subject.
+    title=$(printf '%s' "$title" | tr '\000-\037\177' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')
+    [[ -n "$title" ]] || return 1
+    # GitHub appends "(#N)" to its own titles; drop a trailing copy so it is never doubled.
+    title=$(printf '%s' "$title" | sed -E "s/ \\(#${pr}\\)\$//")
+    [[ -n "$title" ]] || return 1
+    if [[ -n "$item" ]]; then
+        item=$(printf '%s' "$item" | tr '[:lower:]' '[:upper:]')
+        [[ "$item" =~ ^[A-Z][A-Z0-9]*-[0-9]+-[0-9]+$ ]] && item="${item%-*}"
+        if [[ "$item" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] \
+            && ! grep -qE "(^|[^A-Za-z0-9-])${item}([^0-9]|\$)" <<<"$title"; then
+            title="$title ($item)"
+        fi
+    fi
+    printf '%s\n' "$title (#$pr)"
+    return 0
+}
+
+# _kb_board_id_prefix  (XACA-2029-014)
+# Print this context's board ticket prefix: the board's .series, else X<team code> -- the
+# rule _kb_generate_id mints ids with. rc 1 + nothing when the team, board or code cannot be
+# resolved, or the result is not a plain upper-case prefix (it is used inside a regex).
+_kb_board_id_prefix() {
+    local _ctx _team _bf="" _p=""
+    _ctx=$(_kb_detect_context 2>/dev/null) || return 1
+    _team="${_ctx%%:*}"
+    [[ -n "$_team" ]] || return 1
+    _bf=$(_kb_get_board_file "$_team" 2>/dev/null) || _bf=""
+    [[ -n "$_bf" && -f "$_bf" ]] && { _p=$(_kb_jq_read "$_bf" '.series // empty' -r 2>/dev/null) || _p=""; }
+    if [[ -z "$_p" ]]; then
+        _kb_get_team_code "$_team" >/dev/null 2>&1 || return 1
+        [[ -n "${KB_TEAM_CODE_RESULT:-}" ]] || return 1
+        _p="X${KB_TEAM_CODE_RESULT}"
+    fi
+    [[ "$_p" =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || return 1
+    printf '%s\n' "$_p"
+}
+
+# XACA-2029: refuse a squash whose subject names no XACA ticket when the PR diff touches a
+# path the Tap Publisher mirrors (sync-tap.sh --publish aborts on exactly that after merge).
+# Runs only in a checkout that ships scripts/check-tap-ticket-id.sh (dev-team); anywhere else
+# there is no publisher, so rc 0. rc 0 = may land; 1 = would wedge the publisher; 2 = could
+# not determine (caller refuses: fail closed). Diagnostics on stderr.
+# Args: <subject> <pr> <head-sha>.
+_kb_squash_subject_guard() {
+    local subject="${1-}" pr="${2-}" head_sha="${3-}" top="" chk="" base_sha=""
+    local url="" prrepo="" r u here=0 probe="" prc=0 base_ref=""
+    grep -qE 'XACA-[0-9]+' <<<"$subject" && return 0
+    # Decide from the PR's OWN repository, not the cwd (XACA-2029-011): with GH_REPO set,
+    # kb-merge can target a repo this checkout is not.
+    url=$(gh pr view "$pr" --json url --jq '.url' 2>/dev/null) || url=""
+    prrepo=$(printf '%s' "$url" | sed -nE 's#^https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+.*$#\1#p' | tr '[:upper:]' '[:lower:]')
+    if [[ -z "$prrepo" ]]; then
+        echo "  squash-subject guard: could not resolve the repository of PR #$pr" >&2
+        return 2
+    fi
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
+    chk="$top/scripts/check-tap-ticket-id.sh"
+    if [[ -n "$top" && -f "$chk" && -f "$top/sync-tap.sh" ]]; then
+        for r in $(git -C "$top" remote 2>/dev/null); do
+            u=$(git -C "$top" remote get-url "$r" 2>/dev/null | tr '[:upper:]' '[:lower:]') || u=""
+            u="${u%.git}"; u="${u%/}"
+            [[ "$u" == *[/:]"$prrepo" ]] && { here=1; break; }
+        done
+    fi
+    if [[ "$here" -eq 0 ]]; then
+        # Not a publisher checkout of the PR's repo: ask that repo whether it ships the check,
+        # on the PR's BASE branch (XACA-2029-012/013): the default branch can lag the base, and
+        # a 404 there would let an id-less subject through.
+        base_ref=$(gh pr view "$pr" --json baseRefName --jq '.baseRefName' 2>/dev/null) || base_ref=""
+        if [[ ! "$base_ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "  squash-subject guard: could not read the base branch of PR #$pr" >&2
+            return 2
+        fi
+        probe=$(gh api "repos/$prrepo/contents/scripts/check-tap-ticket-id.sh?ref=$base_ref" --jq '.path' 2>&1) || prc=$?
+        if [[ "$prc" -eq 0 && "$probe" == "scripts/check-tap-ticket-id.sh" ]]; then
+            echo "  squash-subject guard: $prrepo runs the Tap Publisher, but this checkout is not $prrepo; run kb-merge from a $prrepo checkout" >&2
+            return 2
+        fi
+        # Only a definite 404 means "no publisher there"; any other error fails closed.
+        if [[ "$prc" -ne 0 ]] && grep -q '(HTTP 404)' <<<"$probe"; then
+            return 0
+        fi
+        echo "  squash-subject guard: could not tell whether $prrepo runs the Tap Publisher" >&2
+        return 2
+    fi
+    base_sha=$(gh pr view "$pr" --json baseRefOid --jq '.baseRefOid' 2>/dev/null) || base_sha=""
+    if [[ ! "$base_sha" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+        echo "  squash-subject guard: could not read the base commit of PR #$pr" >&2
+        return 2
+    fi
+    local rc=0
+    bash "$chk" --merge-subject "$subject" "$base_sha" "$head_sha" >&2 || rc=$?
+    case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
+}
+
 # Fail-soft wrapper for kb-merge: the merge already happened, so a recording failure only warns
 # (naming the retry command) and NEVER changes kb-merge's exit status. Always returns 0.
 _kb_merge_record_safe() {
@@ -6931,6 +7040,53 @@ kb-merge() {
         echo "Error: kb-merge: could not read the head commit of PR #$pr to pin the merge to (failing closed; --allow-red does not override this) - NOT merged" >&2
         return 1
     fi
+    # XACA-2029: a squash lands an EXPLICIT subject (the PR title, carrying --item's id), never
+    # whatever GitHub's COMMIT_OR_PR_TITLE picks. Unreadable title => refuse. A subject with no
+    # XACA id is refused when the diff touches a Tap-Publisher-mirrored path (dev-team only).
+    local squash_subject="" _sg_rc=0 _subj_item="$item" _subj_head="" _subj_bp="" _subj_re=""
+    local -a subj_flag
+    subj_flag=()
+    if [[ "$strategy" == "--squash" ]]; then
+        squash_subject=$(_kb_squash_subject "$pr" "$_subj_item") || squash_subject=""
+        # No --item and a title naming no ticket: take the ticket from the head branch, so a
+        # manual `kb-merge <N>` from feature/xaca-NNNN still lands a subject naming its ticket.
+        # A real ticket id wins over a lookalike (XACA-2029-014): this board's own prefix
+        # (_kb_board_id_prefix: .series, else X<team code>) is tried first, so `SHA-256` in a
+        # title or branch is not mistaken for one; the generic [A-Z]{3,5}-[0-9]{3,5} (the
+        # prMerged recorder's rule) is the second choice. Ids are upper-case, as the
+        # publisher requires; a title that already names one is left alone.
+        if [[ -z "$_subj_item" && -n "$squash_subject" ]]; then
+            _subj_bp=$(_kb_board_id_prefix 2>/dev/null) || _subj_bp=""
+            if [[ -n "$_subj_bp" ]]; then _subj_re="${_subj_bp}-[0-9]+"; else _subj_re='[A-Z]{3,5}-[0-9]{3,5}'; fi
+            if ! grep -qE "(^|[^A-Za-z0-9])${_subj_re}" <<<"$squash_subject"; then
+                _subj_head=$(gh pr view "$pr" --json headRefName --jq '.headRefName' 2>/dev/null) || _subj_head=""
+                if [[ -n "$_subj_bp" ]]; then
+                    _subj_item=$(grep -oiE "(^|[^A-Za-z0-9])${_subj_bp}-[0-9]+" <<<"$_subj_head" | sed -nE '1{s/^[^A-Za-z]//;p;}' | tr '[:lower:]' '[:upper:]') || _subj_item=""
+                fi
+                if [[ -z "$_subj_item" ]]; then
+                    _subj_item=$(grep -oiE '[A-Z]{3,5}-[0-9]{3,5}' <<<"$_subj_head" | sed -n 1p | tr '[:lower:]' '[:upper:]') || _subj_item=""
+                fi
+                [[ -n "$_subj_item" ]] && { squash_subject=$(_kb_squash_subject "$pr" "$_subj_item") || squash_subject=""; }
+            fi
+        fi
+        if [[ -z "$squash_subject" ]]; then
+            echo "Error: kb-merge: could not read the title of PR #$pr to build an explicit squash subject; without one GitHub may land a lone commit's subject instead (XACA-2029) - NOT merged" >&2
+            return 1
+        fi
+        _kb_squash_subject_guard "$squash_subject" "$pr" "$head_sha" || _sg_rc=$?
+        if [[ "$_sg_rc" -ne 0 ]]; then
+            if [[ "$_sg_rc" -eq 1 ]]; then
+                echo "Error: kb-merge: the squash subject names no XACA ticket and PR #$pr touches a Tap-Publisher-mirrored path; landing it would abort sync-tap.sh --publish on develop (XACA-2029) - NOT merged" >&2
+            else
+                echo "Error: kb-merge: could not determine whether PR #$pr touches a Tap-Publisher-mirrored path, and its squash subject names no XACA ticket (failing closed, XACA-2029) - NOT merged" >&2
+            fi
+            echo "   Subject: $squash_subject" >&2
+            echo "   Fix: put the ticket id in the PR title (gh pr edit $pr --title ...) or pass --item <XACA-ID>." >&2
+            return 1
+        fi
+        subj_flag=(--subject "$squash_subject")
+        echo "ℹ️  kb-merge: squash subject: $squash_subject" >&2
+    fi
     local _gr_url _gr_repo="" _gr_out _gr_rc=0 override_trailer=""
     _gr_url=$(gh pr view "$pr" --json url --jq '.url' 2>/dev/null) || _gr_url=""
     _gr_repo=$(printf '%s' "$_gr_url" | sed -nE 's#^https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+.*$#\1#p')
@@ -6987,9 +7143,9 @@ kb-merge() {
         if [[ -n "$squash_body" ]]; then squash_body="$squash_body"$'\n'"$override_trailer"; else squash_body="$override_trailer"; fi
     fi
     if [[ -n "$squash_body" ]]; then
-        out=$(gh pr merge "$pr" "$strategy" ${del_flag[@]+"${del_flag[@]}"} --admin --match-head-commit "$head_sha" --body "$squash_body" 2>&1) && merged=0
+        out=$(gh pr merge "$pr" "$strategy" ${del_flag[@]+"${del_flag[@]}"} --admin --match-head-commit "$head_sha" ${subj_flag[@]+"${subj_flag[@]}"} --body "$squash_body" 2>&1) && merged=0
     else
-        out=$(gh pr merge "$pr" "$strategy" ${del_flag[@]+"${del_flag[@]}"} --admin --match-head-commit "$head_sha" 2>&1) && merged=0
+        out=$(gh pr merge "$pr" "$strategy" ${del_flag[@]+"${del_flag[@]}"} --admin --match-head-commit "$head_sha" ${subj_flag[@]+"${subj_flag[@]}"} 2>&1) && merged=0
     fi
     if [[ "$merged" -eq 0 ]]; then
         echo "$out"

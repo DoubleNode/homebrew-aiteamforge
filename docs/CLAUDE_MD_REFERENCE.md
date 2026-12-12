@@ -33,7 +33,15 @@ The rules themselves (worktree rules, the PR gates, the merge invariants, the
 - **Manual merge:** verify APPROVED reviews from BOTH bot logins and that `kb-sweep <ITEM-ID>` shows no `PROTECTED SUBITEMS UNRESOLVED`, then:
 
   ```bash
-  gh pr merge <N> --squash --delete-branch --admin && kb-done
+  kb-merge <N> --item <ITEM-ID> && kb-done
+  ```
+
+  `kb-merge` lands an explicit squash subject: the PR title, plus the item id when the title lacks it (XACA-2029).
+
+  Do NOT run this bare form: `gh pr merge <N> --squash --delete-branch --admin && kb-done`. It passes no `--subject`, so the repo's `COMMIT_OR_PR_TITLE` setting may land a lone commit's id-less subject (a merge-from-base commit does not count) and abort the Tap Publisher (XACA-2029). If you must call `gh pr merge` directly, pass the subject yourself:
+
+  ```bash
+  gh pr merge <N> --squash --delete-branch --admin --subject "<title naming XACA-NNNN> (#<N>)" && kb-done
   ```
 
 - **`--delete-branch` fails locally from a worktree** (the branch is checked out elsewhere), but the API merge succeeded. Check `gh pr view <N> --json state`, then `git push <remote> --delete <branch>` if needed.

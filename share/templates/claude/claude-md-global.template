@@ -214,7 +214,7 @@ Use `gh-bot-review` (never `gh pr review`, which cannot approve same-account PRs
 `source {{AITEAMFORGE_DIR}}/kanban-helpers.sh && kb-backlog sub add <ITEM-ID> "[Review] <actionable description> (PR #<N>)"`
 Find the item ID from the launch prompt (`Kanban Item:`), else the branch name (`grep -oE '[A-Z]+-[0-9]+'`), else the PR body. Fall back to a PR comment only if none is found. These don't block the merge.
 
-**Merge** (creating agent only, after all four gates): `gh pr merge <N> --squash --delete-branch --admin`. `--admin` is required because bot reviews don't count toward branch protection. Afterwards, verify `develop` builds and update the kanban.
+**Merge** (creating agent only, after all four gates): `kb-merge <N> --item <ITEM-ID>`, or `gh pr merge <N> --squash --delete-branch --admin --subject "<title> (<ITEM-ID>) (#<N>)"`. `--admin` is required because bot reviews don't count toward branch protection. Afterwards, verify `develop` builds and update the kanban.
 
 ---
 

@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2029 kb-merge lands an explicit squash subject naming the ticket
+- Tap files updated in this publish: `docs/CLAUDE_MD_REFERENCE.md`,`share/scripts/kb-pr-monitor` `share/templates/claude/claude-md-global.template`,`share/templates/claude/historical/claude-md-global.d54ffe2.template` `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1600: kb-tap-release preflights #4/#8 fail closed on fetch failure
 - Tap files updated in this publish: `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2007 narrow [UX] sub-cancel exception to the canonical 'no UX/UI surface' phrase
