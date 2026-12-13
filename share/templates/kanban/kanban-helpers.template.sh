@@ -6787,6 +6787,17 @@ except Exception:
 # required checks); queued / in_progress / any other status = pending; any other conclusion
 # (failure, cancelled, timed_out, action_required, stale, startup_failure) is non-pass. Status:
 # success passes, pending / failure / error do not. No candidate = `missing`.
+# SUPERSEDED CANCELLED RUN (XACA-1595): filter=latest only collapses re-runs INSIDE one check
+# suite, so a workflow run that concurrency cancelled (a PR-body edit or a second push re-fires
+# the workflow) stays a candidate beside the newer run that passed. A candidate whose conclusion
+# is exactly `cancelled` is dropped when another candidate of the same name SUCCEEDED (conclusion
+# `success` only: a skipped / neutral run never executed the check, so it cannot stand in), has the
+# same app id, belongs to the same workflow (workflow_id) and has a strictly HIGHER workflow run id
+# (run ids are allocated in creation order). Run identity comes from ONE extra read,
+# `actions/runs?head_sha=<sha>` (paginated), mapping check_suite_id -> (run id, workflow_id). It is
+# made only when a check run is cancelled. If that read fails or a suite is absent from it, the
+# cancelled run is kept and blocks (fail closed). failure / timed_out / action_required / stale /
+# startup_failure are NEVER superseded, and a cancelled run newer than every pass still blocks.
 # Exit: 0 all required checks pass (or none required) / 1 some non-pass (offenders on stderr,
 #       one `  <context>: <state|missing ...>` per line) / 2 unreadable - callers fail closed.
 _kb_required_checks_status() {
@@ -6874,6 +6885,12 @@ except Exception:
         || { echo "  required-checks guard: could not read check runs of $sha" >&2; return 2; }
     stat_json=$(gh api --paginate "repos/$repo/commits/$sha/statuses?per_page=100" 2>/dev/null) \
         || { echo "  required-checks guard: could not read commit statuses of $sha" >&2; return 2; }
+    # XACA-1595: workflow-run identity, read only when a check run was cancelled. A failed read
+    # leaves it empty, which keeps every cancelled run as a blocker (fail closed).
+    local wfruns_json=""
+    if printf '%s' "$runs_json" | grep -qE '"conclusion"[[:space:]]*:[[:space:]]*"cancelled"'; then
+        wfruns_json=$(gh api --paginate "repos/$repo/actions/runs?head_sha=$sha&per_page=100" 2>/dev/null) || wfruns_json=""
+    fi
     report=$(python3 -I -c '
 import json, sys
 def docs(path):
@@ -6905,6 +6922,17 @@ try:
             req.append((c, a))
 except Exception:
     sys.exit(2)
+def posint(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+wf = {}                              # check_suite_id -> (workflow run id, workflow_id)
+try:                                 # XACA-1595: unreadable = empty map = nothing superseded
+    for d in docs(sys.argv[4]):
+        for w in (d.get("workflow_runs") or []):
+            sid, rid, wid = w.get("check_suite_id"), w.get("id"), w.get("workflow_id")
+            if posint(sid) and posint(rid) and posint(wid):
+                wf[sid] = (rid, wid) if wf.get(sid, (rid, wid)) == (rid, wid) else None
+except Exception:
+    wf = {}
 latest = {}
 for s in stats:                      # newest first: keep the first row per context
     latest.setdefault(s.get("context"), s)
@@ -6915,11 +6943,28 @@ def run_label(r):
     return "pass" if c in ("success", "neutral", "skipped") else str(c or "unknown")
 def stat_label(s):
     return "pass" if s.get("state") == "success" else str(s.get("state") or "unknown")
+def ident(r):
+    sid = (r.get("check_suite") or {}).get("id")
+    return wf.get(sid) if posint(sid) else None
+def superseded(r, pool):             # XACA-1595: ONLY a cancelled run, ONLY by a newer pass
+    if r.get("status") != "completed" or r.get("conclusion") != "cancelled":
+        return False
+    me, aid = ident(r), (r.get("app") or {}).get("id")
+    if not me or not posint(aid):
+        return False
+    for o in pool:
+        if o is r or o.get("status") != "completed" or o.get("conclusion") != "success" \
+                or (o.get("app") or {}).get("id") != aid:
+            continue
+        oi = ident(o)
+        if oi and oi[1] == me[1] and oi[0] > me[0]:
+            return True
+    return False
 bad = []
 for ctx, app in req:
     named = [r for r in runs if r.get("name") == ctx]
-    rows = [run_label(r) for r in named
-            if not app or str((r.get("app") or {}).get("id")) == app]
+    cand = [r for r in named if not app or str((r.get("app") or {}).get("id")) == app]
+    rows = [run_label(r) for r in cand if not superseded(r, cand)]
     if not app and ctx in latest:    # statuses carry no reliable app id: unpinned only
         rows.append(stat_label(latest[ctx]))
     if not rows:
@@ -6938,7 +6983,7 @@ for ctx, app in req:
 if bad:
     print("\n".join(dict.fromkeys(bad)))
     sys.exit(1)
-' <(printf '%s\n' "$runs_json") <(printf '%s\n' "$stat_json") <(printf '%s\n' "$required"))
+' <(printf '%s\n' "$runs_json") <(printf '%s\n' "$stat_json") <(printf '%s\n' "$required") <(printf '%s\n' "$wfruns_json"))
     rc=$?
     case "$rc" in
         0) return 0 ;;
