@@ -395,6 +395,7 @@ claude-md-global.21eda61.template|AITEAMFORGE_DIR
 claude-md-global.5ce5a36.template|AITEAMFORGE_DIR
 claude-md-global.0458350.template|AITEAMFORGE_DIR
 claude-md-global.d54ffe2.template|AITEAMFORGE_DIR
+claude-md-global.0294773.template|AITEAMFORGE_DIR
 EOF
 }
 
@@ -1309,6 +1310,7 @@ _xaca1926_statusline_receipt_path() {
 #   bccefb52 b99bf32  dca285bb d864622  da5e1c0c 72c48b5 (v0.10.0)
 #   9bf9f675 322b99b (v0.11.1)  d19d5b37 53e6a0f  ea7de404 d620080 (v0.20.9 ..
 #   v0.21.26, the XACA-1161 template every fleet Mac ran until XACA-1926)
+#   cc240a3c 47b8660 (v0.21.37, replaced by XACA-1993's CI queue age)
 _xaca1926_statusline_historical_sha256() {
     cat <<'HIST'
 bccefb52636c383798435fc6f0fe7b7106b2b58bfd9a8e63a400eccae749f41f
@@ -1317,6 +1319,7 @@ da5e1c0c4543d5b79ea14f744ef6d639a58b8907e2210d6c8cb246ad95841034
 9bf9f6751179f704be0d96e14fb7dce1620c3daa383b911732452d7d5a4ee198
 d19d5b378033a12f78ca65c5708072bbd60ea9eff4038d343cf1b4c2b7bbf346
 ea7de4043815daec4498aaa91e72e86892c386ffb4af10e64f68f2ef9fbfc53a
+cc240a3c4b1b4ec93b045c13ded63facf5323f9d459d6450c0c62a37cebfe5cc
 HIST
 }
 
