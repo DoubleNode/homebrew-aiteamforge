@@ -17834,12 +17834,19 @@ kb-dispatch() {
 # ═════════════════════════════════════════════════════════════════════════════
 
 # THE pane-pattern table (plan risk "pane-pattern brittleness"): every Claude Code screen string kb-nudge relies on lives
-# HERE and nowhere else, so a Claude Code UI change is a one-table edit. "<class>|<value>":
+# HERE. Its dialog/busy rows are the zsh copy of kanban-hooks/claude_pane_patterns.py (XACA-1990-001), which the
+# orchestrator monitor's probe and window close read; tests/test_xaca1990_pane_probe.py fails if the two drift, and checks
+# both against the version-pinned screen fixture tests/fixtures/xaca-1990/. A Claude Code UI change is one edit in each.
+# Rows are "<class>|<value>":
 #   dialog  extended regex, case-insensitive, on the bottom lines: an interactive dialog is open -> refuse
 #   busy    extended regex, case-insensitive, on the bottom lines: a turn is running -> refuse
 #   marker  literal prefix of the input line (after any frame characters)
 #   frame   literal character stripped around the input line (box sides and corners, non-breaking space)
 #   rule    literal character that, repeated 3+ times, draws the input box's border (ends a multi-line input)
+#   chrome  literal line prefix (after frame characters) that is never part of a dialog: status line, mode footer,
+#           mod-band lamps, transcript lines. Dialog rows only match the DIALOG REGION (_kb_nudge_dialog_region).
+#   footer  literal line prefix (after frame characters) of a dialog's footer row: with a `❯ 1.` option, the proof
+#           that a lone bottom rule closes a dialog rather than a tall input draft
 _KB_NUDGE_PANE_PATTERNS=(
     'dialog|Enter to select'
     'dialog|Esc to cancel'
@@ -17847,6 +17854,8 @@ _KB_NUDGE_PANE_PATTERNS=(
     'dialog|Do you want to (make this edit|create|allow)'
     'dialog|About to (merge|cut)'
     'dialog|at (low|medium) effort'
+    'dialog|Permanently deletes a stash'
+    'dialog|Discards uncommitted changes'
     'busy|esc to interrupt'
     'marker|❯'
     'marker|>'
@@ -17858,6 +17867,16 @@ _KB_NUDGE_PANE_PATTERNS=(
     "frame|"$'\xc2\xa0'
     'rule|─'
     'rule|━'
+    'chrome|└─['
+    'chrome|⏵⏵'
+    'chrome|◎ '
+    'chrome|✉ '
+    'chrome|◔ '
+    'chrome|▣ '
+    'chrome|⏺'
+    'chrome|⎿'
+    'footer|Enter to select'
+    'footer|Esc to cancel'
 )
 _KB_NUDGE_MAX_LEN=400
 _KB_NUDGE_SCAN_LINES=12
@@ -17890,11 +17909,102 @@ _kb_nudge_strip() {
     print -r -- "$s"
 }
 
+# _kb_nudge_input_line <stripped line> -> rc 0 when it is the input box's prompt line (`❯`, `❯ typed text`), rc 1 otherwise
+# (a dialog option such as `❯ 1. Yes` is NOT an input line). The zsh copy of claude_pane_patterns._is_input_line.
+_kb_nudge_input_line() {
+    local s="${1-}" m x
+    local -a markers
+    markers=("${(@f)$(_kb_nudge_patterns marker)}")
+    for m in "${markers[@]}"; do
+        if [[ -n "$m" && -n "$s" && ( "$s" == "$m" || "$s" == "$m "* || "$s" == "$m"$'\xc2\xa0'* ) ]]; then
+            x="$(_kb_nudge_strip "${s#"$m"}")"
+            [[ "$x" =~ '^[0-9]+\.' ]] && return 1
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _kb_nudge_option_line <stripped line> -> rc 0 when it is a dialog menu's selected option (`❯ 1. Yes`), rc 1 otherwise.
+# The zsh copy of claude_pane_patterns._is_option_line.
+_kb_nudge_option_line() {
+    local s="${1-}" m x
+    local -a markers
+    markers=("${(@f)$(_kb_nudge_patterns marker)}")
+    for m in "${markers[@]}"; do
+        if [[ -n "$m" && -n "$s" && "$s" == "$m"* ]]; then
+            x="$(_kb_nudge_strip "${s#"$m"}")"
+            [[ "$x" =~ '^[0-9]+\.' ]] && return 0
+        fi
+    done
+    return 1
+}
+
+# _kb_nudge_dialog_region <line>... -> prints the lines a dialog row may match; the zsh copy of
+# claude_pane_patterns.dialog_region (PR #1493 test review: inbox-lamp, ticket-band and transcript text is never a dialog).
+# Claude Code draws a dialog below a full-width rule and REPLACES the input box with it:
+#   - the last rule closes an input box (the first non-blank line after the rule before it is a prompt line): nothing;
+#   - two or more rules otherwise: the lines after the rule before the last one (a framed dialog);
+#   - ONE rule with non-chrome lines after it: a dialog's top border, the lines after it;
+#   - ONE rule with only chrome after it: a bottom border whose top scrolled off (a dialog taller than the scan window).
+#     It closes a dialog (body = the lines above it) only when the last non-blank line above it is a `❯ 1.` option or
+#     a footer row; a prompt line there, or any other line (a tall unsent draft), means the input box: nothing;
+#   - no rule: every line. Chrome rows are dropped every time.
+_kb_nudge_dialog_region() {
+    local i k=0 r=0 lo=1 hi x c first="" after=0 shaped=0
+    local -a ln st chrome rulec isch footers
+    ln=("$@")
+    rulec=("${(@f)$(_kb_nudge_patterns rule)}")
+    chrome=("${(@f)$(_kb_nudge_patterns chrome)}")
+    footers=("${(@f)$(_kb_nudge_patterns footer)}")
+    hi=${#ln[@]}
+    for (( i = 1; i <= ${#ln[@]}; i++ )); do
+        st[$i]="$(_kb_nudge_strip "${ln[$i]}")"
+        isch[$i]=0
+        for c in "${chrome[@]}"; do
+            [[ -n "$c" && "${st[$i]}" == "$c"* ]] && { isch[$i]=1; break; }
+        done
+        for c in "${rulec[@]}"; do
+            if [[ -n "$c" && "${st[$i]}" == "$c$c$c"* ]]; then k=$r; r=$i; break; fi
+        done
+    done
+    if (( r && k )); then
+        for (( i = k + 1; i < r; i++ )); do
+            [[ -n "${st[$i]}" ]] && { first="${st[$i]}"; break; }
+        done
+        _kb_nudge_input_line "$first" && return 0
+        lo=$(( k + 1 ))
+    elif (( r )); then
+        for (( i = r + 1; i <= ${#ln[@]}; i++ )); do
+            [[ -n "${st[$i]}" && "${isch[$i]}" == 0 ]] && { after=1; break; }
+        done
+        if (( after )); then
+            lo=$(( r + 1 ))
+        else
+            for (( i = r - 1; i >= 1; i-- )); do
+                [[ -n "${st[$i]}" ]] && { first="${st[$i]}"; break; }
+            done
+            _kb_nudge_option_line "$first" && shaped=1
+            for c in "${footers[@]}"; do
+                [[ -n "$c" && "$first" == "$c"* ]] && shaped=1
+            done
+            [[ -z "$first" ]] && return 0
+            _kb_nudge_input_line "$first" && return 0
+            (( shaped )) || return 0
+            hi=$(( r - 1 ))
+        fi
+    fi
+    for (( i = lo; i <= hi; i++ )); do
+        [[ "${isch[$i]}" == 0 ]] && print -r -- "${ln[$i]}"
+    done
+    return 0
+}
+
 # _kb_nudge_pane_state <screen> -> rc 0 idle with an empty input line; otherwise prints "<REASON>\t<detail>" and returns
 # 5 (BUSY / NOT_AT_PROMPT), 6 (DIALOG) or 7 (INPUT_NOT_EMPTY). Pure: reads only its argument and the table.
 _kb_nudge_pane_state() {
     local screen="${1-}" line re s m r i n start prompt_at=0 rest
-    local -a lines bottom dialogs busys markers rules
+    local -a lines bottom region dialogs busys markers rules
     setopt localoptions nocasematch
     lines=("${(@f)screen}")
     n=${#lines[@]}
@@ -17906,7 +18016,8 @@ _kb_nudge_pane_state() {
     busys=("${(@f)$(_kb_nudge_patterns busy)}")
     markers=("${(@f)$(_kb_nudge_patterns marker)}")
     rules=("${(@f)$(_kb_nudge_patterns rule)}")
-    for line in "${bottom[@]}"; do
+    region=("${(@f)$(_kb_nudge_dialog_region "${bottom[@]}")}")
+    for line in "${region[@]}"; do
         for re in "${dialogs[@]}"; do
             [[ -n "$re" && "$line" =~ $re ]] && { print -r -- "DIALOG"$'\t'"$(_kb_nudge_strip "$line")"; return 6; }
         done
@@ -35288,7 +35399,9 @@ _kb_release_orch_prompt_rules() {
     r+="| QUESTION_PENDING (11) | Run \`kb-ask list\`. If the plan docs or release context answer it, reply with \`kb-answer <thread-id-prefix or ITEM-ID> \"<answer>\"\`. If it is a decision that belongs to the user (scope, risk, spend, a stage promote, anything irreversible), ask the user with AskUserQuestion, then relay their answer with \`kb-answer\`. Never guess a user-owned decision. |\n"
     r+="| QUESTION_PENDING (11), detail says \`channel=kb-msg\` | A worker wrote to you by \`kb-msg\`, not kb-ask, so \`kb-answer\` does not apply (XACA-1864). Read it with \`kb-msg read <msg id from the detail>\` (that marks it read and clears the verdict). If it asks for something, answer with \`kb-msg reply <msg id> \"<answer>\"\` (same user-owned-decision rule as above); a milestone ping needs only the read. Then start the monitor again. |\n"
     r+="| SLOT_FREE (10) | FIRST run \`kb-msg inbox --all\` and obey any freeze or hold order (dispatch nothing while one is in force; say so). Then dispatch the item the verdict names: \`kb-dispatch <ITEM> --terminal <T> --run ${run} --coordinator <your team:terminal above>\` (add the model flag from the settings above when it names one). The terminal is the one shown for that item in the plan or by \`kb-release plan-run ${rel}\`; never choose your own terminal. Never exceed the max-parallel cap. Check the dispatch result and report a REFUSED or DISPATCH_FAILED outcome to the user. |\n"
-    r+="| ITEM_STALLED (12) | Read the worker's pane tail (\`tmux capture-pane -p -t <session>:<ITEM> -S -40\`). Never type into its pane except through \`kb-nudge <ITEM> \"<one line>\"\`: it is the only wake channel (\`kb-msg\` never wakes an idle worker), it refuses a busy pane, an open dialog or a non-empty input line, and it ledgers every nudge. Tell the user if it is still stalled after the next verdict. |\n"
+    r+="| ITEM_STALLED (12) | Read the worker's pane tail (\`tmux capture-pane -p -t <session>:<ITEM> -S -40\`). Never type into its pane except through \`kb-nudge <ITEM> \"<one line>\"\`: it is the only wake channel (\`kb-msg\` never wakes an idle worker), it refuses a busy pane, an open dialog or a non-empty input line, and it ledgers every nudge. Tell the user if it is still stalled after the next verdict. The monitor already muted this verdict for a worker whose background command is still working (BUSY_BACKGROUND), so a long healthy suite never reaches you as a stall. The mute ends once that command has run longer than busy_max_seconds (default 3600): then ITEM_STALLED fires again and its detail quotes the overdue command. |\n"
+    r+="| ITEM_AT_PROMPT (19) | The worker's pane shows a Claude Code dialog (S4: effort floor, permission, damage-control confirmation); the detail quotes its first line. Dialogs are human-only and \`kb-nudge\` refuses them. An effort dialog at a merge: apply the lead's standing rule in the stall runbook, and only after the worker's \`GATES_PASSED, freeze clean, merging\` message. Any other dialog: ask the user to answer it in the pane. Never answer a permission or damage-control prompt yourself. |\n"
+    r+="| ITEM_HUNG_BACKGROUND (20) | A stalled worker's background command has sat at 0% CPU with no new process past the limit (S5); the detail names its pid, command and age. Ask the user before anything is killed. Once the user has handled it, \`kb-nudge <ITEM> \"Your background <cmd> hung (pid <N>); it was stopped: re-run the targeted suite under timeout\"\`. Never kill a process yourself. |\n"
     r+="| GATE_STALE (18) | A lane PR has a gate whose latest review is on an older commit, and nobody has reviewed HEAD within the window (S7). Read the worker's pane tail. If it is not already relaunching that gate, \`kb-nudge <ITEM> \"<gate> is stale on HEAD <sha8>: run <relaunch command from the detail>\"\`. Never launch gates or merge for it. Tell the user if the same detail fires again after the next window. |\n"
     r+="| ITEM_CRASHED (13) | Show the user the XACA-1547 remedy in the verdict detail (\`kb-dispatch <ITEM> --terminal <T> --run ${run} --resume\`) and run it only if they agree. |\n"
     r+="| ITEM_FAILED (14) | Report to the user: the PR closed unmerged or the worker's \`kb-pr-monitor\` ended in a terminal verdict. Do not retry it yourself. |\n"

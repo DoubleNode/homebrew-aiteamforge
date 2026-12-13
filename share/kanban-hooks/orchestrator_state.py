@@ -78,7 +78,9 @@ INPUT SHAPES (what the caller must supply)
               name or exit code, and/or "error": "<why gh failed>".
   now         datetime (naive is taken as UTC).
 """
+import os as _os
 import re
+import sys as _sys
 from datetime import datetime, timedelta, timezone
 
 STATES = (
@@ -93,21 +95,24 @@ DEFAULT_THRESHOLDS = {
     # XACA-1880-003: a lane PR gate whose latest review is on a non-HEAD commit, with no review of HEAD this long after the
     # head commit / that stale review -> the monitor's GATE_STALE (matches kb-pr-monitor KBPM_STALE_APPROVAL_MINUTES=60)
     "gate_stale_seconds": 3600,
+    # XACA-1990: a STALLED worker's Bash-tool command whose whole process subtree sat at 0% CPU with no descendant younger
+    # than this -> the monitor's ITEM_HUNG_BACKGROUND; a younger descendant or any CPU -> BUSY_BACKGROUND (ITEM_STALLED muted)
+    "hung_seconds": 900,
+    # XACA-1990 (PR #1493 review): BUSY_BACKGROUND mutes ITEM_STALLED only while the busy Bash-tool shell is younger than
+    # this; a poll loop / tail -f / forgotten server older than the ceiling un-mutes it (matches the 60m full-suite deadline)
+    "busy_max_seconds": 3600,
 }
 
 PANE_GONE = "<pane-gone>"
 
 SHELL_COMMANDS = frozenset(("zsh", "bash", "sh", "dash", "fish", "ksh", "tcsh"))
 
-# XACA-1875 (shared with 1880-002's ITEM_AT_PROMPT): the Claude Code screen strings that say a pane is NOT idle. Extended
-# regexes, matched case-insensitively on a capture-pane tail. These rows MUST equal the dialog/busy rows of kb-nudge's
-# _KB_NUDGE_PANE_PATTERNS in kanban-helpers.sh (tests/test_xaca1875_window_close.py enforces it), so a Claude Code UI
-# change is one edit in each table, caught by that test if only one moves.
-PANE_PATTERNS = {
-    "dialog": ("Enter to select", "Esc to cancel", r"Do you want to proceed\?", "Do you want to (make this edit|create|allow)",
-               "About to (merge|cut)", "at (low|medium) effort"),
-    "busy": ("esc to interrupt",),
-}
+# XACA-1875 / XACA-1990-001: the Claude Code screen strings that say a pane is NOT idle live in ONE module,
+# claude_pane_patterns (dialog/busy rows, the pinned Claude Code version and its fixture). kb-nudge's zsh table
+# _KB_NUDGE_PANE_PATTERNS in kanban-helpers.sh holds the same rows; tests/test_xaca1990_pane_probe.py enforces it.
+if _os.path.dirname(_os.path.abspath(__file__)) not in _sys.path:
+    _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from claude_pane_patterns import PANE_PATTERNS  # noqa: E402
 
 
 def tail_hash(text):
@@ -443,6 +448,8 @@ THRESHOLD_ENV = {
     "dispatch_seconds": "KB_ORCH_DISPATCH_SECONDS",
     "clock_skew_seconds": "KB_ORCH_CLOCK_SKEW_SECONDS",
     "gate_stale_seconds": "KB_ORCH_GATE_STALE_SECONDS",
+    "hung_seconds": "KB_ORCH_HUNG_SECONDS",
+    "busy_max_seconds": "KB_ORCH_BUSY_MAX_SECONDS",
 }
 # config-file (board JSON) spelling -> internal key
 THRESHOLD_CONFIG_KEYS = {
@@ -450,6 +457,8 @@ THRESHOLD_CONFIG_KEYS = {
     "dispatchSeconds": "dispatch_seconds",
     "clockSkewSeconds": "clock_skew_seconds",
     "gateStaleSeconds": "gate_stale_seconds",
+    "hungSeconds": "hung_seconds",
+    "busyMaxSeconds": "busy_max_seconds",
 }
 _NUM_RE = re.compile(r"^[+]?(\d+(\.\d*)?|\.\d+)$")
 
@@ -496,11 +505,13 @@ def resolve_thresholds(cli=None, env=None, release_orch=None, team_orch=None):
     """Pure. -> (thresholds, sources, warnings).
 
     LAYERS, highest priority first (each key is taken from the first layer that SETS it):
-      cli          dict with the internal keys stall_seconds / dispatch_seconds / clock_skew_seconds / gate_stale_seconds
+      cli          dict with the internal keys stall_seconds / dispatch_seconds / clock_skew_seconds / gate_stale_seconds /
+                   hung_seconds / busy_max_seconds (XACA-1990)
       env          dict (the caller passes a copy of the process environment; this function never reads it itself):
-                   KB_ORCH_STALL_SECONDS / KB_ORCH_DISPATCH_SECONDS / KB_ORCH_CLOCK_SKEW_SECONDS / KB_ORCH_GATE_STALE_SECONDS
+                   KB_ORCH_STALL_SECONDS / KB_ORCH_DISPATCH_SECONDS / KB_ORCH_CLOCK_SKEW_SECONDS / KB_ORCH_GATE_STALE_SECONDS /
+                   KB_ORCH_HUNG_SECONDS
       release      `release.orchestration` block, thresholds {stallSeconds, dispatchSeconds, clockSkewSeconds,
-                   gateStaleSeconds (XACA-1880-003)}
+                   gateStaleSeconds (XACA-1880-003), hungSeconds (XACA-1990)}
       team         team `releaseConfig.orchestration` block, same shape
       defaults     DEFAULT_THRESHOLDS
     `sources` maps every key to "cli" | "env" | "release" | "team" | "default".

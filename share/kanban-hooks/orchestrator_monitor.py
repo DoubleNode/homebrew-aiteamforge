@@ -4,7 +4,8 @@ Stdlib only, py3.9-safe. kanban-hooks/*.py is mirrored to the tap by sync-tap.sh
 
 SYNOPSIS
   kb-release-orchestrate watch  <REL-ID> [--run RUN] [--once] [--interval S=30] [--timeout S=3600] [--repeat-after S=1800]
-                                [--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--board FILE]
+                                [--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--hung-seconds N] [--busy-max-seconds N]
+                                [--board FILE]
                                 [--kanban-dir DIR] [--repo owner/repo]
   kb-release-orchestrate status <REL-ID> [--json] [--run RUN] [--tokens] [same input flags]   (READ-ONLY, never writes)
   kb-release-orchestrate resume <REL-ID> [--coordinator team:terminal] [--json] [--dry-run] [same input flags]   (XACA-1547)
@@ -63,6 +64,21 @@ EXIT CODES / VERDICTS (stdout's LAST line is ALWAYS `VERDICT: <NAME> run=<RUN|->
                         read ONLY for items with an OPEN PR (`gh api --paginate .../reviews --jq`, ctx.reviews), and the head
                         commit's date only when a bot is stale (ctx.commit_time). Either read failing is a warning and NO
                         verdict, never a crash and never a false GATE_STALE. watch only: status / resume never read reviews.
+  19  ITEM_AT_PROMPT    (XACA-1990, S4) an in-flight item's pane shows a Claude Code DIALOG (permission, effort floor,
+                        damage-control confirmation, a question menu): a dialog row of claude_pane_patterns on the pane's
+                        bottom lines. Detail: `<ITEM>: pane <id> shows a Claude Code dialog: <the dialog's first matching
+                        line>; ...`. Fires on first sight: nothing moves until someone answers, and dialogs are human-only.
+  20  ITEM_HUNG_BACKGROUND (XACA-1990, S5) a STALLED item's worker has a Bash-tool command whose whole process subtree is at
+                        0% CPU with no process younger than thresholds.hung_seconds (default 900; KB_ORCH_HUNG_SECONDS /
+                        hungSeconds / --hung-seconds), and no other tool command is active. It REPLACES that item's
+                        ITEM_STALLED. Detail: `<ITEM>: background command hung: pid=<N> cmd=<cmd> age=<s> cpu=0% no new
+                        process for <s> (limit <s>); ...`. Never kills anything: the coordinator asks the user first.
+  BUSY_BACKGROUND       (XACA-1990, S6; NOT a verdict) a STALLED item's worker has an ACTIVE Bash-tool command (CPU > 0 or
+                        a process younger than hung_seconds): its ITEM_STALLED is muted and the poll prints a
+                        `BUSY_BACKGROUND <ITEM>: ...` line instead. A long healthy suite no longer raises a false stall.
+                        The mute is BOUNDED: only while that shell is younger than thresholds.busy_max_seconds (default
+                        3600; KB_ORCH_BUSY_MAX_SECONDS / busyMaxSeconds / --busy-max-seconds). Past it (a poll loop, a
+                        tail -f, a forgotten server) ITEM_STALLED fires again, its detail quoting the overdue command.
   31  TIMEOUT           watch: --timeout elapsed with nothing actionable
    0  WAVE0_DONE        (XACA-1873, a Wave 0 run only) every planning lane is terminal (DONE / INCOMPLETE / FAILED /
                         CANCELLED); the run is closed with close_run outcome=wave0. Shares 0 with ALL_DONE: read the NAME.
@@ -83,9 +99,12 @@ RESUME (XACA-1547; a coordinator that starts on a release with an active run cal
    4  NO_ACTIVE_RUN     no active open run on the release: start a new one
    2  USAGE             as for watch; a corrupt ledger is USAGE (fail closed), never a partial resume
 
-PRIORITY when several hold (highest first): QUESTION_PENDING(11) > ITEM_CRASHED(13) > ITEM_FAILED(14) > DISPATCH_FAILED(15)
-  > ITEM_STALLED(12) > GATE_STALE(18) > MODEL_MISMATCH(17) > TOKEN_BUDGET(16) > SLOT_FREE(10) > ALL_DONE(0). Ties within a
-  verdict: lowest wave, then item id. (A question beats a crash because the answer is collected on resume; SLOT_FREE is lowest
+PRIORITY when several hold (highest first): QUESTION_PENDING(11) > ITEM_AT_PROMPT(19) > ITEM_CRASHED(13) > ITEM_FAILED(14)
+  > DISPATCH_FAILED(15) > ITEM_HUNG_BACKGROUND(20) > ITEM_STALLED(12) > GATE_STALE(18) > MODEL_MISMATCH(17) > TOKEN_BUDGET(16)
+  > SLOT_FREE(10) > ALL_DONE(0). Ties within a
+  verdict: lowest wave, then item id. (An open dialog is a question asked on screen, so it sits right below QUESTION_PENDING;
+  a hung command is a stall with a known cause, so it sits right above ITEM_STALLED.
+  A question beats a crash because the answer is collected on resume; SLOT_FREE is lowest
   so a coordinator handles trouble before new work. GATE_STALE is trouble, but its worker may still be running, so it sits
   just below ITEM_STALLED. The two telemetry warnings sit just above SLOT_FREE: a coordinator must see "the model is
   wrong" / "budget blown" BEFORE it dispatches more work, but never ahead of a worker that is actually in trouble.)
@@ -98,7 +117,8 @@ REPEAT SUPPRESSION (stops the coordinator busy-looping on a condition it already
 to the ledger as kind "verdict" {item, verdict, signature, detail}. signature = verdict | item | the evidence that would change
 if the situation changed: QUESTION_PENDING threadId (channel=kb-msg: `msg=<message id>`); ITEM_CRASHED the derived detail; ITEM_FAILED PR number + state + detail;
 DISPATCH_FAILED the dispatch event's ts + reason; ITEM_STALLED the lastActivity value (or the UNKNOWN `since`); GATE_STALE
-`pr=<N>|head=<full sha>|stale=<login>@<full old sha>,...` (a new push or a fresh review changes it); SLOT_FREE the
+`pr=<N>|head=<full sha>|stale=<login>@<full old sha>,...` (a new push or a fresh review changes it); ITEM_AT_PROMPT
+`pane=<id>|dialog=<first dialog line>` (the next dialog fires at once); ITEM_HUNG_BACKGROUND `pid=<N>|cmd=<cmd>`; SLOT_FREE the
 free-lane set + eligible ids; MODEL_MISMATCH `expected=<id>|observed=<bad ids>` (stable per item and cause: new token counts never
 change it); TOKEN_BUDGET `item|limit=<N>` or `run|limit=<N>` (stable per scope and limit: raising the budget and blowing the new
 one is a NEW condition, merely growing past the same limit is not). In `watch` WITHOUT --once, a condition is suppressed while the latest verdict event WITH THE SAME
@@ -120,6 +140,17 @@ previous hash is read from the ledger, so `--once` polls and restarts behave the
 close; lane action=window_close_deferred {item, lane, pane, reason, tailHash} only when the item's reason or tail hash
 changed, so a busy pane is ledgered once, not every poll. A kill-window / capture-pane failure is a warning, never a verdict;
 the close step never changes which verdict is picked.
+PANE PROBE (XACA-1990; `watch` only: Ctx(pane_probe=True), which the CLI sets for watch; status / resume / programmatic
+callers never probe; never a Wave 0 run). READ-ONLY: it types nothing, kills nothing and writes nothing. Per poll, for each
+item whose derived state is in PROBE_STATES and did NOT change this poll into anything but STALLED (such a transition is
+fresh evidence of life; a transition INTO STALLED is probed, or its first ITEM_STALLED could not be muted), whose
+window <team>-<terminal>:<ITEM> holds exactly ONE pane (with a pane id) running a non-shell command: one `tmux capture-pane`
+of that pane (ctx.tmux_capture), classified by claude_pane_patterns.classify_tail (dialog wins over busy). Only when an item
+is STALLED and its pane pid is known (list-panes #{pane_pid}), ONE `ps -axo pid=,ppid=,pcpu=,etime=,command=` for the poll
+(ctx.ps; KB_ORCH_PS overrides the command): the Bash-tool shells (claude_pane_patterns.TOOL_SHELL_MARKER) that are DIRECT
+children of the claude process under the pane pid are judged on their whole subtree (summed %CPU, youngest process age).
+MCP servers and other claude children are never judged. Every capture / ps failure is a warning and no probe row, never a
+verdict and never a crash.
 ALL_DONE and TIMEOUT are never suppressed. `--once` never suppresses (it reports the top condition) EXCEPT the two WARN-ONLY
 verdicts (MODEL_MISMATCH, TOKEN_BUDGET, XACA-1808-014): those honour the signature-keyed suppression above (ledger verdict
 events + --repeat-after) even under --once, so each is delivered ONCE per signature per repeat window and the next condition
@@ -173,6 +204,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import claude_pane_patterns as cpp  # noqa: E402
 import orchestrator_state as ostate  # noqa: E402
 import orchestrator_tokens as otok  # noqa: E402
 import orchestrator_wave0 as ow0  # noqa: E402
@@ -189,10 +221,11 @@ TELEMETRY_VERDICTS = ("MODEL_MISMATCH", "TOKEN_BUDGET")   # warn-only; never blo
 EXIT = {
     "ALL_DONE": 0, "HELP": 0, "STATUS": 0, "RESUMED": 0, "USAGE": 2, "PENDING": 3, "NO_ACTIVE_RUN": 4,
     "SLOT_FREE": 10, "QUESTION_PENDING": 11, "ITEM_STALLED": 12, "ITEM_CRASHED": 13, "ITEM_FAILED": 14,
-    "DISPATCH_FAILED": 15, "TOKEN_BUDGET": 16, "MODEL_MISMATCH": 17, "GATE_STALE": 18, "TIMEOUT": 31, "WAVE0_DONE": 0,
+    "DISPATCH_FAILED": 15, "TOKEN_BUDGET": 16, "MODEL_MISMATCH": 17, "GATE_STALE": 18, "ITEM_AT_PROMPT": 19,
+    "ITEM_HUNG_BACKGROUND": 20, "TIMEOUT": 31, "WAVE0_DONE": 0,
 }
-PRIORITY = ("QUESTION_PENDING", "ITEM_CRASHED", "ITEM_FAILED", "DISPATCH_FAILED", "ITEM_STALLED", "GATE_STALE",
-            "MODEL_MISMATCH", "TOKEN_BUDGET", "SLOT_FREE", "ALL_DONE", "WAVE0_DONE")
+PRIORITY = ("QUESTION_PENDING", "ITEM_AT_PROMPT", "ITEM_CRASHED", "ITEM_FAILED", "DISPATCH_FAILED", "ITEM_HUNG_BACKGROUND",
+            "ITEM_STALLED", "GATE_STALE", "MODEL_MISMATCH", "TOKEN_BUDGET", "SLOT_FREE", "ALL_DONE", "WAVE0_DONE")
 # XACA-1880-003: the two gate bots, by EXACT login (both are user.type "Bot": a type filter would let one gate's review
 # satisfy the other). (role, login, relaunch command)
 GATE_BOTS = (("tester", "ds9-tester-bot[bot]", "kb-run-test"), ("reviewer", "ai-security-review-bot[bot]", "kb-run-review"))
@@ -201,9 +234,14 @@ _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 NOT_LOGGED = ("PENDING", "USAGE", "HELP", "STATUS", "NO_ACTIVE_RUN")
 PRE_RUNNING = ("QUEUED", "DISPATCHING", "UNKNOWN")
 
-TMUX_FORMAT = "#{session_name}\t#{window_name}\t#{pane_current_command}\t#{pane_id}"   # pane_id: XACA-1875
+TMUX_FORMAT = "#{session_name}\t#{window_name}\t#{pane_current_command}\t#{pane_id}\t#{pane_pid}"   # id 1875, pid 1990
 _PANE_ID_RE = re.compile(r"^%[0-9]+$")
 CAPTURE_LINES = 15                 # XACA-1875: capture-pane -S -15, the tail pane_idle compares between polls
+# XACA-1990: the probe reads only items in these derived states (a worker that can sit at a dialog or a hung command)
+PROBE_STATES = ("DISPATCHING", "RUNNING", "STALLED", "IN_REVIEW", "MERGED_PENDING_DONE")
+PS_ARGS = ["-axo", "pid=,ppid=,pcpu=,etime=,command="]
+# An embedded ' is written '\'' or (Claude Code 2.1.346, seen live) '"'"'; both are unquoted by tool_command.
+_EVAL_RE = re.compile(r"""\beval '((?:[^']|'\\''|'"'"')*)'""")
 
 
 class UsageError(Exception):
@@ -258,6 +296,19 @@ def real_tmux_capture(env=None):
         rc, out, err = _run(base + ["capture-pane", "-p", "-t", pane, "-S", "-%d" % CAPTURE_LINES], timeout=20)
         if rc != 0:
             raise RuntimeError("tmux capture-pane -t %s rc=%d: %s" % (pane, rc, one_line(err)[:200]))
+        return out
+    return fn
+
+
+def real_ps(env=None):
+    """XACA-1990 -> callable() returning `ps -axo pid=,ppid=,pcpu=,etime=,command=` text; raises RuntimeError on failure.
+    KB_ORCH_PS overrides the command (like KB_ORCH_TMUX)."""
+    base = shlex.split((env or os.environ).get("KB_ORCH_PS") or "ps")
+
+    def fn():
+        rc, out, err = _run(base + PS_ARGS, timeout=20)
+        if rc != 0:
+            raise RuntimeError("ps rc=%d: %s" % (rc, one_line(err)[:200]))
         return out
     return fn
 
@@ -402,7 +453,7 @@ class Ctx(object):
                  repeat_after=DEFAULT_REPEAT_AFTER, interval=DEFAULT_INTERVAL, timeout=DEFAULT_TIMEOUT,
                  tmux=None, gh=None, clock=None, sleep=None, env=None, repo_root=None, stderr=None, out=None,
                  tokens_interval=None, projects_dir=None, worktrees_root=None, msg=None, token_cache=None, inbox=None,
-                 reviews=None, commit_time=None, tmux_kill=None, tmux_capture=None):
+                 reviews=None, commit_time=None, tmux_kill=None, tmux_capture=None, ps=None, pane_probe=False):
         self.release_id = release_id
         self.run = run
         self.board = board
@@ -417,6 +468,10 @@ class Ctx(object):
         # XACA-1875: callable(pane) -> kill that pane's window / its capture-pane tail. Only write polls call them.
         self.tmux_kill = tmux_kill or real_tmux_kill(self.env)
         self.tmux_capture = tmux_capture or real_tmux_capture(self.env)
+        # XACA-1990: callable() -> ps text for the pane probe. pane_probe False (the default for programmatic callers and
+        # pre-1990 tests) disables the probe entirely, like tokens_interval=None; the CLI's `watch` enables it.
+        self.ps = ps or real_ps(self.env)
+        self.pane_probe = pane_probe
         self.gh = gh or real_gh(self.env)
         self.msg = msg or real_msg(self.env)
         # XACA-1880-003: callable(repo, pr) -> review rows / callable(repo, sha) -> committer date (GATE_STALE); tests inject fakes.
@@ -644,13 +699,16 @@ def latest_dispatch_attempts(events):
 
 # ------------------------------------------------------------------ inputs
 def parse_panes(text):
-    """-> [(session, window, command, pane_id)]. A 3-column row (older format / fixtures) gets pane_id None."""
+    """-> [(session, window, command, pane_id, pane_pid)]. A 3-column row (older format / fixtures) gets pane_id None; a
+    row without a numeric 5th column (XACA-1990 #{pane_pid}) gets pane_pid None."""
     rows = []
     for line in text.splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             pid = parts[3].strip() if len(parts) >= 4 else ""
-            rows.append((parts[0], parts[1], parts[2].strip(), pid if _PANE_ID_RE.match(pid) else None))
+            ppid = parts[4].strip() if len(parts) >= 5 else ""
+            rows.append((parts[0], parts[1], parts[2].strip(), pid if _PANE_ID_RE.match(pid) else None,
+                         int(ppid) if ppid.isdigit() else None))
     return rows
 
 
@@ -843,6 +901,190 @@ def gate_conditions(g, th, add):
                     min(a for _l, _o, a, _r in fired), "; ".join(r for _l, _o, _a, r in fired)))
 
 
+# ------------------------------------------------------------------ pane / process probe (XACA-1990)
+def parse_etime(text):
+    """ps etime `[[dd-]hh:]mm:ss` -> seconds, or None when unparseable."""
+    m = re.match(r"^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$", str(text or "").strip())
+    if not m:
+        return None
+    d, h, mi, se = (int(x) if x else 0 for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + se
+
+
+def parse_ps(text):
+    """`ps -o pid=,ppid=,pcpu=,etime=,command=` text -> {pid: {pid, ppid, cpu, age, cmd}}. Unparseable rows are skipped."""
+    procs = {}
+    for line in str(text or "").splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        try:
+            cpu = float(parts[2])
+        except ValueError:
+            continue
+        age = parse_etime(parts[3])
+        if age is None:
+            continue
+        procs[int(parts[0])] = {"pid": int(parts[0]), "ppid": int(parts[1]), "cpu": cpu, "age": age, "cmd": parts[4]}
+    return procs
+
+
+def _children(procs):
+    kids = {}
+    for p in procs.values():
+        kids.setdefault(p["ppid"], []).append(p["pid"])
+    return kids
+
+
+def _subtree(kids, root):
+    out, stack, seen = [], [root], set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append(pid)
+        stack.extend(kids.get(pid, ()))
+    return out
+
+
+def tool_command(cmd):
+    """The user command a Bash-tool shell evals (`... eval '<cmd>' ...`), else the tail of the command line."""
+    m = _EVAL_RE.search(str(cmd or ""))
+    text = m.group(1).replace("'\\''", "'").replace("'\"'\"'", "'") if m else str(cmd or "")
+    return one_line(text)[:120]
+
+
+def background_shells(procs, pane_pid):
+    """Pure -> the Bash-tool shells of the Claude process under pane_pid, each {pid, cmd, age, cpu, youngest, count}:
+    age = the shell's own age, cpu = the summed %CPU of its whole subtree, youngest = the age of the youngest process in
+    it (a new descendant resets it). [] when the pane runs no claude or claude runs no tool shell. Only DIRECT children
+    of claude that carry the tool-shell marker count, so MCP servers (also claude's children) are never judged."""
+    if pane_pid not in procs:
+        return []
+    kids = _children(procs)
+    claudes = [p for p in _subtree(kids, pane_pid) if cpp.is_claude(procs[p]["cmd"])]
+    out = []
+    for c in claudes:
+        for sp in kids.get(c, ()):
+            if not cpp.is_tool_shell(procs[sp]["cmd"]):
+                continue
+            tree = [procs[p] for p in _subtree(kids, sp)]
+            out.append({"pid": sp, "cmd": tool_command(procs[sp]["cmd"]), "age": procs[sp]["age"],
+                        "cpu": round(sum(p["cpu"] for p in tree), 1), "youngest": min(p["age"] for p in tree),
+                        "count": len(tree)})
+    return sorted(out, key=lambda r: r["pid"])
+
+
+def _single_pane(rows, session, window):
+    """The ONE (command, pane_id, pane_pid) of the window named exactly `window`, or None (absent, several, no id)."""
+    hits = [r for r in (rows or []) if r[0] == session and r[1] == window]
+    if len(hits) != 1 or not hits[0][3]:
+        return None
+    r = hits[0]
+    return r[2], r[3], (r[4] if len(r) > 4 else None)
+
+
+def gather_probe(ctx, g, states, changed):
+    """XACA-1990-002, READ-ONLY -> g["probe"] = {item: {pane, cls, line, shells}}. Per in-flight item (PROBE_STATES) not in
+    `changed` (the caller passes items that transitioned this poll into a non-STALLED state), whose window holds exactly
+    one pane running a non-shell command: ONE capture-pane of that pane. ONE `ps` per poll, and only when an item is
+    STALLED (only a stall needs the process tree). shells is None when ps was not read or failed. Every failure is a
+    warning and a missing row (no verdict), never a crash. Nothing is typed, killed or written."""
+    probe = {}
+    g["probe"] = probe
+    rows, team = g.get("pane_rows"), g.get("team")
+    if not getattr(ctx, "pane_probe", False) or rows is None or not team:
+        return probe
+    procs = None
+    for iid in sorted(states):
+        st = (states.get(iid) or {}).get("state")
+        term = (g.get("terminals") or {}).get(iid)
+        if st not in PROBE_STATES or iid in changed or not term:
+            continue
+        one = _single_pane(rows, "%s-%s" % (team, term), iid)
+        if one is None or ostate._norm_command(one[0]) in ostate.SHELL_COMMANDS:
+            continue
+        _cmd, pane, pane_pid = one
+        try:
+            tail = ctx.tmux_capture(pane)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable pane is no evidence of anything
+            ctx.warn("probe: cannot capture %s of %s (%s)" % (pane, iid, one_line(exc)[:200]))
+            continue
+        cls, line = cpp.classify_tail(tail)
+        shells = None
+        if st == "STALLED" and pane_pid is not None:
+            if procs is None:
+                try:
+                    procs = parse_ps(ctx.ps())
+                except Exception as exc:  # noqa: BLE001
+                    ctx.warn("probe: cannot read the process table (%s); hung/busy background not judged" % (
+                        one_line(exc)[:200]))
+                    procs = {}
+            shells = background_shells(procs, pane_pid) if procs else None
+        probe[iid] = {"pane": pane, "cls": cls, "line": line, "shells": shells}
+    return probe
+
+
+def probe_assess(row, hung_seconds, busy_max_seconds=None):
+    """XACA-1990-003, pure -> ("busy", active shells) | ("hung", [the hung shell]) | ("overdue", [the overdue shell]) |
+    (None, []) for a probe row's shells.
+    A shell is LIVE when its subtree uses CPU or holds a process younger than hung_seconds (a new descendant). A live shell
+    whose own age is under busy_max_seconds is ACTIVE: any active shell makes the item BUSY_BACKGROUND (its ITEM_STALLED is
+    muted). The ceiling bounds the mute: a polling loop that spawns a fresh `sleep` every few seconds, a CPU-ticking
+    `tail -f` or a forgotten server is live forever, so past busy_max_seconds it is OVERDUE and ITEM_STALLED fires again
+    (review of PR #1493). Otherwise a shell whose youngest process is at least hung_seconds old at 0% CPU is HUNG. HUNG
+    wins over OVERDUE (it names the stuck command); the oldest shell of the winning class is reported.
+    busy_max_seconds None = no ceiling (callers always pass the resolved threshold)."""
+    shells = (row or {}).get("shells")
+    if not shells:
+        return None, []
+    live = [s for s in shells if s["cpu"] > 0 or s["youngest"] < hung_seconds]
+    active = [s for s in live if busy_max_seconds is None or s["age"] < busy_max_seconds]
+    if active:
+        return "busy", active
+    oldest = lambda xs: [max(xs, key=lambda s: (s["age"], -s["pid"]))]  # noqa: E731
+    hung = [s for s in shells if s["cpu"] <= 0 and s["youngest"] >= hung_seconds]
+    if hung:
+        return "hung", oldest(hung)
+    if live:
+        return "overdue", oldest(live)
+    return None, []
+
+
+def probe_conditions(g, th, add, states):
+    """XACA-1990-003, pure given g["probe"]: ITEM_AT_PROMPT for every probed pane showing a dialog. For a STALLED item:
+    ITEM_HUNG_BACKGROUND when a Bash-tool shell is hung, and g["busy_background"][item] when one is active (build_conditions
+    then drops that item's ITEM_STALLED). A live shell older than busy_max_seconds is NOT muted: it lands in
+    g["busy_overdue"][item] and build_conditions quotes it in the ITEM_STALLED detail. -> set of items whose ITEM_STALLED
+    is replaced or muted."""
+    muted, busy, overdue = set(), {}, {}
+    g["busy_background"] = busy
+    g["busy_overdue"] = overdue
+    for iid, row in sorted((g.get("probe") or {}).items()):
+        if row.get("cls") == "dialog":
+            line = row.get("line") or ""
+            add("ITEM_AT_PROMPT", iid, "pane=%s|dialog=%s" % (row.get("pane"), line),
+                "%s: pane %s shows a Claude Code dialog: %s; dialogs are human-only (kb-nudge refuses them): apply the "
+                "runbook S4 rule or ask the user to answer it in the pane" % (iid, row.get("pane"), line[:160]))
+        if (states.get(iid) or {}).get("state") != "STALLED":
+            continue
+        kind, what = probe_assess(row, th["hung_seconds"], th["busy_max_seconds"])
+        if kind == "busy":
+            busy[iid] = what
+            muted.add(iid)
+        elif kind == "overdue":
+            overdue[iid] = what[0]
+        elif kind == "hung":
+            muted.add(iid)
+            what = what[0]
+            add("ITEM_HUNG_BACKGROUND", iid, "pid=%s|cmd=%s" % (what["pid"], what["cmd"]),
+                "%s: background command hung: pid=%s cmd=%s age=%ds cpu=0%% no new process for %ds (limit %ds); ask the "
+                "user before killing it, then kb-nudge the worker (runbook S5)" % (
+                    iid, what["pid"], what["cmd"], what["age"], what["youngest"], th["hung_seconds"]))
+    return muted
+
+
 # ------------------------------------------------------------------ conditions
 def wave_of(orch):
     out = {}
@@ -961,6 +1203,9 @@ def build_conditions(orch, states, g, events, th):
         conds.append({"verdict": verdict, "item": item, "wave": waves.get(item, 10 ** 6),
                       "signature": "%s|%s|%s" % (verdict, item, evidence), "detail": one_line(detail)})
 
+    # XACA-1990: needs g["probe"] (gather_probe); absent = nothing probed. A STALLED item with a hung background shell
+    # gets ITEM_HUNG_BACKGROUND instead of ITEM_STALLED; one with an active shell (BUSY_BACKGROUND) gets neither.
+    muted = probe_conditions(g, th, add, states)
     for iid, res in sorted(states.items()):
         st, sig = res["state"], res["signals"]
         srow = orch["items"].get(iid) or {}
@@ -977,8 +1222,13 @@ def build_conditions(orch, states, g, events, th):
         elif st == "FAILED":
             add("ITEM_FAILED", iid, "pr=%s:%s:%s" % (sig.get("pr_number"), sig.get("pr_state"), res["detail"]),
                 "%s: %s" % (iid, res["detail"]))
-        elif st == "STALLED":
-            add("ITEM_STALLED", iid, "since=%s" % res["since"], "%s: %s" % (iid, res["detail"]))
+        elif st == "STALLED" and iid not in muted:
+            over = (g.get("busy_overdue") or {}).get(iid)
+            tail = "" if not over else (
+                "; background command still running past the %ds busy ceiling (not muted): pid=%s age=%ds cpu=%s%% "
+                "youngest=%ds cmd=%s" % (th["busy_max_seconds"], over["pid"], over["age"], over["cpu"], over["youngest"],
+                                         over["cmd"][:80]))
+            add("ITEM_STALLED", iid, "since=%s" % res["since"], "%s: %s%s" % (iid, res["detail"], tail))
         elif st == "UNKNOWN":
             # the summary was re-read after this poll's writes: a fresh UNKNOWN has age 0 and does not fire.
             since = srow.get("since") if srow.get("state") == "UNKNOWN" else None
@@ -1448,7 +1698,13 @@ def _poll(ctx, once, read_only):
         states = {i: dict(r, state=ow0.base_state(r["state"])) for i, r in lane_states.items()}
     else:
         gather_gates(ctx, g, states)     # XACA-1880-003: watch polls only (status / resume never pay the reviews calls)
+        # XACA-1990: only when ctx.pane_probe. A transition INTO STALLED is still probed: that is the very poll whose
+        # ITEM_STALLED a busy background command must mute.
+        gather_probe(ctx, g, states, {iid for iid, _o, new in changes if new != "STALLED"})
     conds = build_conditions(orch, states, g, events, th)
+    for iid, shells in sorted((g.get("busy_background") or {}).items()):
+        lines.append("BUSY_BACKGROUND %s: ITEM_STALLED muted, active background command(s): %s" % (iid, "; ".join(
+            "pid=%s cpu=%s%% youngest=%ds cmd=%s" % (s["pid"], s["cpu"], s["youngest"], s["cmd"][:60]) for s in shells)))
     if ctx.tokens_interval is not None:
         tokens, budgets = token_step(ctx, board_file, kdir, board, run, orch, events, g, changes, read_only)
         tok_conds = token_conditions(tokens, budgets, orch)
@@ -1832,6 +2088,8 @@ def build_parser():
         p.add_argument("--stall-seconds")
         p.add_argument("--dispatch-seconds")
         p.add_argument("--gate-stale-seconds")
+        p.add_argument("--hung-seconds")
+        p.add_argument("--busy-max-seconds")
         p.add_argument("--board")
         p.add_argument("--kanban-dir")
         p.add_argument("--repo")
@@ -1866,7 +2124,7 @@ def build_parser():
 
 
 USAGE_TEXT = ("usage: kb-release-orchestrate watch <REL-ID> [--run RUN] [--once] [--interval S] [--timeout S] [--repeat-after S] "
-              "[--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--board FILE] [--kanban-dir DIR] [--repo owner/repo]\n"
+              "[--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--hung-seconds N] [--busy-max-seconds N] [--board FILE] [--kanban-dir DIR] [--repo owner/repo]\n"
               "       kb-release-orchestrate status <REL-ID> [--json] [--tokens] [--run RUN] [same input flags]\n"
               "       kb-release-orchestrate resume <REL-ID> [--coordinator team:terminal] [--json] [--dry-run] [same input flags]\n"
               "         (resume exit: 0 RESUMED, 4 NO_ACTIVE_RUN, 2 usage / corrupt ledger)\n"
@@ -1906,11 +2164,15 @@ def main(argv=None, **overrides):
             cli["dispatch_seconds"] = args.dispatch_seconds
         if args.gate_stale_seconds is not None:
             cli["gate_stale_seconds"] = args.gate_stale_seconds
+        if args.hung_seconds is not None:
+            cli["hung_seconds"] = args.hung_seconds
+        if args.busy_max_seconds is not None:
+            cli["busy_max_seconds"] = args.busy_max_seconds
         kw = dict(run=args.run, board=args.board, kanban_dir=args.kanban_dir, repo=args.repo, cli_thresholds=cli)
         if args.cmd == "watch":
             kw.update(interval=_num("--interval", args.interval), timeout=_num("--timeout", args.timeout),
                       repeat_after=_num("--repeat-after", args.repeat_after),
-                      tokens_interval=_num("--tokens-interval", args.tokens_interval))
+                      tokens_interval=_num("--tokens-interval", args.tokens_interval), pane_probe=True)
         kw.update(projects_dir=args.projects_dir, worktrees_root=args.worktrees_root)
         kw.update({k: v for k, v in overrides.items() if k != "out"})
         ctx = Ctx(args.release, out=out, **kw)

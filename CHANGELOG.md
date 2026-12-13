@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1990 orchestrator monitor pane/process probe (ITEM_AT_PROMPT, ITEM_HUNG_BACKGROUND, BUSY_BACKGROUND)
+- Tap files updated in this publish: `share/kanban-hooks/claude_pane_patterns.py`,`share/kanban-hooks/orchestrator_monitor.py` `share/kanban-hooks/orchestrator_state.py`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1604 mirror claude-hooks/damage-control to the tap template
 - Tap files updated in this publish: `share/templates/claude/hooks/damage-control/_kanban_auth.py`,`share/templates/claude/hooks/damage-control/bash-tool-damage-control.py` `share/templates/claude/hooks/damage-control/edit-tool-damage-control.py`,`share/templates/claude/hooks/damage-control/patterns.yaml` `share/templates/claude/hooks/damage-control/test-damage-control.py`,`share/templates/claude/hooks/damage-control/test-kanban-auth.py` `share/templates/claude/hooks/damage-control/write-tool-damage-control.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1595 kb-merge ignores a cancelled check run a newer pass supersedes
