@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1991 kb-release-orchestrate park/add for live runs
+- Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`,`share/kanban-hooks/release_orchestrator.py` `share/lcars-ui/index.html`,`share/lcars-ui/js/lcars.js` `share/lcars-ui/tests/test-xaca-1549-orchestration-panel.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1990 orchestrator monitor pane/process probe (ITEM_AT_PROMPT, ITEM_HUNG_BACKGROUND, BUSY_BACKGROUND)
 - Tap files updated in this publish: `share/kanban-hooks/claude_pane_patterns.py`,`share/kanban-hooks/orchestrator_monitor.py` `share/kanban-hooks/orchestrator_state.py`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1604 mirror claude-hooks/damage-control to the tap template

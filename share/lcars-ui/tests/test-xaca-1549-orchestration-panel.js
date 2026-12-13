@@ -350,6 +350,9 @@ const KIND_CASES = {
     plan_lane: [{ item: 'XACA-7', action: 'failed', reason: 'no access' }, ['item=XACA-7', 'action=failed', 'reason=no access']],
     // XACA-1914 track_item: a late (dispatched, unplanned) item joined the run
     track: [{ item: 'XACA-7', terminal: 'engineering', reason: 'late' }, ['item=XACA-7', 'terminal=engineering', 'reason=late']],
+    // XACA-1991 park_item / add_items: lead edits of a live run
+    park: [{ item: 'XACA-7', from: 'STALLED', reason: 'lead parked it', wave: 2, lane: 1 }, ['item=XACA-7', 'from=STALLED', 'wave=2', 'lane=1', 'reason=lead parked it']],
+    add: [{ item: 'XACA-7', wave: 3, planHash: '0123456789abcdef', terminal: 'engineering', newWave: true }, ['item=XACA-7', 'wave=3', 'terminal=engineering', 'planHash=0123456789abcdef', 'newWave=true']],
     // orchestrator_monitor MODEL_MISMATCH: fields {item, expected, observed (list)} + the ledger's own signature
     model_mismatch: [{ item: 'XACA-7', expected: 'claude-fable-5-2', observed: ['claude-a', 'claude-b'], signature: 'sig' }, ['item=XACA-7', 'expected=claude-fable-5-2', 'observed=claude-a, claude-b']],
     // TOKEN_BUDGET: {scope, item, used, limit}; flagged in text
@@ -369,6 +372,12 @@ for (const kind of pyKinds) {
     for (const w of wants) truthy('event kind ' + kind + ' shows ' + w, h.indexOf(escHtmlText(w)) !== -1);
     truthy('event kind ' + kind + ' never dumps [object Object]', h.indexOf('[object') === -1);
 }
+// PR #1496 [UX] 015: an add that opened a new wave must read differently from one that joined an existing wave
+const addRow = (nw) => sandbox.orchEventsHtml([{ ts: 't', run: 'RUN-1', kind: 'add', item: 'X-1', wave: 2, newWave: nw }], 1);
+truthy('add newWave=true is shown', addRow(true).indexOf('newWave=true') !== -1);
+truthy('add newWave=false is shown', addRow(false).indexOf('newWave=false') !== -1);
+truthy('add without newWave shows neither', addRow(undefined).indexOf('newWave=') === -1);
+truthy('add new-wave vs joined-wave render differently', addRow(true) !== addRow(false));
 // dispatch outcomes must be distinguishable (PR #1344 review round 2: DISPATCH_FAILED rendered as DISPATCHED)
 const dispatchRow = (outcome, reason) => sandbox.orchEventsHtml([{ ts: 't', run: 'RUN-1', kind: 'dispatch', item: 'X-1',
     dispatch: { item: 'X-1', terminal: 'eng', model: 'sonnet', run: 'RUN-1', outcome: outcome, reason: reason, observed: {}, ts: 't' } }], 1);

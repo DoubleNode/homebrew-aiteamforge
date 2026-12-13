@@ -16,6 +16,8 @@ the ONLY part of this module that writes, and it is the shell-out boundary for b
                                             XACA-1786): one entry per dispatch slot, see LANES below
   hook_append                               kb-ask / kb-answer / kb-dispatch hook: no-op unless the item carries
                                             orchestration.runId (a flat k=v `dispatch` event is nested for the caller)
+  park_item / add_placement / add_items     XACA-1991: drop an item from a LIVE run without cancelling it (park), or
+                                            place release items into it after start (add, plan-hash approved); see PARK / ADD
   track_item                                XACA-1914: add a LATE item (dispatched with --run, never planned) to the run's
                                             items ledger + lateItems, with a `track` event (CLI: track-item)
   write_tokens                              release.orchestration.tokens (XACA-1808), under the board lock
@@ -446,6 +448,9 @@ PHASE_WAVE0 = "wave0"
 # XACA-1914: a LATE item entered the run's items ledger {item, terminal, reason: "late"}: kb-dispatch confirmed a --run
 # dispatch of an item the run's plan did not schedule (track_item). rehydrate ignores it (the dispatch event is the record).
 KIND_TRACK = "track"
+# XACA-1991: a lead edit of a LIVE run. park {item, from, reason, lane?}: the item left the run without being cancelled
+# (park_item); add {item, wave, planHash, terminal, newWave}: an item joined the run's waves after start (add_items).
+KIND_PARK, KIND_ADD = "park", "add"
 # kind -> fields that must be present (fail closed: an event the summariser cannot attribute is refused at write time).
 LEDGER_KINDS = {
     KIND_RUN_START: (), KIND_DISPATCH: ("item", "dispatch"), KIND_STATE: ("item", "from", "to"),
@@ -456,6 +461,8 @@ LEDGER_KINDS = {
     KIND_NUDGE: ("item", "text", "actor", "pane"),
     KIND_PLAN_LANE: ("item", "action"),
     KIND_TRACK: ("item",),
+    KIND_PARK: ("item", "reason"),
+    KIND_ADD: ("item", "wave", "planHash"),
 }
 _RESERVED_FIELDS = ("ts", "run", "kind")
 
@@ -632,7 +639,8 @@ def write_summary(board_file, release_id, mutate_fn, pass_board=False):
     be read/written, or anything mutate_fn raises RAISES here (update_board_safely itself only returns False, which would
     otherwise read as success). Keys mutate_fn does not touch, `lanes` included, are preserved. pass_board=True calls
     mutate_fn(orch, board) instead, so a predicate can read the board UNDER the same lock (XACA-1862-014); the board must
-    not be modified through it."""
+    not be modified through it, except by park_item / add_items (XACA-1991), whose item edits must land in the SAME
+    locked write as the summary edit (the board object passed in is the one written back)."""
     import kanban_utils
     box = {}
 
@@ -1014,6 +1022,352 @@ def track_item(board_file, kanban_dir, release_id, run_id, item_id, terminal=Non
 
     write_summary(board_file, release_id, _mut)
     return box["tracked"]
+
+
+# ---------------------------------------------------------------- PARK / ADD (XACA-1991)
+# Two lead edits of a LIVE (open, non-Wave-0) run. Both write the summary AND the board item in ONE locked write.
+#
+# PARK (S8: a stuck item held the wave gate, and only a protected-subitem --user-approved cancel could remove it).
+#   park_item moves items[ID] to parkedItems[ID] (+ parkedAt, reason, wave, lane), drops ID from every wave (the waves keep
+#   their numbers: an emptied wave stays as [] so wave_of / ledger wave numbers never shift), from every lane queue, from
+#   lateItems and from the contention pairs, and frees the lane it holds (a `lane` free event). The BOARD item goes back to
+#   status todo, loses its orchestration.runId stamp (kb-dispatch counts run-stamped open items against LANES_FULL) and
+#   gains parkedFrom {release, run, at, reason, state, wave, lane, orchestration}. Nothing is cancelled and no subitem is
+#   touched, so no protected-subitem override exists or is needed. The item keeps its releaseAssignment: it is still in
+#   the release, and a later run (or add) plans it again. Refused: not the active open run, a Wave 0 run, an untracked
+#   item, an item already DONE/CANCELLED (summary or board), an item missing from the board, a blank reason, and an item
+#   with a live worker window unless allow_live_window (park never stops a worker; stop it first).
+#
+# ADD (S9: items assigned to the release after start_run were invisible to the run unless dispatched with --run).
+#   add_placement (PURE) places the requested items into the run's waves from a fresh plan() of the release: each item goes
+#   into the EARLIEST wave at/after the current wave (the lowest wave holding a non-DONE/CANCELLED item; plan complete ->
+#   a new wave) where no live (non-terminal) wave-mate conflicts with it (plan contention, either direction), the wave has
+#   fewer than maxParallel live items, and every in-run blocker sits in an earlier wave; no such wave -> a new wave at the
+#   end. A tracked dependant must stay later than the item, else DEPENDANT_ORDER. Fail closed, all or nothing: any refused
+#   id (ALREADY_TRACKED, NOT_IN_RELEASE, ALREADY_TERMINAL, the plan's own refusal codes, BLOCKER_NOT_IN_RUN,
+#   DEPENDANT_ORDER, LATE_IN_FLIGHT: a blocker / dependant / contention tie to a live tracked item in NO wave, i.e. a
+#   XACA-1914 late item, which no wave number can order against) refuses the whole add. add_plan_hash is the XACA-1853-style approval hash of the placement AND its
+#   basis (the run's waves, tracked ids and maxParallel at plan time); add_items applies an approved placement under the
+#   lock, re-checking the hash and that the basis is unchanged (anything else = AddPlanMismatch: re-plan, re-approve).
+#   Applied: items[ID] = {terminal, state, since, added: true} (state DISPATCHING when the board shows the item already in
+#   flight for this run, i.e. in_progress/in_review and run-stamped or live-windowed, else QUEUED), the wave edit, the new
+#   contention pairs, addedItems, one `add` ledger event per item, and the LANE: an in-flight item takes the lowest free
+#   lane (a `lane` assign event), a queued one joins the shortest lane queue. A previously parked item is un-parked
+#   (parkedItems[ID] and the board's parkedFrom are dropped).
+ADD_HASH_VERSION = 1
+ADD_HASH_LEN = 16        # same width as the XACA-1853 PLAN-HASH: typed back by a human, not a security boundary
+DONE_STATES = ("DONE", "CANCELLED")
+IN_FLIGHT_STATUSES = ("in_progress", "in_review")
+# item.orchestration fields that belong to one run's dispatch: add drops another run's copies before stamping its own
+RUN_SCOPED_STAMP_KEYS = ("runId", "phase", "claim", "coordinator", "dispatchedAt")
+ALREADY_TRACKED = "ALREADY_TRACKED"
+NOT_IN_RELEASE = "NOT_IN_RELEASE"
+BLOCKER_NOT_IN_RUN = "BLOCKER_NOT_IN_RUN"
+DEPENDANT_ORDER = "DEPENDANT_ORDER"
+LATE_IN_FLIGHT = "LATE_IN_FLIGHT"     # blocker / dependant / contention tie to a live tracked item that sits in no wave
+
+
+class AddPlanMismatch(LedgerError):
+    """add_items: the approved hash is not the placement's, or the run changed since the placement was computed."""
+
+
+def _board_item(board, item_id):
+    for it in (board or {}).get("backlog") or []:
+        if isinstance(it, dict) and it.get("id") == item_id:
+            return it
+    return None
+
+
+def _refuse_wave0(orch, run_id, why):
+    if isinstance(orch, dict) and orch.get("phase") == PHASE_WAVE0:
+        raise LedgerError("run %s is a Wave 0 run; %s" % (run_id, why))
+
+
+def _wave_lists(orch):
+    """The summary's waves as lists (a malformed wave reads as an empty one, so wave numbers never shift)."""
+    return [list(w) if isinstance(w, list) else [] for w in orch.get("waves") or []]
+
+
+def _in_flight_for_run(item, board, run_id):
+    """The board shows `item` being worked for this run: in_progress/in_review AND (stamped for run_id OR a live window)."""
+    if not isinstance(item, dict) or ostate.resolve_item_status(item) not in IN_FLIGHT_STATUSES:
+        return False
+    o = item.get("orchestration")
+    return (isinstance(o, dict) and o.get("runId") == run_id) or has_live_window(item.get("id"), board)
+
+
+def park_item(board_file, kanban_dir, release_id, run_id, item_id, reason, now=None, allow_live_window=False):
+    """Park item_id out of the live run (see PARK above). Returns {"item", "from", "wave", "lane"}. Raises LedgerError."""
+    if not isinstance(item_id, str) or not item_id:
+        raise LedgerError("park needs an item id")
+    if not isinstance(reason, str) or not reason.strip():
+        raise LedgerError("park needs a non-blank --reason (it is stamped on the item and the ledger)")
+    reason = reason.strip()
+    ts = _ts(now)
+    box = {}
+
+    def _mut(orch, board):
+        _active_run_check(orch, release_id, run_id)
+        _refuse_wave0(orch, run_id, "planning lanes are not parked")
+        items = orch.get("items")
+        if not isinstance(items, dict) or not isinstance(items.get(item_id), dict):
+            parked = orch.get("parkedItems")
+            if isinstance(parked, dict) and item_id in parked:
+                raise LedgerError("item %s is already parked from run %s" % (item_id, run_id))
+            raise LedgerError("item %s is not tracked by run %s" % (item_id, run_id))
+        row = items[item_id]
+        prev = row.get("state")
+        if prev in DONE_STATES:
+            raise LedgerError("item %s is already %s in run %s; nothing to park" % (item_id, prev, run_id))
+        it = _board_item(board, item_id)
+        if it is None:
+            raise LedgerError("item %s is not on the board; not parking a record nobody can find" % item_id)
+        status = ostate.resolve_item_status(it)
+        if status in TERMINAL_STATUSES:
+            raise LedgerError("item %s is %s on the board; nothing to park" % (item_id, status))
+        if not allow_live_window and has_live_window(item_id, board):
+            raise LedgerError("item %s has a live worker window; park does not stop workers: stop it first, or pass "
+                              "--allow-live-window" % item_id)
+        waves = _wave_lists(orch)
+        wave_no = next((n for n, w in enumerate(waves, 1) if item_id in w), None)
+        orch["waves"] = [[i for i in w if i != item_id] for w in waves]
+        lane_no = None
+        lanes = orch.get("lanes")
+        if isinstance(lanes, list):
+            entry = _find_lane(lanes, item_id)
+            if entry is not None:
+                lane_no = entry.get("lane")
+                entry["current"] = None
+                entry["since"] = ts
+                ledger_append(kanban_dir, run_id, KIND_LANE, now=now, item=item_id, lane=lane_no, action="free")
+            for e in lanes:
+                if isinstance(e, dict) and isinstance(e.get("queue"), list):
+                    e["queue"] = [q for q in e["queue"] if q != item_id]
+        if isinstance(orch.get("lateItems"), list):
+            orch["lateItems"] = [x for x in orch["lateItems"] if x != item_id]
+        if isinstance(orch.get("contention"), list):
+            orch["contention"] = [c for c in orch["contention"]
+                                  if not (isinstance(c, dict) and item_id in (c.get("a"), c.get("b")))]
+        ledger_append(kanban_dir, run_id, KIND_PARK, now=now, item=item_id, reason=reason, wave=wave_no, lane=lane_no,
+                      **{"from": prev})
+        parked = orch.get("parkedItems") if isinstance(orch.get("parkedItems"), dict) else {}
+        parked[item_id] = dict(row, parkedAt=ts, reason=reason, wave=wave_no, lane=lane_no)
+        orch["parkedItems"] = parked
+        del items[item_id]
+        stamp = it.pop("orchestration", None)
+        it["status"] = "todo"
+        it["parkedFrom"] = {"release": release_id, "run": run_id, "at": ts, "reason": reason, "state": prev,
+                            "wave": wave_no, "lane": lane_no, "orchestration": stamp}
+        box.update({"item": item_id, "from": prev, "wave": wave_no, "lane": lane_no})
+
+    write_summary(board_file, release_id, _mut, pass_board=True)
+    return box
+
+
+def add_placement(orch, plan_, item_ids, run_id, blocked_by=None):
+    """PURE (see ADD above). orch = the run summary, plan_ = a fresh plan() of the release, blocked_by = {id: [blocker ids]}
+    for the release's board items. -> {"run", "basis", "currentWave", "placements": [{id, wave, newWave, terminal, title}],
+    "waves", "contention", "refused": [{id, code, text}]}. A non-empty `refused` means the add must not be applied."""
+    if not isinstance(orch, dict) or orch.get("phase") == PHASE_WAVE0:
+        raise LedgerError("run %s is a Wave 0 run (or has no summary); items are not added to it" % run_id)
+    items = orch.get("items") if isinstance(orch.get("items"), dict) else {}
+    mp = orch.get("maxParallel")
+    if isinstance(mp, bool) or not isinstance(mp, int) or mp < 1:
+        raise LedgerError("run %s summary maxParallel is invalid: %r" % (run_id, mp))
+    blocked_by = blocked_by or {}
+    base_waves = _wave_lists(orch)
+    waves = [list(w) for w in base_waves]
+    sched, order_of = {}, {}
+    for n, w in enumerate(plan_.get("waves") or [], 1):
+        for pos, row in enumerate((w or {}).get("items") or []):
+            if isinstance(row, dict) and row.get("id"):
+                sched[row["id"]] = row
+                order_of[row["id"]] = (n, pos)
+    plan_refused = {r.get("id"): r.get("reasons") or [] for r in plan_.get("refused") or [] if isinstance(r, dict)}
+    skipped = {s.get("id") for s in plan_.get("skipped") or [] if isinstance(s, dict)}
+    req = [i for i in dict.fromkeys(item_ids or []) if isinstance(i, str) and i]
+    if not req:
+        raise LedgerError("add needs at least one item id")
+    refused = []
+
+    def refuse(iid, code, text):
+        refused.append({"id": iid, "code": code, "text": text})
+
+    def is_refused(iid):
+        return any(r["id"] == iid for r in refused)
+
+    for iid in req:
+        if iid in items:
+            refuse(iid, ALREADY_TRACKED, "already tracked by run %s" % run_id)
+        elif iid in plan_refused:
+            for r in plan_refused[iid] or [{"code": "REFUSED", "text": "refused by the plan"}]:
+                refuse(iid, r.get("code"), r.get("text"))
+        elif iid in skipped:
+            refuse(iid, ALREADY_TERMINAL, "already completed or cancelled")
+        elif iid not in sched:
+            refuse(iid, NOT_IN_RELEASE, "not a member of the release (or not on its board)")
+
+    def done(i):
+        return (items.get(i) or {}).get("state") in DONE_STATES     # an item being added is never done
+
+    current = next((n for n, w in enumerate(waves, 1) if any(not done(i) for i in w)), len(waves) + 1)
+    conflicts = {}
+    for c in plan_.get("contention") or []:
+        if isinstance(c, dict) and c.get("a") and c.get("b"):
+            conflicts.setdefault(c["a"], set()).add(c["b"])
+            conflicts.setdefault(c["b"], set()).add(c["a"])
+    tracked_wave = {i: n for n, w in enumerate(base_waves, 1) for i in w}
+    # PR #1496 review: a tracked item in NO wave (a XACA-1914 late item) is gated by nothing, so no wave number can order
+    # an added item against it. While it is live, any blocker / dependant / contention tie to it refuses LATE_IN_FLIGHT.
+    late_live = {i for i in items if i not in tracked_wave and not done(i)}
+    placed, placements = {}, []
+    for iid in sorted((i for i in req if not is_refused(i)), key=lambda i: (order_of[i], i)):
+        lo = current
+        for b in blocked_by.get(iid) or []:
+            if b in placed:
+                lo = max(lo, placed[b] + 1)
+            elif b in late_live:
+                refuse(iid, LATE_IN_FLIGHT, "blocked by %s, tracked late with no wave: wait until it finishes" % b)
+            elif b in tracked_wave and not done(b):
+                lo = max(lo, tracked_wave[b] + 1)
+            elif b in req and is_refused(b):
+                refuse(iid, BLOCKER_NOT_IN_RUN, "blocked by %s, which this add refuses" % b)
+            elif b in sched and b not in items and b not in req:
+                refuse(iid, BLOCKER_NOT_IN_RUN, "blocked by %s, which the run neither tracks nor is adding" % b)
+        for d in sorted(late_live):
+            if iid in (blocked_by.get(d) or []):
+                refuse(iid, LATE_IN_FLIGHT, "%s depends on it and is already running, tracked late with no wave" % d)
+            if d in conflicts.get(iid, ()):
+                refuse(iid, LATE_IN_FLIGHT, "contends with %s, tracked late with no wave: wait until it finishes" % d)
+        if is_refused(iid):
+            continue
+        hi = min([tracked_wave[d] - 1 for d, bs in blocked_by.items()
+                  if iid in (bs or []) and d in tracked_wave and not done(d)] or [10 ** 9])
+        w = lo
+        while w <= len(waves):
+            live = [i for i in waves[w - 1] if not done(i)]
+            if len(live) < mp and not any(j in conflicts.get(iid, ()) for j in live):
+                break
+            w += 1
+        if w > hi:
+            refuse(iid, DEPENDANT_ORDER, "would land in wave %d, but a tracked dependant runs in wave %d" % (w, hi + 1))
+            continue
+        new_wave = w > len(waves)
+        if new_wave:
+            waves.append([])
+        waves[w - 1].append(iid)
+        placed[iid] = w
+        row = sched[iid]
+        placements.append({"id": iid, "wave": w, "newWave": new_wave, "terminal": row.get("terminal"),
+                           "title": row.get("title")})
+    in_run = set(items) | set(placed)
+    pairs, seen = [], set()
+    for c in plan_.get("contention") or []:
+        if not (isinstance(c, dict) and c.get("a") and c.get("b")):
+            continue
+        a, b = c["a"], c["b"]
+        if (a in placed or b in placed) and a in in_run and b in in_run and frozenset((a, b)) not in seen:
+            seen.add(frozenset((a, b)))
+            pairs.append(dict(c))
+    return {"run": run_id, "basis": {"waves": base_waves, "items": sorted(items), "maxParallel": mp},
+            "currentWave": current, "placements": placements, "waves": waves, "contention": pairs,
+            "refused": sorted(refused, key=lambda r: (r["id"], r["code"] or ""))}
+
+
+def add_plan_hash(placement):
+    """The approval hash of an add placement: sha256 over the sorted, separator-free canonical JSON, cut to ADD_HASH_LEN."""
+    import hashlib
+    canon = {"v": ADD_HASH_VERSION, "op": "add", "run": placement.get("run"), "basis": placement.get("basis"),
+             "placements": [{k: p.get(k) for k in ("id", "wave", "newWave", "terminal")}
+                            for p in placement.get("placements") or []],
+             "contention": sorted(sorted((c.get("a"), c.get("b"))) for c in placement.get("contention") or []),
+             "refused": [[r.get("id"), r.get("code")] for r in placement.get("refused") or []]}
+    blob = json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:ADD_HASH_LEN]
+
+
+def add_items(board_file, kanban_dir, release_id, run_id, placement, approved_hash, now=None):
+    """Apply an approved add placement (see ADD above). Returns [{id, wave, state, lane, queue}]. Raises AddPlanMismatch
+    (hash or basis drift) or LedgerError (refusals, not the active open run, Wave 0)."""
+    if placement.get("refused"):
+        raise LedgerError("the placement has refusals; nothing is added: %s" % "; ".join(
+            "%s %s" % (r["id"], r["code"]) for r in placement["refused"]))
+    if not placement.get("placements"):
+        raise LedgerError("the placement adds nothing")
+    want = add_plan_hash(placement)
+    if not isinstance(approved_hash, str) or approved_hash.strip().lower() != want:
+        raise AddPlanMismatch("approved hash %r does not match this placement (%s): re-run --plan-only and approve the "
+                              "new hash" % (approved_hash, want))
+    ts = _ts(now)
+    out = []
+
+    def _mut(orch, board):
+        _active_run_check(orch, release_id, run_id)
+        _refuse_wave0(orch, run_id, "items are not added to it")
+        items = orch.get("items")
+        if not isinstance(items, dict):
+            raise LedgerError("run %s has no items record; not adding to it" % run_id)
+        basis = placement.get("basis") or {}
+        if (_wave_lists(orch) != basis.get("waves") or sorted(items) != basis.get("items")
+                or orch.get("maxParallel") != basis.get("maxParallel")):
+            raise AddPlanMismatch("run %s changed since the add was planned (waves, tracked items or maxParallel): re-run "
+                                  "--plan-only and approve the new hash" % run_id)
+        mp = orch["maxParallel"]
+        lanes = orch.get("lanes")
+        if not (isinstance(lanes, list) and lanes):
+            lanes = _init_lanes([], [], mp, orch.get("startedAt") or ts)
+        orch["lanes"] = lanes
+        orch["waves"] = [list(w) for w in placement["waves"]]
+        cont = orch.get("contention")
+        if isinstance(cont, list):     # a summary with no contention stays missing: the monitor then fails closed
+            have = {frozenset((c.get("a"), c.get("b"))) for c in cont if isinstance(c, dict)}
+            cont.extend(dict(c) for c in placement.get("contention") or [] if frozenset((c["a"], c["b"])) not in have)
+        parked = orch.get("parkedItems") if isinstance(orch.get("parkedItems"), dict) else None
+        added = orch.get("addedItems") if isinstance(orch.get("addedItems"), list) else []
+        for p in placement["placements"]:
+            iid = p["id"]
+            it = _board_item(board, iid)
+            state = "DISPATCHING" if _in_flight_for_run(it, board, run_id) else "QUEUED"
+            ledger_append(kanban_dir, run_id, KIND_ADD, now=now, item=iid, wave=p["wave"], planHash=want,
+                          terminal=p.get("terminal"), newWave=p.get("newWave"))
+            items[iid] = {"terminal": p.get("terminal"), "state": state, "since": ts, "added": True}
+            lane_no, queue_no = None, None
+            by_no = sorted(((_lane_no(e, i), e) for i, e in enumerate(lanes) if isinstance(e, dict)), key=lambda t: t[0])
+            if state == "DISPATCHING" and isinstance(it, dict):
+                # PR #1496 advisory 012: an item running only on a live window carries no run stamp, so kb-dispatch's
+                # run-stamped LANES_FULL count would miss it; stamp it as kb-dispatch's new-dispatch branch does
+                # (finding 014): no other run's phase (wave0 would make the monitor disown it), claim, coordinator or
+                # dispatchedAt (token attribution would count the other run's sessions) survives. A same-run stamp
+                # is left untouched.
+                ostamp = it.get("orchestration") if isinstance(it.get("orchestration"), dict) else {}
+                if ostamp.get("runId") != run_id:
+                    fresh = {k: v for k, v in ostamp.items() if k not in RUN_SCOPED_STAMP_KEYS}
+                    fresh.update(runId=run_id, dispatchedAt=ts)
+                    if orch.get("coordinator"):
+                        fresh["coordinator"] = orch["coordinator"]
+                    it["orchestration"] = fresh
+            if state == "DISPATCHING":
+                free = [(n, e) for n, e in by_no if not _lane_is_open(e) and n <= mp]
+                if free:
+                    lane_no, entry = free[0]
+                    entry["current"] = {"id": iid, "status": state, "stage": _stage_of(state), "prNumber": None}
+                    entry["since"] = ts
+                    ledger_append(kanban_dir, run_id, KIND_LANE, now=now, item=iid, lane=lane_no, action="assign")
+            else:
+                cands = [(len(e.get("queue") or []), n, e) for n, e in by_no if n <= mp]
+                if cands:
+                    _qlen, queue_no, entry = min(cands, key=lambda t: (t[0], t[1]))
+                    entry["queue"] = list(entry.get("queue") or []) + [iid]
+            if parked is not None:
+                parked.pop(iid, None)
+            if isinstance(it, dict):
+                it.pop("parkedFrom", None)
+            added = [x for x in added if x != iid] + [iid]
+            out.append({"id": iid, "wave": p["wave"], "state": state, "lane": lane_no, "queue": queue_no})
+        orch["addedItems"] = added
+
+    write_summary(board_file, release_id, _mut, pass_board=True)
+    return out
 
 
 def close_run(board_file, kanban_dir, release_id, run_id, outcome="complete", detail=None, now=None):

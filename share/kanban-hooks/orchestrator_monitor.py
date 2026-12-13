@@ -223,6 +223,8 @@ EXIT = {
     "SLOT_FREE": 10, "QUESTION_PENDING": 11, "ITEM_STALLED": 12, "ITEM_CRASHED": 13, "ITEM_FAILED": 14,
     "DISPATCH_FAILED": 15, "TOKEN_BUDGET": 16, "MODEL_MISMATCH": 17, "GATE_STALE": 18, "ITEM_AT_PROMPT": 19,
     "ITEM_HUNG_BACKGROUND": 20, "TIMEOUT": 31, "WAVE0_DONE": 0,
+    # XACA-1991 park / add (lead edits of a live run; never emitted by watch)
+    "PARKED": 0, "ADD_PLAN": 0, "ADDED": 0, "REFUSED": 5, "PLAN_HASH_MISMATCH": 6,
 }
 PRIORITY = ("QUESTION_PENDING", "ITEM_AT_PROMPT", "ITEM_CRASHED", "ITEM_FAILED", "DISPATCH_FAILED", "ITEM_HUNG_BACKGROUND",
             "ITEM_STALLED", "GATE_STALE", "MODEL_MISMATCH", "TOKEN_BUDGET", "SLOT_FREE", "ALL_DONE", "WAVE0_DONE")
@@ -663,8 +665,8 @@ def active_orch(ctx, rel):
         raise UsageError("no active run for %s" % ctx.release_id)
     if ctx.run and ctx.run != rid:
         raise UsageError("--run %s is not the active run of %s (active: %s)" % (ctx.run, ctx.release_id, rid))
-    if not isinstance(orch.get("items"), dict) or not orch["items"]:
-        raise UsageError("run %s tracks no items" % rid)
+    if not isinstance(orch.get("items"), dict) or not (orch["items"] or orch.get("parkedItems")):
+        raise UsageError("run %s tracks no items" % rid)     # XACA-1991: every item parked is still a run (ALL_DONE closes it)
     return rid, orch
 
 
@@ -1691,8 +1693,15 @@ def _poll(ctx, once, read_only):
     board_file, kdir, board, run, orch, events = r["board_file"], r["kdir"], r["board"], r["run"], r["orch"], r["events"]
     g, states, lines, changes = r["g"], r["states"], r["lines"], r["changes"]
     lines.extend(lane_lines(orch))
+    lines.extend(parked_lines(orch))
     th = g["thresholds"]
     wave0 = ow0.is_wave0(orch)
+    # XACA-1991 (S9): a release member worked for this run that the run does not track holds ALL_DONE until it is added.
+    untracked = [] if wave0 else untracked_in_flight(board, r["rel"], ctx.release_id, run, orch)
+    if untracked:
+        lines.append("UNTRACKED IN FLIGHT: %s (release member(s) worked for this run but not tracked by it; ALL_DONE waits): "
+                     "kb-release-orchestrate add %s %s --plan-only" % (", ".join(untracked), ctx.release_id,
+                                                                      ",".join(untracked)))
     lane_states = states
     if wave0:   # XACA-1873: verdicts and slots see a terminal planning lane as DONE; no PR, so no gate scan
         states = {i: dict(r, state=ow0.base_state(r["state"])) for i, r in lane_states.items()}
@@ -1719,6 +1728,9 @@ def _poll(ctx, once, read_only):
     if slot:
         conds.append(slot)
     done = all(r["state"] in ostate.TERMINAL_STATES for r in states.values())
+    held = done and bool(untracked)
+    if held:
+        done = False
     if done and wave0:
         conds = [c for c in conds if c["verdict"] not in TELEMETRY_VERDICTS]
         counts = {}
@@ -1732,8 +1744,10 @@ def _poll(ctx, once, read_only):
         # was already ledgered above (and is counted in the token_summary); it must not outrank ALL_DONE, which `--once` (never
         # suppressed) would otherwise mask forever, so the run would never close and the lead would never get the summary.
         conds = [c for c in conds if c["verdict"] not in TELEMETRY_VERDICTS]
+        n_parked = len(orch.get("parkedItems") or {})
         conds.append({"verdict": "ALL_DONE", "item": "-", "wave": 0, "signature": "ALL_DONE|-|-",
-                      "detail": "all %d tracked item(s) are DONE or CANCELLED" % len(states)})
+                      "detail": "all %d tracked item(s) are DONE or CANCELLED%s" % (
+                          len(states), "; %d parked (still todo in the release)" % n_parked if n_parked else "")})
     extra = {"states": lane_states, "slot": slot_res, "changes": changes}
     # XACA-1808-014: --once never suppresses EXCEPT the two warn-only verdicts, which are delivered once per signature per
     # repeat window even under --once (a permanent MODEL_MISMATCH would otherwise outrank SLOT_FREE forever).
@@ -1746,6 +1760,9 @@ def _poll(ctx, once, read_only):
         for r in states.values():
             counts[r["state"]] = counts.get(r["state"], 0) + 1
         why = "nothing actionable: " + " ".join("%s=%d" % kv for kv in sorted(counts.items()))
+        if held:
+            why = "ALL_DONE held: untracked in-flight release member(s) %s; add them (kb-release-orchestrate add %s %s " \
+                  "--plan-only) or wait until they finish; %s" % (", ".join(untracked), ctx.release_id, ",".join(untracked), why)
         n_sup = len(conds) - len(live)
         if n_sup:
             why += "; %d condition(s) suppressed (already escalated, repeat-after %ss)" % (n_sup, ctx.repeat_after)
@@ -1934,13 +1951,16 @@ def status(ctx, with_tokens=False):
         pr = g["prs"].get(iid)
         items[iid] = {"wave": waves.get(iid), "terminal": g["terminals"].get(iid), "summaryState": srow.get("state"),
                       "derivedState": states[iid]["state"], "detail": states[iid]["detail"], "since": srow.get("since"),
-                      "pr": pr, "pane": g["panes"].get(iid), "late": srow.get("late") is True}
+                      "pr": pr, "pane": g["panes"].get(iid), "added": srow.get("added") is True,
+                      "late": srow.get("late") is True}
     view = {"run": run, "release": ctx.release_id, "phase": orch.get("phase"), "startedAt": orch.get("startedAt"),
             "closedAt": orch.get("closedAt"),
             "coordinator": orch.get("coordinator"), "maxParallel": orch.get("maxParallel"), "waves": orch.get("waves"),
             "items": items, "lanes": ro.lanes_view(orch), "contentionStored": isinstance(orch.get("contention"), list),
             "thresholds": {"values": g["thresholds"], "sources": g["sources"]}, "now": ro._ts(g["now"]),
-            "ledgerError": ledger_error}
+            "ledgerError": ledger_error,
+            "parked": dict(orch.get("parkedItems") or {}) if isinstance(orch.get("parkedItems"), dict) else {},
+            "untrackedInFlight": [] if ow0.is_wave0(orch) else untracked_in_flight(board, rel, ctx.release_id, run, orch)}
     if with_tokens:
         try:
             view["tokens"] = otok.collect_run(ctx.release_id, orch, board.get("backlog") or [], events, run, ctx.projects_dir,
@@ -1964,11 +1984,16 @@ def format_status(view):
         prs = "-" if not pr else ("error: %s" % pr["error"] if "error" in pr else "#%s %s" % (pr.get("number"), pr.get("state")))
         L.append("  %s  terminal=%s  summary=%s  derived=%s  since=%s  pr=%s%s" % (
             iid, v["terminal"], v["summaryState"], v["derivedState"], v["since"], prs,
-            "  LATE (dispatched after the plan, no wave)" if v.get("late") else ""))
+            "  LATE (dispatched after the plan, no wave)" if v.get("late") else
+            "  ADDED (after the run started)" if v.get("added") else ""))
     for ln in view["lanes"]:
         cur = ln["current"]
         L.append("lane %s: %s; queue: %s" % (ln["lane"], (cur or {}).get("id") if isinstance(cur, dict) else "free",
                                               ", ".join(ln["queue"]) or "-"))
+    L.extend(parked_lines({"parkedItems": view.get("parked") or {}}))
+    if view.get("untrackedInFlight"):
+        L.append("UNTRACKED IN FLIGHT (holds ALL_DONE): %s; kb-release-orchestrate add %s %s --plan-only" % (
+            ", ".join(view["untrackedInFlight"]), view["release"], ",".join(view["untrackedInFlight"])))
     t = view["thresholds"]
     L.append("thresholds: " + ", ".join("%s=%s (%s)" % (k, t["values"][k], t["sources"][k]) for k in sorted(t["values"])))
     if view["ledgerError"]:
@@ -1979,6 +2004,152 @@ def format_status(view):
     elif isinstance(tk, dict):
         L.extend(otok.format_table(tk))
     return L
+
+
+# ------------------------------------------------------------------ park / add (XACA-1991)
+def untracked_in_flight(board, rel, release_id, run, orch):
+    """S9: release members the run does not track whose board shows them worked FOR THIS RUN (in_progress / in_review AND
+    stamped orchestration.runId == run or worked by a live activeWindows row; release_orchestrator._in_flight_for_run). A
+    stale in_progress member with neither (an S1 phantom, refused STALE_IN_PROGRESS at plan time) is not in flight, so it
+    never holds ALL_DONE. A parked item that someone starts working again counts: parking ends when work resumes."""
+    items = orch.get("items") if isinstance(orch.get("items"), dict) else {}
+    out = []
+    for it in (board or {}).get("backlog") or []:
+        iid = it.get("id") if isinstance(it, dict) else None
+        if not isinstance(iid, str) or iid in items or not ro.is_member(it, rel, release_id):
+            continue
+        if ro._in_flight_for_run(it, board, run):
+            out.append(iid)
+    return sorted(out)
+
+
+def parked_lines(orch):
+    parked = orch.get("parkedItems") if isinstance(orch.get("parkedItems"), dict) else {}
+    return ["parked: %s (was %s, wave %s, lane %s, at %s): %s" % (
+        iid, (r or {}).get("state"), (r or {}).get("wave"), (r or {}).get("lane"), (r or {}).get("parkedAt"),
+        (r or {}).get("reason")) for iid, r in sorted(parked.items())]
+
+
+def _open_run(ctx, rel):
+    """-> run id of the release's open run, or None (no active run). --run naming another run is a UsageError."""
+    orch = rel.get("orchestration")
+    rid = orch.get("activeRunId") if isinstance(orch, dict) else None
+    if not rid or orch.get("closedAt"):
+        return None
+    if ctx.run and ctx.run != rid:
+        raise UsageError("--run %s is not the active run of %s (active: %s)" % (ctx.run, ctx.release_id, rid))
+    return rid
+
+
+def park_cmd(ctx, item, reason, allow_live_window=False):
+    """kb-release-orchestrate park: release_orchestrator.park_item on the open run. -> Result (PARKED / REFUSED /
+    NO_ACTIVE_RUN / USAGE)."""
+    try:
+        board_file, kdir, _board, rel = locate_release(ctx)
+        run = _open_run(ctx, rel)
+    except UsageError as exc:
+        return Result("USAGE", ctx.run, item, str(exc))
+    if run is None:
+        return Result("NO_ACTIVE_RUN", None, item, "no active run for %s: nothing to park %s from" % (ctx.release_id, item))
+    try:
+        res = ro.park_item(board_file, kdir, ctx.release_id, run, item, reason, now=ctx.clock(),
+                           allow_live_window=allow_live_window)
+    except ro.LedgerError as exc:
+        return Result("REFUSED", run, item, one_line(exc))
+    lines = ["parked %s out of run %s (was %s, wave %s, lane %s); the board item is todo with a parkedFrom stamp" % (
+        item, run, res.get("from"), res.get("wave"), res.get("lane") if res.get("lane") is not None else "-"),
+        "it no longer holds the wave gate or a lane; to bring it back: kb-release-orchestrate add %s %s --plan-only" % (
+            ctx.release_id, item)]
+    return Result("PARKED", run, item, "parked (was %s): %s" % (res.get("from"), reason.strip()), lines,
+                  {"park": res})
+
+
+def _terminals_for_add(ctx, kdir, board, rel, board_file, terminals_json=None, override=None):
+    if override is not None:
+        return override
+    if terminals_json:
+        data = _load_json(terminals_json)
+        terms = data.get("terminals") if isinstance(data, dict) else data
+        if not isinstance(terms, list):
+            raise UsageError("--terminals-json %s holds no terminals list" % terminals_json)
+        return terms
+    try:
+        return ro._terminals_from_helpers(kdir, team_of(board, rel, board_file))
+    except ro.PlanError as exc:
+        ctx.warn("no terminal roster (%s); added items carry terminal None and kb-dispatch picks one" % one_line(exc))
+        return None
+
+
+def format_add(placement, h, release_id, items_csv):
+    L = ["Add to run %s (current wave %s):" % (placement["run"], placement["currentWave"])]
+    for p in placement["placements"]:
+        L.append("  %s -> wave %d%s  terminal=%s  %s" % (p["id"], p["wave"], " (NEW wave)" if p["newWave"] else "",
+                                                       p.get("terminal"), p.get("title") or ""))
+    for c in placement["contention"]:
+        L.append("  contention: %s <-> %s%s" % (c.get("a"), c.get("b"), " (%s)" % c["reason"] if c.get("reason") else ""))
+    for r in placement["refused"]:
+        L.append("  REFUSED %s %s: %s" % (r["id"], r["code"], r.get("text")))
+    for n, ids in enumerate(placement["waves"], 1):
+        L.append("  wave %d after: %s" % (n, ", ".join(ids) or "-"))
+    if not placement["refused"]:
+        L.append("ADD-PLAN-HASH: %s" % h)
+        L.append("approve: kb-release-orchestrate add %s %s --approve-plan %s" % (release_id, items_csv, h))
+    return L
+
+
+def add_cmd(ctx, items_csv, plan_only=False, approve=None, terminals_json=None, terminals=None, as_json=False):
+    """kb-release-orchestrate add: place release items into the open run (release_orchestrator.add_placement), print the
+    ADD-PLAN-HASH (--plan-only), and apply only with the matching --approve-plan hash (XACA-1853 style). -> Result
+    (ADD_PLAN / ADDED / REFUSED / PLAN_HASH_MISMATCH / NO_ACTIVE_RUN / USAGE)."""
+    ids = [i.strip() for i in (items_csv or "").split(",") if i.strip()]
+    if not ids:
+        return Result("USAGE", ctx.run, None, "add needs one or more item ids (ID or ID,ID)")
+    if bool(plan_only) == bool(approve):
+        return Result("USAGE", ctx.run, None, "add needs exactly one of --plan-only or --approve-plan <ADD-PLAN-HASH>: the "
+                                             "lead approves the exact placement")
+    csv = ",".join(ids)
+    try:
+        board_file, kdir, board, rel = locate_release(ctx)
+        run = _open_run(ctx, rel)
+        if run is None:
+            return Result("NO_ACTIVE_RUN", None, csv, "no active run for %s: plan the items with kb-run instead" % ctx.release_id)
+        orch = rel["orchestration"]
+        terms = _terminals_for_add(ctx, kdir, board, rel, board_file, terminals_json, terminals)
+        plan_ = ro.plan(ctx.release_id, kdir, repo_root=ctx.repo_root, terminals=terms, max_parallel=orch.get("maxParallel"),
+                        loaded=(board, rel))
+        blocked_by = {it["id"]: ro._blockers(it) for it in board.get("backlog") or []
+                      if isinstance(it, dict) and isinstance(it.get("id"), str) and ro.is_member(it, rel, ctx.release_id)}
+        placement = ro.add_placement(orch, plan_, ids, run, blocked_by)
+    except UsageError as exc:
+        return Result("USAGE", ctx.run, csv, str(exc))
+    except (ro.PlanError, ro.LedgerError) as exc:
+        return Result("REFUSED", ctx.run, csv, one_line(exc))
+    h = ro.add_plan_hash(placement)
+    lines = [] if as_json else format_add(placement, h, ctx.release_id, csv)
+    extra = {"placement": placement, "hash": h}
+    if placement["refused"]:
+        return Result("REFUSED", run, csv, "nothing added: " + "; ".join(
+            "%s %s" % (r["id"], r["code"]) for r in placement["refused"]), lines, extra)
+    if plan_only:
+        return Result("ADD_PLAN", run, csv, "ADD-PLAN-HASH %s; nothing written: approve with --approve-plan %s" % (h, h),
+                      lines, extra)
+    if approve.strip().lower() != h:
+        return Result("PLAN_HASH_MISMATCH", run, csv, "approved %s, but the placement now hashes %s (the run or the "
+                      "release changed since --plan-only): review the plan above and approve the new hash" % (approve, h),
+                      lines, extra)
+    try:
+        applied = ro.add_items(board_file, kdir, ctx.release_id, run, placement, approve, now=ctx.clock())
+    except ro.AddPlanMismatch as exc:
+        return Result("PLAN_HASH_MISMATCH", run, csv, one_line(exc), lines, extra)
+    except ro.LedgerError as exc:
+        return Result("REFUSED", run, csv, one_line(exc), lines, extra)
+    extra["applied"] = applied
+    for a in applied:
+        lines.append("added %s to wave %d as %s; %s" % (a["id"], a["wave"], a["state"],
+                                                       "lane %s" % a["lane"] if a["lane"] is not None else
+                                                       "queued in lane %s" % a["queue"] if a["queue"] is not None else
+                                                       "no lane yet (none free)"))
+    return Result("ADDED", run, csv, "%d item(s) added under ADD-PLAN-HASH %s" % (len(applied), h), lines, extra)
 
 
 # ------------------------------------------------------------------ tokens subcommand (XACA-1808-B/007)
@@ -2111,6 +2282,25 @@ def build_parser():
     rs.add_argument("--coordinator")
     rs.add_argument("--json", action="store_true")
     rs.add_argument("--dry-run", action="store_true")
+    pk = sub.add_parser("park", add_help=False)
+    pk.add_argument("release")
+    pk.add_argument("item")
+    pk.add_argument("--reason")
+    pk.add_argument("--run")
+    pk.add_argument("--allow-live-window", action="store_true")
+    pk.add_argument("--board")
+    pk.add_argument("--kanban-dir")
+    pk.add_argument("--json", action="store_true")
+    ad = sub.add_parser("add", add_help=False)
+    ad.add_argument("release")
+    ad.add_argument("items")
+    ad.add_argument("--plan-only", action="store_true")
+    ad.add_argument("--approve-plan")
+    ad.add_argument("--run")
+    ad.add_argument("--board")
+    ad.add_argument("--kanban-dir")
+    ad.add_argument("--terminals-json")
+    ad.add_argument("--json", action="store_true")
     t = sub.add_parser("tokens", add_help=False)
     t.add_argument("run", nargs="?")
     t.add_argument("--item")
@@ -2130,6 +2320,12 @@ USAGE_TEXT = ("usage: kb-release-orchestrate watch <REL-ID> [--run RUN] [--once]
               "         (resume exit: 0 RESUMED, 4 NO_ACTIVE_RUN, 2 usage / corrupt ledger)\n"
               "       kb-release-orchestrate tokens <RUN-ID> [--json] [--since ISO] [--board FILE] [--kanban-dir DIR] [--projects-dir DIR]\n"
               "       kb-release-orchestrate tokens --item <ID> [--json] [--since ISO] [--kanban-dir DIR] [--projects-dir DIR]\n"
+              "       kb-release-orchestrate park <REL-ID> <ITEM> --reason \"<why>\" [--run RUN] [--allow-live-window] [--json] [--board FILE] [--kanban-dir DIR]\n"
+              "         (XACA-1991: frees the lane and the wave gate WITHOUT cancelling; the item goes back to todo with a parkedFrom stamp.\n"
+              "          exit: 0 PARKED, 4 NO_ACTIVE_RUN, 5 REFUSED, 2 usage)\n"
+              "       kb-release-orchestrate add <REL-ID> <ITEM>[,<ITEM>...] (--plan-only | --approve-plan <ADD-PLAN-HASH>) [--run RUN] [--terminals-json FILE] [--json] [--board FILE] [--kanban-dir DIR]\n"
+              "         (XACA-1991: places release items into the live run's earliest contention-safe wave at/after the current one; the lead\n"
+              "          approves the printed ADD-PLAN-HASH. exit: 0 ADD_PLAN / ADDED, 4 NO_ACTIVE_RUN, 5 REFUSED, 6 PLAN_HASH_MISMATCH, 2 usage)\n"
               "       (watch also: [--tokens-interval S] [--projects-dir DIR] [--worktrees-root DIR]; tokens exit: 0 ok, 2 usage, 3 incomplete data)")
 
 
@@ -2143,6 +2339,29 @@ def _num(name, raw, minimum=0):
     return v
 
 
+def _edit_cmd(args, out, overrides):
+    """park / add (XACA-1991): one shot, no thresholds, no tmux/gh."""
+    if args.cmd == "park" and not (args.reason or "").strip():
+        raise UsageError("park needs --reason \"<why>\" (it is stamped on the item and the ledger)")
+    ctx = Ctx(args.release, out=out, run=args.run, board=args.board, kanban_dir=args.kanban_dir,
+              **{k: v for k, v in overrides.items() if k not in ("out", "terminals")})
+    if args.cmd == "park":
+        res = park_cmd(ctx, args.item, args.reason, allow_live_window=args.allow_live_window)
+        payload = res.extra.get("park")
+    else:
+        res = add_cmd(ctx, args.items, plan_only=args.plan_only, approve=args.approve_plan,
+                      terminals_json=args.terminals_json, terminals=overrides.get("terminals"), as_json=args.json)
+        payload = {k: res.extra[k] for k in ("placement", "hash", "applied") if k in res.extra} or None
+    if args.json and payload is not None:
+        print(json.dumps(payload, sort_keys=True, indent=2), file=out)
+        print(verdict_line(res.verdict, res.run, res.item, res.detail), file=out)
+    else:
+        print(res.render(), file=out)
+    if res.verdict in ("USAGE", "REFUSED", "PLAN_HASH_MISMATCH", "NO_ACTIVE_RUN"):
+        print("Error: %s" % res.detail, file=sys.stderr)
+    return res.code
+
+
 def main(argv=None, **overrides):
     argv = list(sys.argv[1:] if argv is None else argv)
     out = overrides.get("out") or sys.stdout
@@ -2153,7 +2372,9 @@ def main(argv=None, **overrides):
             print(verdict_line("HELP", None, None, "usage printed, no run was monitored"), file=out)
             return 0
         if not args.cmd:
-            raise UsageError("a subcommand (watch | status | resume | tokens) is required")
+            raise UsageError("a subcommand (watch | status | resume | park | add | tokens) is required")
+        if args.cmd in ("park", "add"):
+            return _edit_cmd(args, out, overrides)
         if args.cmd == "tokens":
             args.release = None
             return tokens_cmd(args, out, overrides)

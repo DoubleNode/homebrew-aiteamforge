@@ -12557,7 +12557,8 @@ function orchTicketCardHtml(t, now, tokenEntry, badgeTexts) {
 
 // Mirror of kanban-hooks/release_orchestrator.py LEDGER_KINDS (the ledger envelope is {ts, run, kind, ...fields}).
 const ORCH_EVENT_KINDS = ['run_start', 'dispatch', 'state', 'question', 'answer', 'stall', 'crash', 'failed', 'done',
-    'verdict', 'run_end', 'lane', 'model_mismatch', 'token_budget', 'token_summary', 'nudge', 'plan_lane', 'track'];
+    'verdict', 'run_end', 'lane', 'model_mismatch', 'token_budget', 'token_summary', 'nudge', 'plan_lane', 'track',
+    'park', 'add'];
 
 function orchStr(v) {
     return (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
@@ -12619,6 +12620,14 @@ function orchEventDetails(ev) {
             break;
         case 'track':                           // XACA-1914: a late (dispatched, unplanned) item joined the run {item, terminal, reason}
             add('item', ev.item); add('terminal', ev.terminal); add('reason', ev.reason);
+            break;
+        case 'park':                            // XACA-1991: the lead parked an item out of the live run {item, from, reason, wave, lane}
+            add('item', ev.item); add('from', ev.from); add('wave', ev.wave); add('lane', ev.lane);
+            break;                              // reason is added below
+        case 'add':                             // XACA-1991: an item joined the live run's waves {item, wave, planHash, terminal, newWave}
+            add('item', ev.item); add('wave', ev.wave); add('terminal', ev.terminal); add('planHash', ev.planHash);
+            if (ev.newWave === true) out.push('newWave=true');          // PR #1496 [UX] 015: booleans skip add(), so
+            else if (ev.newWave === false) out.push('newWave=false');   // render them like token_summary's complete
             break;
         case 'verdict':
             add('verdict', ev.verdict); add('item', ev.item); add('detail', ev.detail);
