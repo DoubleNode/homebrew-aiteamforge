@@ -26,7 +26,54 @@ import fnmatch
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Set
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    # XACA-0417: settings.json runs this guard with plain python3, because
+    # `uv run` cost 1-4s per call and the 5s hook timeout fired under load,
+    # letting the write run unchecked. Where python3 lacks pyyaml, re-run
+    # under uv (it installs pyyaml from the inline metadata); otherwise fail
+    # closed rather than let every write through.
+    if os.environ.get("DAMAGE_CONTROL_UV_REEXEC") != "1":
+        import subprocess
+        # Run uv as a CHILD, never exec: uv's own failures (offline with a cold
+        # cache, a broken install) exit 1, which Claude Code treats as
+        # non-blocking. Only a real verdict from the guard (0 allow, 2 block)
+        # is passed through; stdin/stdout are inherited, so JSON "ask" output
+        # still reaches Claude Code.
+        try:
+            rc = subprocess.run(
+                ["uv", "run", "--quiet", os.path.abspath(__file__)],
+                env=dict(os.environ, DAMAGE_CONTROL_UV_REEXEC="1"),
+            ).returncode
+        except OSError:
+            rc = None
+        if rc in (0, 2):
+            sys.exit(rc)
+    print("BLOCKED: damage-control cannot load pyyaml (python3 lacks it and the uv "
+          "fallback is unavailable or failed). Install pyyaml or fix uv to restore "
+          "the guard.", file=sys.stderr)
+    sys.exit(2)
+
+# Auth helper — TOCTOU-resistant nonce + private dir (XACA-0384)
+sys.path.insert(0, str(Path(__file__).parent))
+try:
+    from _kanban_auth import (
+        check_authorization,
+        consume_tokens,
+        build_block_message,
+    )
+except Exception as exc:  # noqa: BLE001 - any import failure must block
+    # XACA-1604: an uncaught exception exits 1, which Claude Code treats as
+    # non-blocking, so a partial install would let every write through. Not just
+    # ImportError (missing file / missing name): a truncated copy raises
+    # SyntaxError, an unreadable one PermissionError, a broken one anything.
+    # Fail closed, like the pyyaml path. SystemExit/KeyboardInterrupt are not
+    # Exception subclasses and still propagate.
+    print(f"BLOCKED: damage-control cannot load _kanban_auth.py next to this hook "
+          f"({exc}). Reinstall the hooks (aiteamforge upgrade) to restore the guard.",
+          file=sys.stderr)
+    sys.exit(2)
 
 
 def is_glob_pattern(pattern: str) -> bool:
@@ -160,44 +207,23 @@ def check_kanban_deletion(
     if not missing_ids:
         return False, ""  # No items removed
 
-    # Check for authorization files
-    unauthorized: Set[str] = set()
-    authorized: Set[str] = set()
-    for item_id in missing_ids:
-        auth_file = f"/tmp/kanban-allow-removal-{item_id}"
-        if os.path.exists(auth_file):
-            authorized.add(item_id)
-        else:
-            unauthorized.add(item_id)
+    # Check for authorization tokens (XACA-0384: nonce + private 0700 dir)
+    all_authorized, authorized, unauthorized, auth_dir_error = check_authorization(missing_ids)
 
-    if not unauthorized:
+    if all_authorized:
         # All removals authorized — consume the tokens
-        for item_id in authorized:
-            try:
-                os.remove(f"/tmp/kanban-allow-removal-{item_id}")
-            except OSError:
-                pass
+        consume_tokens(authorized)
         return False, ""
 
-    # Build block message
-    lines = [
-        f"KANBAN PROTECTION: Write to {os.path.basename(file_path)} would "
-        f"remove {len(missing_ids)} item/subitem ID(s).",
-        "",
-    ]
-    for item_id in sorted(unauthorized):
-        lines.append(f"  - {item_id}")
-    lines.append("")
-    lines.append("Items must NEVER be deleted from kanban boards.")
-    lines.append("To mark items as done, set their 'status' to 'completed'.")
-    lines.append("")
-    lines.append("If removal is truly intentional, authorize each ID first:")
-    for item_id in sorted(unauthorized):
-        lines.append(f"  touch /tmp/kanban-allow-removal-{item_id}")
-    lines.append("")
-    lines.append("Auth files are single-use and consumed after the write.")
-
-    return True, "\n".join(lines)
+    # Build block message with per-id touch instructions
+    message = build_block_message(
+        file_basename=os.path.basename(file_path),
+        missing_ids=missing_ids,
+        unauthorized_ids=unauthorized,
+        auth_dir_error=auth_dir_error,
+        operation="Write",
+    )
+    return True, message
 
 
 def main() -> None:

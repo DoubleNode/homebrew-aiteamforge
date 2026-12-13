@@ -29,6 +29,9 @@ Examples:
   # Test bash allows safe command
   uv run test-damage-control.py bash Bash "ls -la" --expect-allowed
 
+  # Own-worktree downgrade suite (XACA-1880 S12; temp-dir git fixtures only)
+  python3 test-damage-control.py --worktree-suite
+
 Exit codes:
   0 = Test passed (expectation matched)
   1 = Test failed (expectation not matched)
@@ -392,7 +395,362 @@ def run_test(hook_type: str, tool_name: str, value: str, expectation: str) -> bo
     return passed
 
 
+# ============================================================================
+# OWN-WORKTREE DOWNGRADE SUITE (XACA-1880 S12)
+# ============================================================================
+# Builds a throwaway repo + linked worktrees under a mktemp dir (never the
+# real repo), then drives the hook end to end with "cwd" in the hook input.
+# HOME points at the temp dir and identity is passed with -c, so no global
+# git config is touched.
+
+def _wt_git(args: List[str], cwd: str, env: Dict[str, str]) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"fixture git {args} failed: {result.stderr}")
+    return result.stdout
+
+
+def _build_worktree_fixture(base: str, env: Dict[str, str]) -> Dict[str, str]:
+    main = os.path.join(base, "main")
+    os.makedirs(main)
+    _wt_git(["init", "-q", "-b", "main"], main, env)
+    for rel in ("tracked.txt", "sub/inner.txt"):
+        os.makedirs(os.path.dirname(os.path.join(main, rel)), exist_ok=True)
+        with open(os.path.join(main, rel), "w") as f:
+            f.write("v1\n")
+    _wt_git(["add", "."], main, env)
+    _wt_git(["commit", "-qm", "init"], main, env)
+    _wt_git(["branch", "develop"], main, env)
+    wt = os.path.join(base, "worktrees", "xaca-9999")
+    dev = os.path.join(base, "worktrees", "dev")
+    _wt_git(["worktree", "add", "-q", "-b", "feature/xaca-9999", wt], main, env)
+    _wt_git(["worktree", "add", "-q", dev, "develop"], main, env)
+    outside = os.path.join(base, "outside.txt")
+    with open(outside, "w") as f:
+        f.write("outside\n")
+    os.symlink(base, os.path.join(wt, "linkout"))
+
+    def dirty_and_stash(cwd: str, msg: Optional[str]) -> None:
+        with open(os.path.join(cwd, "tracked.txt"), "a") as f:
+            f.write("dirty\n")
+        _wt_git(["stash", "push", "-q"] + (["-m", msg] if msg else []), cwd, env)
+
+    # Pushed oldest-first; indices are looked up by subject below.
+    dirty_and_stash(main, "xaca-9999 spoof from main")   # tagged, wrong branch
+    dirty_and_stash(wt, "other-lane xaca-1234 scratch")  # foreign tag
+    dirty_and_stash(wt, None)                             # untagged WIP
+    dirty_and_stash(wt, "xaca9999-baseline-check")        # ours (hyphenless id)
+    subjects = _wt_git(["stash", "list", "--format=%gs"], wt, env).splitlines()
+
+    def idx(needle: str) -> str:
+        return "stash@{%d}" % next(i for i, s in enumerate(subjects) if needle in s)
+
+    # Leave tracked files dirty so checkout/restore have something to discard.
+    for d in (main, wt, dev):
+        with open(os.path.join(d, "tracked.txt"), "a") as f:
+            f.write("dirty\n")
+    return {
+        "main": main, "wt": wt, "dev": dev, "outside": outside,
+        "own": idx("xaca9999-baseline-check"), "foreign": idx("other-lane"),
+        "wip": idx("WIP on feature/xaca-9999"), "spoof": idx("spoof from main"),
+    }
+
+
+def _run_hook_in(command: str, cwd: str, env: Dict[str, str],
+                 extra: Optional[Dict[str, Any]] = None) -> str:
+    """Return 'allow', 'ask' or 'block' for the bash hook run with this cwd.
+    `extra` adds hook-input fields (e.g. agent_id for a subagent's tool call)."""
+    hook = get_hook_path("bash")
+    data: Dict[str, Any] = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}
+    data.update(extra or {})
+    payload = json.dumps(data)
+    result = subprocess.run([sys.executable, str(hook)], input=payload, cwd=cwd,
+                            env=env, capture_output=True, text=True, timeout=20)
+    if result.returncode == 2:
+        return "block"
+    if result.returncode != 0:
+        return f"error rc={result.returncode}: {result.stderr.strip()[:200]}"
+    if '"permissionDecision": "ask"' in result.stdout:
+        return "ask"
+    return "allow"
+
+
+_TIMING_CHILD = r'''
+import json, re, sys, time
+pats = json.load(sys.stdin)
+# PR #1417 test gate: every shape, n up to 2000, under 50ms per re.search.
+units = ["--flag", "--o=v", "--a=b", "-c -x", "-C -x", "-c k", "-c", "-C", "-x",
+         "--work-tree --x", "--git-dir -c", "--namespace --git-dir", "--config-env -c",
+         "--attr-source -C", "-c 'a b'", "-c 'x", "-C \"x"]
+tails = [" status", " checkout main", " restore f", " stash list", ""]
+cases = []
+for unit in units:
+    for n in (10, 22, 40, 2000):
+        for tail in tails:
+            cases.append((f"{unit!r} x{n}{tail!r}", "git " + " ".join([unit] * n) + tail))
+    for sep in ("  ", "\t"):
+        cases.append((f"{unit!r} x40 sep={sep!r}", "git" + sep + sep.join([unit.replace(" ", sep)] * 40) + " status"))
+for n in (10, 200, 2000):  # realistic: an unrelated command that merely mentions git
+    cases.append((f"grep --include x{n}", "grep -rn git " + " ".join(f"--include=f{i}.py" for i in range(n)) + " src"))
+worst, worst_case = 0.0, ""
+for label, s in cases:
+    for p in pats:
+        t = time.perf_counter()
+        try:
+            re.search(p, s, re.IGNORECASE)
+        except re.error:
+            continue
+        dt = time.perf_counter() - t
+        if dt > worst:
+            worst, worst_case = dt, f"{p[:50]!r} on {label}"
+# XACA-1880-022 (PR #1417 test gate round 2): tokens that themselves contain
+# "git" restart the match at every one of them. Absolute time must stay in
+# budget at 2000 tokens, and 4x the input must cost well under 16x the time
+# (16x = quadratic). Each timing is the best of 3 runs, and a ratio is only
+# judged when both runs are long enough to measure (small > 0.5ms, large > 2ms);
+# a single sub-millisecond sample is dominated by noise.
+def best_of_3(p, s):
+    b = None
+    for _ in range(3):
+        t = time.perf_counter(); re.search(p, s, re.IGNORECASE); d = time.perf_counter() - t
+        b = d if b is None else min(b, d)
+    return b
+git_units = ["--git", "--a=git", "-c git", "-C git", "--git-dir git", "--work-tree git",
+             "--namespace git", "-c core.git=git", "git", "git checkout", "git restore",
+             "git checkout x", "git -c"]
+worst_ratio, ratio_case = 0.0, ""
+for unit in git_units:
+    for tail in (" status", ""):
+        small = "git " + " ".join([unit] * 2000) + tail
+        large = "git " + " ".join([unit] * 8000) + tail
+        for p in pats:
+            try:
+                ts = best_of_3(p, small)
+            except re.error:
+                continue
+            if ts > worst:
+                worst, worst_case = ts, f"{p[:50]!r} on {unit!r} x2000{tail!r}"
+            if ts > 0.0005:
+                tl = best_of_3(p, large)
+                if tl > 0.002 and tl / ts > worst_ratio:
+                    worst_ratio, ratio_case = tl / ts, f"{p[:50]!r} on {unit!r}"
+        cases.append((unit, small))
+print(json.dumps({"worst": worst, "case": worst_case, "searches": len(cases) * len(pats),
+                  "ratio": worst_ratio, "ratio_case": ratio_case}))
+'''
+
+
+def _pattern_timing_check(budget: float = 0.05, hard_timeout: int = 120) -> Tuple[bool, str]:
+    """Time every allowPatterns + bashToolPatterns regex on adversarial option chains."""
+    cfg = load_config()
+    pats = [i.get("pattern", "") for key in ("allowPatterns", "bashToolPatterns")
+            for i in (cfg.get(key) or []) if isinstance(i, dict) and i.get("pattern")]
+    if not pats:
+        return False, "no bashToolPatterns loaded"
+    try:
+        r = subprocess.run([sys.executable, "-c", _TIMING_CHILD], input=json.dumps(pats),
+                           capture_output=True, text=True, timeout=hard_timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {hard_timeout}s (catastrophic backtracking)"
+    if r.returncode != 0:
+        return False, f"child rc={r.returncode}: {r.stderr.strip()[:200]}"
+    res = json.loads(r.stdout)
+    ok = res["worst"] < budget and res["ratio"] < 8.0
+    return (ok, f"{len(pats)} patterns x {res['searches'] // len(pats)} inputs, worst {res['worst']:.4f}s "
+                f"({res['case']}); 8000/2000-token time ratio {res['ratio']:.1f} (<8, quadratic=16)"
+                + (f" ({res['ratio_case']})" if res["ratio"] >= 8.0 else ""))
+
+
+def run_worktree_suite() -> bool:
+    import tempfile
+    import shutil
+    base = os.path.realpath(tempfile.mkdtemp(prefix="dc-s12-"))
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
+    env.update(HOME=base, GIT_CONFIG_NOSYSTEM="1",
+               CC_SESSION_NAME="XACA-9999: Synthetic worker lane",
+               DAMAGE_CONTROL_WORKTREE_ALLOW_LOG=os.path.join(base, "logs", "allow.jsonl"))
+    env.pop("DAMAGE_CONTROL_WORKTREE_DOWNGRADE", None)
+    passed = failed = 0
+    try:
+        fx = _build_worktree_fixture(base, env)
+        wt, sub = fx["wt"], os.path.join(fx["wt"], "sub")
+        cases = [
+            # --- downgraded: allow-and-log ---
+            ("checkout -- file in own worktree", "git checkout -- tracked.txt", wt, "allow"),
+            ("checkout -- . in own worktree", "git checkout -- .", wt, "allow"),
+            ("checkout -- ../file from subdir (stays inside)", "git checkout -- ../tracked.txt", sub, "allow"),
+            ("checkout -- quoted abs path inside", f"git checkout -- '{wt}/tracked.txt'", wt, "allow"),
+            ("restore . in own worktree", "git restore .", wt, "allow"),
+            ("restore ./file in own worktree", "git restore ./tracked.txt", wt, "allow"),
+            ("stash drop of own tagged entry", f"git stash drop {fx['own']}", wt, "allow"),
+            # --- still ask: paths ---
+            ("abs path outside worktree", f"git checkout -- {fx['outside']}", wt, "ask"),
+            (".. escape", "git checkout -- ../../outside.txt", wt, "ask"),
+            ("symlink escape", "git checkout -- linkout/outside.txt", wt, "ask"),
+            ("~ path", "git checkout -- ~/tracked.txt", wt, "ask"),
+            ("pathspec magic", "git checkout -- :/tracked.txt", wt, "ask"),
+            ("main checkout (not a worktree)", "git checkout -- tracked.txt", fx["main"], "ask"),
+            ("develop branch inside a worktree", "git checkout -- tracked.txt", fx["dev"], "ask"),
+            ("restore . with --source (unlisted option)", "git restore . --source=HEAD~1", wt, "ask"),
+            ("checkout -- with second path outside", f"git checkout -- tracked.txt {fx['outside']}", wt, "ask"),
+            ("env-var prefix", "GIT_TRACE=1 git checkout -- tracked.txt", wt, "ask"),
+            # --- still ask: stash ---
+            ("stash drop foreign-tagged entry", f"git stash drop {fx['foreign']}", wt, "ask"),
+            ("stash drop untagged WIP entry", f"git stash drop {fx['wip']}", wt, "ask"),
+            ("stash drop our tag made on main", f"git stash drop {fx['spoof']}", wt, "ask"),
+            ("bare stash drop", "git stash drop", wt, "ask"),
+            ("stash drop with extra arg", f"git stash drop {fx['own']} {fx['foreign']}", wt, "ask"),
+            ("stash drop out of range", "git stash drop stash@{99}", wt, "ask"),
+            ("stash drop own entry from main checkout", f"git stash drop {fx['own']}", fx["main"], "ask"),
+            # --- still ask: compound / substitution ---
+            ("compound &&", "git checkout -- tracked.txt && echo hi", wt, "ask"),
+            ("compound ;", "git checkout -- tracked.txt; ls", wt, "ask"),
+            ("pipe", "git checkout -- tracked.txt | cat", wt, "ask"),
+            ("$( ) substitution", "git checkout -- $(echo tracked.txt)", wt, "ask"),
+            ("backticks", "git checkout -- `echo tracked.txt`", wt, "ask"),
+            ("redirect", "git checkout -- tracked.txt > out.txt", wt, "ask"),
+            # --- still ask: shell syntax shlex reads differently from bash (PR #1416 015/016) ---
+            ("brace expansion escaping the worktree", "git checkout -- {tracked.txt,../../outside.txt}", wt, "ask"),
+            ("brace expansion with dot", "git checkout -- {.,/etc/hosts}", wt, "ask"),
+            ("lone brace in a path", "git restore ./{tracked.txt}", wt, "ask"),
+            ("# comment token", "git checkout -- tracked.txt #note", wt, "ask"),
+            ("# glued to a path", "git checkout -- tracked.txt#x", wt, "ask"),
+            ("# in stash drop", f"git stash drop {fx['own']} #x", wt, "ask"),
+            # --- XACA-1880-017: wider spellings now ask (never matched before), and never downgrade ---
+            ("restore -W . (strict form, downgrades)", "git restore -W .", wt, "allow"),
+            ("restore -p .", "git restore -p .", wt, "ask"),
+            ("restore --source=X .", "git restore --source=HEAD .", wt, "ask"),
+            ("restore --worktree --source X .", "git restore --worktree --source HEAD .", wt, "ask"),
+            ("checkout HEAD -- .", "git checkout HEAD -- .", wt, "ask"),
+            ("checkout <tree-ish> -- file", "git checkout HEAD -- tracked.txt", wt, "ask"),
+            ("git -c k=v checkout -- .", "git -c core.pager=cat checkout -- .", wt, "ask"),
+            ("git --work-tree=dir checkout -- .", f"git --work-tree={wt} checkout -- .", wt, "ask"),
+            ("git --work-tree dir checkout -- .", f"git --work-tree {wt} checkout -- .", wt, "ask"),
+            ("git -c k=v stash drop own entry", f"git -c core.pager=cat stash drop {fx['own']}", wt, "ask"),
+            ("wider spelling in main checkout", "git restore -p .", fx["main"], "ask"),
+            # --- PR #1417 test gate advisory: separate-arg and quoted global option values ---
+            ("--config-env k=V checkout -- .", "git --config-env core.x=Y checkout -- .", wt, "ask"),
+            ("--attr-source X checkout -- .", "git --attr-source HEAD checkout -- .", wt, "ask"),
+            ("-C 'quoted dir' checkout -- .", f"git -C '{wt}' checkout -- .", wt, "ask"),
+            ("-c 'quoted value with space' restore .", "git -c 'a.b=c d' restore .", wt, "ask"),
+            ('-C "dq dir" stash drop', f'git -C "{wt}" stash drop {fx["own"]}', wt, "ask"),
+            # --- unchanged ---
+            ("checkout -f still asks", "git checkout -f", wt, "ask"),
+            ("reset --hard still blocks", "git reset --hard", wt, "block"),
+            ("stash clear still blocks", "git stash clear", wt, "block"),
+            ("clean -fdx still blocks", "git clean -fdx", wt, "block"),
+            ("force push still blocks", "git push --force origin feature/xaca-9999", wt, "block"),
+        ]
+        expected_logs = 0
+        for name, command, cwd, want in cases:
+            got = _run_hook_in(command, cwd, env)
+            if got == want:
+                passed += 1
+                print(f"PASS: {want:5} - {name}")
+            else:
+                failed += 1
+                print(f"FAIL: want {want}, got {got} - {name}: {command}")
+            expected_logs += want == "allow"
+
+        # Session identity (PR #1416 014): only this worktree's own worker session is
+        # downgraded. Gate/coordinator/unnamed/foreign sessions keep the ask.
+        session_cases = [
+            ("XACA-9999: Synthetic worker lane", "allow", "own worker session"),
+            ("[Review] XACA-9999: Synthetic worker lane", "ask", "review gate session"),
+            ("[Test] XACA-9999: Synthetic worker lane", "ask", "test gate session"),
+            ("[UX] XACA-9999: Synthetic worker lane", "ask", "UX gate session"),
+            ("[Debug] XACA-9999: Synthetic worker lane", "ask", "debug session"),
+            ("REL-2026-Q4-001: Synthetic release (coordinator)", "ask", "coordinator session"),
+            ("XACA-1234: Some other lane", "ask", "another item's worker"),
+            ("XACA-99999: Prefix collision", "ask", "item id with extra digit"),
+            ("XACA-9999 no colon", "ask", "malformed name"),
+            ("", "ask", "empty session name"),
+            (None, "ask", "session name unset"),
+        ]
+        for sname, want, label in session_cases:
+            s_env = {k: v for k, v in env.items() if k != "CC_SESSION_NAME"}
+            if sname is not None:
+                s_env["CC_SESSION_NAME"] = sname
+            for command in ("git checkout -- tracked.txt", f"git stash drop {fx['own']}"):
+                got = _run_hook_in(command, wt, s_env)
+                ok = got == want
+                passed, failed = passed + ok, failed + (not ok)
+                expected_logs += ok and want == "allow"
+                print(f"{'PASS' if ok else 'FAIL'}: {want:5} - session {label}: {command}"
+                      + ("" if ok else f" (got {got})"))
+
+        # XACA-1880-018: a tool call from inside a subagent (hook input carries
+        # agent_id) never downgrades, even with the worker's own session name,
+        # because a subagent inherits its parent's CC_SESSION_NAME.
+        subagent_cases = [
+            ({"agent_id": "a1b2c3", "agent_type": "thok"}, "ask", "fallback gate subagent"),
+            ({"agent_id": "a1b2c3"}, "ask", "subagent without agent_type"),
+            ({"agent_type": "reno"}, "allow", "--agent main thread (agent_type only)"),
+            ({"agent_id": ""}, "allow", "empty agent_id"),
+        ]
+        for extra, want, label in subagent_cases:
+            for command in ("git checkout -- tracked.txt", f"git stash drop {fx['own']}"):
+                got = _run_hook_in(command, wt, env, extra)
+                ok = got == want
+                passed, failed = passed + ok, failed + (not ok)
+                expected_logs += ok and want == "allow"
+                print(f"{'PASS' if ok else 'FAIL'}: {want:5} - {label}: {command}"
+                      + ("" if ok else f" (got {got})"))
+
+        # XACA-1880-019: no YAML pattern may backtrack catastrophically. A slow
+        # regex makes the hook time out, and a timed-out hook fails OPEN. Every
+        # pattern x every adversarial option chain runs in a child process with
+        # a hard timeout, so a regression fails here instead of hanging.
+        ok, detail = _pattern_timing_check()
+        passed, failed = passed + ok, failed + (not ok)
+        print(f"{'PASS' if ok else 'FAIL'}: pattern timing on adversarial option chains - {detail}")
+
+        # Log: one well-formed line per downgrade, none for asks/blocks.
+        log_path = env["DAMAGE_CONTROL_WORKTREE_ALLOW_LOG"]
+        lines = open(log_path).read().splitlines() if os.path.exists(log_path) else []
+        records = [json.loads(line) for line in lines]
+        ok = (len(records) == expected_logs and all(
+            r.get("branch") == "feature/xaca-9999" and r.get("ts") and r.get("command")
+            and r.get("cwd") and r.get("reasons") for r in records))
+        passed, failed = passed + ok, failed + (not ok)
+        print(f"{'PASS' if ok else 'FAIL'}: log has {len(records)}/{expected_logs} well-formed lines")
+
+        # Kill switch restores the plain ask.
+        ks_env = dict(env, DAMAGE_CONTROL_WORKTREE_DOWNGRADE="0")
+        got = _run_hook_in("git checkout -- tracked.txt", wt, ks_env)
+        ok = got == "ask"
+        passed, failed = passed + ok, failed + (not ok)
+        print(f"{'PASS' if ok else 'FAIL'}: kill switch -> {got}")
+
+        # Unwritable log path: still allowed, hook does not crash.
+        bad_env = dict(env, DAMAGE_CONTROL_WORKTREE_ALLOW_LOG=os.path.join(fx["outside"], "x.jsonl"))
+        got = _run_hook_in("git checkout -- tracked.txt", wt, bad_env)
+        ok = got == "allow"
+        passed, failed = passed + ok, failed + (not ok)
+        print(f"{'PASS' if ok else 'FAIL'}: unwritable log still allows -> {got}")
+
+        # No cwd given (legacy callers) never downgrades.
+        cfg = load_config()
+        ok = bash_tool.check_command("git checkout -- tracked.txt", cfg)[1] is True
+        passed, failed = passed + ok, failed + (not ok)
+        print(f"{'PASS' if ok else 'FAIL'}: check_command without cwd still asks")
+    except Exception as e:
+        failed += 1
+        print(f"FAIL: suite error: {e}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    print(f"\nworktree suite: {passed} passed, {failed} failed")
+    return failed == 0
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worktree-suite":
+        sys.exit(0 if run_worktree_suite() else 1)
+
     # Check for interactive mode
     if len(sys.argv) >= 2 and sys.argv[1].lower() in ('-i', '--interactive'):
         run_interactive_mode()

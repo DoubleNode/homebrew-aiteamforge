@@ -98,6 +98,19 @@ bashToolPatterns:
   # ---------------------------------------------------------------------------
   # GIT OPERATIONS REQUIRING CONFIRMATION (ask: true)
   # ---------------------------------------------------------------------------
+  # worktreeDowngrade (XACA-1880 S12): an ask rule carrying this key is
+  # downgraded to allow-and-log when cwd is the session's own kb-run worktree
+  # (linked worktree, path contains /worktrees/, branch <prefix>/<item-id>):
+  #   paths - every path arg resolves (realpath) inside that worktree, and
+  #           the command is exactly `git checkout -- <p>...` or
+  #           `git restore [-W|-S|-q] [--] <p>...`
+  #   stash - `git stash drop stash@{n}` whose entry reads
+  #           "On <this-branch>: <msg>" and <msg> contains the branch or item
+  #           id (with or without hyphen). Bare drop / untagged / foreign -> ask.
+  # Compound commands, $( ), backticks, redirections etc. always keep the ask.
+  # Full rules + log path: bash-tool-damage-control.py "OWN-WORKTREE DOWNGRADE".
+  # Never add this key to a blocking rule, reset --hard, clean, force push,
+  # stash clear, checkout -f/--force or branch -D.
   - pattern: '\bgit\s+checkout\s+--force\b'
     reason: Force checkout ignores uncommitted changes
     ask: true
@@ -106,21 +119,44 @@ bashToolPatterns:
     reason: Force checkout (-f) ignores uncommitted changes
     ask: true
 
-  - pattern: '\bgit\s+checkout\s+--\s*\.'
+  # XACA-1880-017: the next four also match git global options before the
+  # subcommand (-c k=v, -C dir, --work-tree[=| ]dir, --git-dir, --no-pager ...)
+  # and options/tree-ish before the path (checkout HEAD -- ., restore -W/-p/
+  # --source=X .). Args never cross ; & | so a later command is not swept in.
+  # Each option token must match exactly ONE way (XACA-1880-019, PR #1417
+  # review): value-taking flags (-c, -C, --git-dir, --work-tree, --namespace,
+  # --config-env, --attr-source followed by whitespace) only via the first
+  # branch, every other -x/--x/--x=v token only via the second. The value is
+  # '...' or "..." (may hold spaces) or bare, disjoint by its first character.
+  # Overlapping branches backtrack exponentially on a non-matching option
+  # chain; the hook then times out and fails OPEN.
+  # Both repetitions are capped at 16 (XACA-1880-022, PR #1417 test gate):
+  # \bgit also matches inside option tokens (--git, -c core.git=git), and an
+  # unbounded chain re-scans from every one of them (quadratic). With the caps
+  # the work per "git" is bounded and the search is linear. A command with
+  # more than 16 global options, or 16 args before -- / ., is not matched.
+  # test-damage-control.py --worktree-suite times every pattern on such chains.
+  # These wider spellings still never downgrade: worktree_downgrade() only
+  # accepts the strict forms listed above, so they keep the ask.
+  - pattern: '\bgit(?:\s+(?:-(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))\s+(?:''[^'']*''\S*|"[^"]*"\S*|[^\s''"]\S*)|-(?!(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))(?=\s))\S+)){0,16}\s+checkout\b(?:\s+[^\s;&|]+){0,16}?\s+--\s*\.'
     reason: Discards all uncommitted changes
     ask: true
+    worktreeDowngrade: paths
 
-  - pattern: '\bgit\s+checkout\s+--\s+\S'
+  - pattern: '\bgit(?:\s+(?:-(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))\s+(?:''[^'']*''\S*|"[^"]*"\S*|[^\s''"]\S*)|-(?!(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))(?=\s))\S+)){0,16}\s+checkout\b(?:\s+[^\s;&|]+){0,16}?\s+--\s+\S'
     reason: Discards uncommitted changes to specified file(s)
     ask: true
+    worktreeDowngrade: paths
 
-  - pattern: '\bgit\s+restore\s+\.'
+  - pattern: '\bgit(?:\s+(?:-(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))\s+(?:''[^'']*''\S*|"[^"]*"\S*|[^\s''"]\S*)|-(?!(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))(?=\s))\S+)){0,16}\s+restore\b(?:\s+[^\s;&|]+){0,16}?\s+\.'
     reason: Discards all uncommitted changes
     ask: true
+    worktreeDowngrade: paths
 
-  - pattern: '\bgit\s+stash\s+drop\b'
+  - pattern: '\bgit(?:\s+(?:-(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))\s+(?:''[^'']*''\S*|"[^"]*"\S*|[^\s''"]\S*)|-(?!(?:[cC]|-(?:git-dir|work-tree|namespace|config-env|attr-source))(?=\s))\S+)){0,16}\s+stash\s+drop\b'
     reason: Permanently deletes a stash
     ask: true
+    worktreeDowngrade: stash
 
   - pattern: '\bgit\s+branch\s+(-[^\s]*)*-D'
     reason: Force deletes branch (even if unmerged)
@@ -658,8 +694,11 @@ noDeletePaths:
 # If any items would be removed, the operation is BLOCKED unless authorized.
 #
 # To authorize intentional removal (single-use, item-specific):
-#   touch /tmp/kanban-allow-removal-{ITEM_ID}
+#   touch ~/.aiteamforge/kanban-auth/kanban-allow-removal-{ITEM_ID}-{NONCE}
 #
+# The exact touch command (including the nonce) is printed by the hook when
+# it blocks an operation. NONCE is a 32-char hex string generated per item.
+# Auth dir: ~/.aiteamforge/kanban-auth/ (mode 0700, owner-only).
 # Auth files are consumed after successful use (one-time tokens).
 # This protects ALL teams (including Academy) from accidental deletion.
 kanbanProtectedPaths:
