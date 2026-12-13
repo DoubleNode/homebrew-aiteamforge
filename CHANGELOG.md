@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1610 tap delete path - owned-prefix prune and tap-src/RETIRED (XACA-0850 PR-03a)
+- XACA-0850: XACA-1610 tap delete path - owned-prefix prune and tap-src/RETIRED (XACA-0850 PR-03a)
+- Tap files updated in this publish: `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1827 KB_UX_PERSONA override and portable UX prompt source lines
 - Tap files updated in this publish: `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1996 kb-pr-monitor reports red CI and unlaunched stale gates early

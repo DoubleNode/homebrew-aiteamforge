@@ -460,7 +460,7 @@ FOOTER_SCRIPT=$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-footer.XXXXXX")
 # installed, so a value inherited from the caller's environment can never be deleted by it.
 KTR_CFG_TMP=""; DRIFT_RECORDS_FILE=""
 TOE_ENTRIES_FILE=""
-PTE_MAP_FILE=""; PTE_DIRS_FILE=""; PTE_FILES_FILE=""; PTE_SHAS_FILE=""; PTE_OFFENCES_FILE=""; PTE_SYNC_ROOT=""
+PTE_MAP_FILE=""; PTE_DIRS_FILE=""; PTE_FILES_FILE=""; PTE_OWNED_FILE=""; PTE_SHAS_FILE=""; PTE_OFFENCES_FILE=""; PTE_SYNC_ROOT=""
 
 # XACA-1122-008: this trap now has TWO jobs. It is the `always()`-equivalent
 # release path for the tap-writer lock — the lock must come off on every exit,
@@ -1066,7 +1066,13 @@ KB_TAP_LOCK_ACQUIRED=0
 #       which sync_dir would never list (it does not delete tap-only files);
 #   (3) the exact-file entries of TAP_STAGE_PATHS (.githooks/pre-push), plus every file sync-tap.sh
 #       stages by name with `git -C "$TAP" add <file>` (CHANGELOG.md, rewritten by
-#       _pub_write_tap_changelog - a tap-only edit would race that rewrite; XACA-1170-052).
+#       _pub_write_tap_changelog - a tap-only edit would race that rewrite; XACA-1170-052);
+#   (4) XACA-1610: everything under a TAP_OWNED_PREFIXES entry (sync-tap.sh's owned-prefix prune).
+#       dev-team owns those directories wholly: a tap-only ADD there is pruned by the next publish,
+#       and a tap-only DELETE or edit hides a change from the reviewed map. Checked FIRST, so the
+#       refusal names the owned prefix even where a TAP_STAGE_PATHS dir also covers the path
+#       (libexec/ is the staged dir NOT refused wholesale, so this rule is what will refuse
+#       deletions in a tap-src/libexec group once it is owned).
 # `libexec/` is the ONE TAP_STAGE_PATHS directory NOT refused wholesale: sync-tap.sh
 # stages it whole (XACA-1568-024) but mirrors only libexec/lib/ci-runner-bundle.sh into
 # it - the other 39 files are tap-native and are exactly what this command exists for.
@@ -1080,14 +1086,14 @@ KB_TAP_LOCK_ACQUIRED=0
 # --no-renames, so a rename shows as delete(old)+add(new) and BOTH sides are checked
 # with no pairing logic to get wrong.
 
-PTE_MAP_FILE=""; PTE_DIRS_FILE=""; PTE_FILES_FILE=""; PTE_SHAS_FILE=""; PTE_OFFENCES_FILE=""; PTE_SYNC_ROOT=""; PTE_SYNC_SCRIPT=""
+PTE_MAP_FILE=""; PTE_DIRS_FILE=""; PTE_FILES_FILE=""; PTE_OWNED_FILE=""; PTE_SHAS_FILE=""; PTE_OFFENCES_FILE=""; PTE_SYNC_ROOT=""; PTE_SYNC_SCRIPT=""
 PTE_BASE=""; PTE_HEAD=""
 
 # Removed by _kb_tap_release_cleanup on every exit path. PTE_SYNC_ROOT is a mktemp -d directory
 # this script created; the recursive remove is guarded so an empty or foreign value can never
 # widen it (absolute path whose last component is the mktemp template we asked for).
 _pte_cleanup() {
-  rm -f "${PTE_MAP_FILE:-}" "${PTE_DIRS_FILE:-}" "${PTE_FILES_FILE:-}" "${PTE_SHAS_FILE:-}" "${PTE_OFFENCES_FILE:-}"
+  rm -f "${PTE_MAP_FILE:-}" "${PTE_DIRS_FILE:-}" "${PTE_FILES_FILE:-}" "${PTE_OWNED_FILE:-}" "${PTE_SHAS_FILE:-}" "${PTE_OFFENCES_FILE:-}"
   if [ -n "${PTE_SYNC_ROOT:-}" ] && [ "${PTE_SYNC_ROOT#/}" != "$PTE_SYNC_ROOT" ]; then
     case "${PTE_SYNC_ROOT##*/}" in
       kb-tap-release-sync.??*) rm -rf -- "$PTE_SYNC_ROOT" ;;
@@ -1206,6 +1212,7 @@ pte_build_owned_map() {
   PTE_MAP_FILE="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-map.XXXXXX")" || { rm -f "$porc" "$errf"; return 1; }
   PTE_DIRS_FILE="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-dirs.XXXXXX")" || { rm -f "$porc" "$errf"; return 1; }
   PTE_FILES_FILE="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-files.XXXXXX")" || { rm -f "$porc" "$errf"; return 1; }
+  PTE_OWNED_FILE="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-owned.XXXXXX")" || { rm -f "$porc" "$errf"; return 1; }
   # develop's script over develop's tree and a scratch tap (names only): nothing local is read, and
   # nothing outside the scratch root can be written (--check never writes to the source dir).
   # rc 0 = nothing to sync, rc 1 = drift (a normal answer here); anything else = it broke.
@@ -1261,14 +1268,37 @@ pte_build_owned_map() {
     return 1
   fi
   printf '%s\n' "$cl" >> "$PTE_FILES_FILE"
+  # XACA-1610: owned prefixes, from develop's ONE-line TAP_OWNED_PREFIXES=(...) (parsed like
+  # TAP_STAGE_PATHS). The line must exist: an absent declaration cannot be read as "nothing is
+  # owned". An empty list is a valid answer. Every entry must be a '/'-terminated directory, else
+  # refuse: a malformed check must not return the reassuring answer.
+  line="$(grep -m1 '^TAP_OWNED_PREFIXES=(.*)' "$sync" || true)"
+  if [ -z "$line" ]; then
+    echo "Error: could not read TAP_OWNED_PREFIXES from ${sync} - refusing (fail closed)." >&2
+    return 1
+  fi
+  line="${line#TAP_OWNED_PREFIXES=(}"; line="${line%%)*}"
+  for w in $line; do
+    case "$w" in
+      ?*/) printf '%s\n' "$w" | tr '[:upper:]' '[:lower:]' >> "$PTE_OWNED_FILE" ;;
+      *)   echo "Error: TAP_OWNED_PREFIXES entry '${w}' in ${sync} is not a directory ending in '/' - refusing (fail closed)." >&2
+           return 1 ;;
+    esac
+  done
   return 0
 }
 
 # pte_owned_reason <path> — prints why the publisher owns the path and returns 0; returns 1
 # when the path is tap-native (free for a tap-only edit).
 pte_owned_reason() {
-  local p d
+  local p d o
   p="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  # XACA-1610 rule (4), FIRST. Its own loop variable: the 041 suite's M3 mutant rewrites the
+  # staged-dir rule below by exact text and must not hit this loop instead.
+  while IFS= read -r o || [ -n "$o" ]; do
+    [ -n "$o" ] || continue
+    case "$p" in "$o"*) printf 'under owned prefix %s (dev-team owns it wholly: the publisher mirrors it and prunes what no mapping writes)' "$o"; return 0 ;; esac
+  done < "$PTE_OWNED_FILE"
   if grep -Fxq -- "$p" "$PTE_MAP_FILE"; then
     printf 'mirrored destination (sync-tap.sh map)'; return 0
   fi
