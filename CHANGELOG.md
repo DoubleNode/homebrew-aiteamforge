@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1770 failed VM recycle no longer holds macOS lane; bounded retry + ci-recycle-stuck alert
+- Tap files updated in this publish: `fleet-monitor/server/config/notice_types.json`,`fleet-monitor/server/lib/ci-dispatcher.js` `fleet-monitor/server/lib/ci-pool-routes.js`,`fleet-monitor/server/package.json` `fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-draining.json`,`fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-mixed.json` `fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-no-capacity.json`,`fleet-monitor/server/tests/xaca-1441-ci-pool-routes.test.js` (+6 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1991 kb-release-orchestrate park/add for live runs
 - Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`,`share/kanban-hooks/release_orchestrator.py` `share/lcars-ui/index.html`,`share/lcars-ui/js/lcars.js` `share/lcars-ui/tests/test-xaca-1549-orchestration-panel.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1990 orchestrator monitor pane/process probe (ITEM_AT_PROMPT, ITEM_HUNG_BACKGROUND, BUSY_BACKGROUND)

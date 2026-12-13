@@ -75,6 +75,9 @@ _CIH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CIH_VM_STOP_SECS:=120}"
 : "${CIH_DEFAULT_DRAIN_TIMEOUT:=3600}"
 : "${CIH_DEFAULT_ONLINE_TIMEOUT:=300}"
+# XACA-1770: how many times the SCHEDULED recycle (--if-idle) re-runs the recover path for a
+# sentinel left in state=error before it gives up and leaves it for a human (0 = never retry).
+: "${CIH_RECYCLE_AUTO_RETRIES:=2}"
 
 # The three routing variables, in marker order.
 _CIH_VARS="CI_LINUX_RUNNER_HEAVY CI_LINUX_RUNNER CI_MACOS_RUNNER"
@@ -1491,9 +1494,12 @@ cih_cmd_resume() {
 #    "recovering","since":ISO,"updated":ISO,"by":USER,"pid":N,
 #    "stopped":{...},"launchd_disabled":[],"last_error":null|{"rc","step","detail"}}
 # EXISTS from before the first stop until the VM is back and the host's Linux runners are
-# online, then is renamed to <host>.recycle.last.json. state=error means the recycle failed
-# and needs a human (or `recycle --recover`); the sentinel stays so the pool agent keeps
-# refusing to claim jobs. Anything but "absent" means: do not start work on this host.
+# online, then is renamed to <host>.recycle.last.json. state=error means the recycle failed;
+# the sentinel stays so the pool agent keeps refusing LINUX jobs (XACA-1770: a recycle only
+# restarts the Lima VM, so the macOS lane keeps claiming). The scheduled tick re-runs the
+# recover path up to CIH_RECYCLE_AUTO_RETRIES times (counted in "auto_retries"); after that
+# it needs a human (`recycle --recover`). The pool agent reports the state to fleet-monitor,
+# which pages ci-recycle-stuck. Anything but "absent" means: start no Linux work on this host.
 _cih_recycle_state() { _CIH_MARKER_KIND=recycle cih_marker_state "$1"; } # absent|recycling|error|corrupt
 
 # Guest uptime in whole seconds (prints a number); rc 7 when unreadable.
@@ -1542,6 +1548,14 @@ _cih_recycle_body() {
       # XACA-1708-013: the SCHEDULED path heals a sentinel orphaned by a crash/reboot.
       if [ "$CIH_OPT_IFIDLE" = "1" ] && [ "$CIH_OPT_DRYRUN" != "1" ] && [ "$(_cih_recycle_pid_state "$h")" = "dead" ]; then
         _cih_recycle_auto_recover "$h"; return $?
+      fi
+      _cih_fail RECYCLE_PENDING "recycle sentinel present for '$h' (state '$rst'): a recycle is running or was interrupted. Inspect 'ci-host.sh status --host $h'; if no recycle is running use 'recycle --recover'"; return $? ;;
+    error)
+      # XACA-1770: a failed recycle used to wait for a human forever (m1mini: 14 h on 2026-11-07,
+      # 5 days from 2026-11-20). The SCHEDULED path retries the idempotent recover path a bounded
+      # number of times; the lock is held, so no other ci-host operation is running.
+      if [ "$CIH_OPT_IFIDLE" = "1" ] && [ "$CIH_OPT_DRYRUN" != "1" ]; then
+        _cih_recycle_auto_retry "$h"; return $?
       fi
       _cih_fail RECYCLE_PENDING "recycle sentinel present for '$h' (state '$rst'): a recycle is running or was interrupted. Inspect 'ci-host.sh status --host $h'; if no recycle is running use 'recycle --recover'"; return $? ;;
     *) _cih_fail RECYCLE_PENDING "recycle sentinel present for '$h' (state '$rst'): a recycle is running or was interrupted. Inspect 'ci-host.sh status --host $h'; if no recycle is running use 'recycle --recover'"; return $? ;;
@@ -1612,13 +1626,15 @@ _cih_recycle_finish() { # HOST PHASE
 }
 
 # LOCAL busy detection for recycle (no GitHub, no token: the scheduled run is root's launchd
-# context, which has no gh login). Three independent signals; ANY busy => busy (13), and any
+# context, which has no gh login). Two independent signals; ANY busy => busy (13), and any
 # signal that cannot be read => refuse (7), never idle:
 #   1. Linux guest: a Runner.Worker process (limactl shell; the exit status is echoed behind a
 #      marker so a failed limactl is never mistaken for pgrep's "no match").
-#   2. macOS host (only when the host has a macOS lane): Runner.Worker of the CI user.
-#   3. Pool agent: any slot in slots.json that is starting/busy/cleaning. File absent = no
-#      agent state = no slots; present but unparseable/unknown state = unreadable.
+#   2. Pool agent: any LINUX slot in slots.json that is starting/busy/cleaning. File absent = no
+#      agent state = no slots; present but unparseable/unknown state (any OS) = unreadable.
+# XACA-1770: the macOS lane is NOT a signal. A recycle restarts only the Lima VM and never touches
+# the macOS runner (cih_stop_services skips it while recycling), and the pool agent keeps claiming
+# macOS jobs while the sentinel exists, so a running macOS job must not veto (or abort) a recycle.
 # The pinned-queue check of the pause drain is deliberately NOT done: the sentinel (written
 # before the first stop) already makes the pool agent stop claiming, and a job queued for this
 # host simply waits the few minutes a restart takes. 0 idle, 13 busy, 7 unreadable.
@@ -1640,7 +1656,8 @@ busy = False
 for key, e in slots.items():
     st = e.get("state") if isinstance(e, dict) else None
     if st in ("starting", "busy", "cleaning"):
-        busy = True
+        if e.get("os") != "macOS":   # XACA-1770: only the Linux (VM) slots block a recycle
+            busy = True
     elif st not in ("idle", "broken"):
         sys.exit(3)
 print("busy" if busy else "idle")
@@ -1657,25 +1674,13 @@ _cih_recycle_idle_check() { # HOST
     1) ;;
     *) unread="${unread}guest probe unreadable (pgrep rc '${mark:-none}'); " ;;
   esac; fi
-  # 2. macOS lane
-  if [ "$CIH_HAS_MACOS" = "1" ]; then
-    if [ "${CIH_TEST_MODE:-}" = "1" ]; then
-      case "$(command -v "$CIH_PGREP" 2>/dev/null || true)" in "$CIH_TEST_ROOT"/*) ;; *) _cih_fail ENV "test mode: CIH_PGREP is not stubbed"; return $? ;; esac
-    fi
-    "$CIH_PGREP" -u "$CIH_CI_USER" -f '[R]unner[.]Worker' >/dev/null 2>&1; rc=$?
-    case "$rc" in
-      0) busy_what="${busy_what}Runner.Worker running on the macOS lane; " ;;
-      1) ;;
-      *) unread="${unread}macOS Runner.Worker probe failed (pgrep rc $rc); " ;;
-    esac
-  fi
-  # 3. pool agent slots
+  # 2. pool agent slots (Linux slots only, see above)
   out="$(_cih_py -c "$_CIH_PY_SLOTS" "$CIH_AGENT_STATE_DIR/slots.json" 2>/dev/null)"; rc=$?
   if [ "$rc" = "4" ]; then unread="${unread}pool agent slots.json permission denied (EACCES: $CIH_AGENT_STATE_DIR is root-only; run as root, i.e. 'sudo ci-host.sh recycle ...'); "
   elif [ "$rc" != "0" ]; then unread="${unread}pool agent slots.json unreadable (corrupt or unparseable); "
   else case "$out" in
     idle) ;;
-    busy) busy_what="${busy_what}pool agent slot starting/busy/cleaning; " ;;
+    busy) busy_what="${busy_what}pool agent Linux slot starting/busy/cleaning; " ;;
     *) unread="${unread}pool agent slots.json unclassifiable; " ;;
   esac; fi
   if [ -n "$busy_what" ]; then
@@ -1763,6 +1768,24 @@ _cih_recycle_auto_recover() { # HOST
     _cih_log "$CIH_RESULT_DETAIL"; return 0
   fi
   _cih_log "orphaned recycle sentinel for '$h' (recorded pid not running) and the VM is '$vst' or units are not active: auto-running the recover path"
+  _CIH_RECYCLING=1
+  _cih_recycle_finish "$h" recovering
+}
+
+# XACA-1770: scheduled-path retry of a sentinel in state=error. Bounded by CIH_RECYCLE_AUTO_RETRIES
+# (attempts are counted in the sentinel's "auto_retries", written BEFORE the attempt so a crash
+# mid-attempt still counts). Exhausted -> RECYCLE_PENDING rc 14 as before (a human must look).
+_cih_recycle_auto_retry() { # HOST
+  local h="$1" n max="$CIH_RECYCLE_AUTO_RETRIES"
+  case "$max" in ''|*[!0-9]*) max=0 ;; esac
+  n="$(_CIH_MARKER_KIND=recycle cih_marker_get "$h" auto_retries 2>/dev/null)" || n=0
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$n" -ge "$max" ]; then
+    _cih_fail RECYCLE_PENDING "recycle sentinel for '$h' is in state 'error' and the scheduled retries are used up ($n of $max). Inspect 'ci-host.sh status --host $h', fix the cause, then 'recycle --recover'"; return $?
+  fi
+  n=$((n + 1))
+  cih_marker_write "$h" "auto_retries:=$n" || return $?
+  _cih_log "recycle sentinel for '$h' is in state 'error': scheduled retry $n of $max of the recover path"
   _CIH_RECYCLING=1
   _cih_recycle_finish "$h" recovering
 }

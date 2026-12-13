@@ -40,6 +40,7 @@
       "agentVersion": "1.0.0",
       "pauseMarker": "draining",
       "pauseDrift": false,
+      "recycleSentinel": null,
       "capacity": {
         "memTotalBytes": 17179869184,
         "memReclaimableBytes": 4080000000,
@@ -109,6 +110,7 @@
       "agentVersion": "1.0.0",
       "pauseMarker": null,
       "pauseDrift": null,
+      "recycleSentinel": null,
       "capacity": {
         "memTotalBytes": 17179869184,
         "memReclaimableBytes": 4080000000,

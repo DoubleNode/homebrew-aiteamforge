@@ -70,6 +70,8 @@ const REPORT_STATES = ['started', 'completed', 'failed', 'cancelled'];
 const PAUSE_MARKERS = ['absent', 'draining', 'paused', 'resuming', 'corrupt'];
 // XACA-1444-001: optional self-report of the host's CI capability (XACA-1443 dormant bundle). Never inferred server-side.
 const CAPABILITY_VALUES = ['dormant', 'enabled'];
+// XACA-1770: the host's VM-recycle sentinel as the agent read it (opt-in on the agent: sendRecycleState).
+const RECYCLE_SENTINELS = ['absent', 'recycling', 'error', 'corrupt'];
 const MAX_SLOTS = 32;
 
 // Same byte-identical body as auth-middleware's UNAUTHORIZED_BODY (contract §4: no reason leaks).
@@ -119,7 +121,7 @@ const CAPACITY_SPEC = {
 /** Allowlist-copy (validatePush style): returns a fresh object holding only known, valid fields. */
 function validatePoll(body) {
     if (!isPlainObject(body)) bad('body must be a JSON object');
-    noUnknown(body, ['schemaVersion', 'agentVersion', 'capacity', 'slots', 'pauseMarker', 'capability'], 'poll');
+    noUnknown(body, ['schemaVersion', 'agentVersion', 'capacity', 'slots', 'pauseMarker', 'capability', 'recycleSentinel'], 'poll');
     if (body.schemaVersion !== SCHEMA_VERSION) {
         throw new PollValidationError('unsupported schemaVersion', { expected: SCHEMA_VERSION });
     }
@@ -167,6 +169,12 @@ function validatePoll(body) {
             bad(`capability: must be one of ${CAPABILITY_VALUES.join('|')}`);
         }
         out.capability = body.capability;
+    }
+    if (has(body, 'recycleSentinel')) {
+        if (typeof body.recycleSentinel !== 'string' || !RECYCLE_SENTINELS.includes(body.recycleSentinel)) {
+            bad(`recycleSentinel: must be one of ${RECYCLE_SENTINELS.join('|')}`);
+        }
+        out.recycleSentinel = body.recycleSentinel;
     }
     return out;
 }
@@ -342,6 +350,7 @@ function registerCiPoolRoutes(app, deps) {
             const rep = { receivedAt: now, capacity: parsed.capacity, slots: parsed.slots, agentVersion: parsed.agentVersion };
             if (parsed.pauseMarker !== undefined) rep.pauseMarker = parsed.pauseMarker;
             if (parsed.capability !== undefined) rep.capability = parsed.capability;
+            if (parsed.recycleSentinel !== undefined) rep.recycleSentinel = parsed.recycleSentinel;
             reports.set(machineId, rep);
 
             const on = dispatcherOn();
@@ -435,6 +444,8 @@ function registerCiPoolRoutes(app, deps) {
                     agentVersion: r ? r.agentVersion : null,
                     pauseMarker: r && r.pauseMarker !== undefined ? r.pauseMarker : null,
                     pauseDrift: r ? pauseDrift(r.pauseMarker, m.paused) : null,
+                    // XACA-1770 (additive): null when the agent does not send it (sendRecycleState off).
+                    recycleSentinel: r && r.recycleSentinel !== undefined ? r.recycleSentinel : null,
                     capacity: r ? r.capacity : null,
                     slots: r ? r.slots : null,
                     // XACA-1444-001 (additive): derived read model, rules in ci-pool-derive.js.

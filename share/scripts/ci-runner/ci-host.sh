@@ -56,7 +56,8 @@ Exit codes (stable; the last stdout line is `RESULT: <NAME> host=<h> rc=<n> deta
   11  TRANSITIONAL    `status` only: `draining`/`resuming`, drift, or corrupt marker.
   12  DEGRADED        `status` only: active (no marker), but VM down or H's runners not online.
   13  BUSY            `recycle` only: a CI job is running on the host (local check). Nothing was stopped.
-  14  RECYCLE_PENDING `recycle` only: a recycle sentinel exists (running or interrupted). Use `recycle --recover`.
+  14  RECYCLE_PENDING `recycle` only: a recycle sentinel exists (running or interrupted), or an `error` sentinel's
+                  scheduled retries are used up (CIH_RECYCLE_AUTO_RETRIES, default 2). Use `recycle --recover`.
   (recycle also uses 3 REFUSED = VM not Running, 9 STATE_CONFLICT = operator pause marker / corrupt sentinel / live lock,
    6 / 7 / 8 as for pause and resume.)
 USAGE

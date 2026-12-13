@@ -20,6 +20,7 @@
     {"id": "ci-fork-job-on-pool",   "defaultSeverity": "warning",  "description": "A fork pull-request job asked for a pool runner and was refused."},
     {"id": "ci-job-misconfigured",  "defaultSeverity": "warning",  "description": "A pool job has ambiguous or invalid runner labels and cannot be placed."},
     {"id": "ci-queue-age",          "defaultSeverity": "high",     "description": "CI jobs have waited past the queue-age threshold on a label set. Paged once per incident."},
-    {"id": "ci-capacity-restored",  "defaultSeverity": "info",     "description": "A CI no-capacity or queue-age incident has cleared (one notice per incident)."}
+    {"id": "ci-capacity-restored",  "defaultSeverity": "info",     "description": "A CI no-capacity, queue-age or recycle incident has cleared (one notice per incident)."},
+    {"id": "ci-recycle-stuck",      "defaultSeverity": "high",     "description": "A CI host's Lima VM recycle failed or is stuck, so its pool agent takes no Linux jobs. Paged once per incident."}
   ]
 }

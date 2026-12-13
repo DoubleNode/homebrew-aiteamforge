@@ -72,6 +72,14 @@ const NO_CAPACITY_AFTER_MS = 120 * 1000;
 // clear window of exactly that length would close (and re-page) on every flap.
 const INCIDENT_CLEAR_MS = 5 * 60 * 1000;
 const FALLBACK_DELAY_MS = 60 * 1000;
+// XACA-1770: ci-recycle-stuck. A host whose agent reports its VM-recycle sentinel in state error (or corrupt)
+// pages at once; one still 'recycling' pages after RECYCLE_STUCK_MS (a healthy recycle is a VM stop + start +
+// the online wait: minutes, 15 min at the longest manual --online-timeout). Only reports younger than
+// RECYCLE_REPORT_MAX_AGE_MS count: a host that stopped polling is machine-offline's job, and its incident
+// closes silently (unobservable, so no false recovery).
+const RECYCLE_STUCK_MS = 45 * 60 * 1000;
+const RECYCLE_REPORT_MAX_AGE_MS = 15 * 60 * 1000;
+const RECYCLE_TYPE = 'ci-recycle-stuck';
 const TICK_FAIL_ALERT_AFTER = 3;
 const MINT_FAIL_ALERT_AFTER = 3;
 // Backstop against ghost demand (XACA-1441 PR #1083 review): a tracked job whose runners keep
@@ -241,7 +249,7 @@ function createDispatcher(deps) {
     // XACA-1763-004: the incident alert types must be in the FLEET ROUTE SET or the page is dropped (the
     // 2026-11-06 stall). Mirrors lib/tap-lock-watcher.js checkRoutes(): warn LOUDLY, at most hourly; a null coverage
     // (notify hub not wired yet) defers the check to the next tick. Never throws.
-    const INCIDENT_NOTICE_TYPES = ['ci-no-capacity', 'ci-queue-age', 'ci-capacity-restored'];
+    const INCIDENT_NOTICE_TYPES = ['ci-no-capacity', 'ci-queue-age', 'ci-capacity-restored', RECYCLE_TYPE];
     const routeCoverage = typeof d.routeCoverage === 'function' ? d.routeCoverage
         : (types) => require('./fleet-notices').fleetRouteCoverage(types);
     // Re-checked hourly (XACA-1763-013): routes can be edited at any time, and a one-shot check hid a
@@ -971,6 +979,43 @@ function createDispatcher(deps) {
         for (const setKey of [...queueAlerting]) if (!over.has(setKey)) queueAlerting.delete(setKey);
     }
     const queueAge = () => queueAgeView(now());
+
+    // ------------------------------------------------- recycle sentinel (XACA-1770)
+    // 2026-11-07 / 11-20 / 11-25: a failed `ci-host.sh recycle` left <host>.recycle.json in state=error and the
+    // agent held claims for 14 h to 5 days with nothing naming the cause. machine -> epoch ms the CURRENT
+    // 'recycling' run was first seen (in memory: a server restart restarts the clock, which only delays a page).
+    const recyclingSince = new Map();
+    function raiseRecycleAlerts(nowMs) {
+        const active = [];
+        const unobserved = [];
+        for (const [id, r] of reports) {
+            const ref = `recycle:${id}`;
+            const fresh = r && Number.isFinite(r.receivedAt) && nowMs - r.receivedAt <= RECYCLE_REPORT_MAX_AGE_MS;
+            const st = fresh ? r.recycleSentinel : undefined;
+            if (st === undefined) { recyclingSince.delete(id); unobserved.push(ref); continue; }
+            if (st !== 'recycling') recyclingSince.delete(id);
+            else if (!recyclingSince.has(id)) recyclingSince.set(id, nowMs);
+            const stuckFor = st === 'recycling' ? nowMs - recyclingSince.get(id) : 0;
+            if (st !== 'error' && st !== 'corrupt' && !(st === 'recycling' && stuckFor >= RECYCLE_STUCK_MS)) continue;
+            active.push(ref);
+            const why = st === 'recycling'
+                ? `has been recycling for ${Math.round(stuckFor / 60000)} min`
+                : st === 'error' ? 'failed (sentinel in state error)' : 'left a corrupt or unreadable sentinel';
+            const res = alerts.raiseIncident(RECYCLE_TYPE, {
+                severity: 'high',
+                title: `CI host ${id}: Lima VM recycle ${st === 'recycling' ? 'stuck' : 'failed'}`,
+                body: `The VM recycle on ${id} ${why}. Its pool agent takes no Linux jobs while the sentinel exists (macOS jobs are unaffected). The scheduled recycle retries a failed run a bounded number of times; otherwise run 'sudo ci-host.sh status --host ${id}', fix the cause, then 'sudo ci-host.sh recycle --host ${id} --recover' (runbook: recycle).`,
+                ref,
+            });
+            if (res.raised) writeAudit('alert', { machine: id, reason: RECYCLE_TYPE });
+        }
+        if (unobserved.length > 0 && typeof alerts.closeIncidents === 'function') alerts.closeIncidents(RECYCLE_TYPE, unobserved);
+        for (const id of [...recyclingSince.keys()]) if (!reports.has(id)) recyclingSince.delete(id);
+        alerts.sweepIncidents(RECYCLE_TYPE, active, (ref) => ({
+            title: `CI host ${ref.replace(/^recycle:/, '')}: VM recycle sentinel cleared`,
+            body: `The recycle sentinel on ${ref.replace(/^recycle:/, '')} is gone; its pool agent takes Linux jobs again. The incident is closed.`,
+        }));
+    }
     /**
      * noCapSince only counts once it is alertable: live mode and waited >= NO_CAPACITY_AFTER_MS. In
      * shadow the persistent runners still serve the job, so a bare "no live host" is not an outage.
@@ -997,7 +1042,7 @@ function createDispatcher(deps) {
         if (ticking) return ticking;
         if (!isEnabled() || stopped) {
             // Dormant: the stall can no longer be observed; close open incidents silently (see decide()).
-            if (!isEnabled() && typeof alerts.closeIncidents === 'function') { alerts.closeIncidents('ci-no-capacity'); alerts.closeIncidents('ci-queue-age'); }
+            if (!isEnabled() && typeof alerts.closeIncidents === 'function') { alerts.closeIncidents('ci-no-capacity'); alerts.closeIncidents('ci-queue-age'); alerts.closeIncidents(RECYCLE_TYPE); }
             return Promise.resolve(null);
         }
         checkRoutes();
@@ -1008,6 +1053,7 @@ function createDispatcher(deps) {
                 const d2 = await watcher.runCycle();
                 if (Number.isFinite(d2) && d2 > 0) delay = d2;
                 await decide();
+                raiseRecycleAlerts(now());
                 lastTickAt = new Date(now()).toISOString();
                 tickFailures = 0;
             } catch (e) {
@@ -1286,4 +1332,5 @@ function refusalsAuditText(refusals) {
 module.exports = {
     refusalsAuditText, createDispatcher, wireCiPool, hasCredentials, dormantReason, globalMode, priorityRank, surgePlan,
     NO_CAPACITY_AFTER_MS, INCIDENT_CLEAR_MS, FALLBACK_DELAY_MS, MAX_MINTS_PER_JOB, MAX_TRACKED_MS, MAX_CONFIG_REJECTED, reportAccountsFor,
+    RECYCLE_STUCK_MS, RECYCLE_REPORT_MAX_AGE_MS,
 };

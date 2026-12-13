@@ -440,7 +440,7 @@ describe('fleet-route coverage warning (XACA-1763-004)', () => {
         assert.match(w[0], /ci-no-capacity, ci-queue-age, ci-capacity-restored/);
         assert.match(w[0], /PUT \/api\/notify\/fleet-routes/);
         assert.equal(seen.length, 1, 'checked once, then never again');
-        assert.deepEqual(seen[0], ['ci-no-capacity', 'ci-queue-age', 'ci-capacity-restored']);
+        assert.deepEqual(seen[0], ['ci-no-capacity', 'ci-queue-age', 'ci-capacity-restored', 'ci-recycle-stuck']);
     });
 
     test('hub not wired yet (null) defers to the next tick; fully routed stays silent', async () => {

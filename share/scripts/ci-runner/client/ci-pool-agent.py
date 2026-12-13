@@ -95,6 +95,8 @@ def load_config(path=None):
         "statePath": raw.get("statePath") or DEFAULT_STATE_PATH,
         # see build_poll_body: only an explicit JSON true enables it (default off)
         "sendPauseMarker": raw.get("sendPauseMarker") is True,
+        # XACA-1770: report the recycle sentinel state (`recycleSentinel`); same opt-in rule
+        "sendRecycleState": raw.get("sendRecycleState") is True,
         # XACA-1445-012 persistent-runner switch (all optional)
         "persistentStatePath": raw.get("persistentStatePath") or DEFAULT_PERSIST_PATH,
         "launchctl": raw.get("launchctl") or DEFAULT_LAUNCHCTL,
@@ -355,27 +357,47 @@ def read_pause_marker(marker_dir, machine):
     return d["state"]
 
 
+RECYCLE_STATES = ("absent", "recycling", "error", "corrupt")
+# XACA-1770: the OS lanes a recycle takes down. `ci-host.sh recycle` restarts ONLY the Lima VM
+# (it never stops the macOS runner), so only Linux claims are held while the sentinel exists.
+RECYCLE_HELD_OS = ("Linux",)
+
+
+def recycle_state(marker_dir, machine):
+    """XACA-1770: classify the VM-recycle sentinel <dir>/<machine>.recycle.json
+    (written by `ci-host.sh recycle`, XACA-1708-004) as one of RECYCLE_STATES.
+
+    "absent" ONLY for a definite does-not-exist (ENOENT/ENOTDIR). A sentinel whose
+    "state" is recycling/error is that state; present but unreadable (EACCES, EIO),
+    unparseable or wrong-shaped is "corrupt". Every state but "absent" holds claims
+    (see recycle_in_progress); the distinction only feeds the fleet-monitor alert.
+    A machine name that cannot form a sentinel filename is "absent" (the poll
+    itself is refused as BAD_CONFIG).
+    """
+    if not machine or not re.match(r"^[A-Za-z0-9._-]+$", machine):
+        return "absent"
+    path = os.path.join(marker_dir or DEFAULT_MARKER_DIR, host_key(machine) + ".recycle.json")
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except (OSError, ValueError):
+        return "corrupt"
+    st = d.get("state") if isinstance(d, dict) else None
+    return st if st in ("recycling", "error") else "corrupt"
+
+
 def recycle_in_progress(marker_dir, machine):
-    """XACA-1708-005: True while the VM-recycle sentinel <dir>/<machine>.recycle.json
-    exists (written by `ci-host.sh recycle`, XACA-1708-004). While it does the agent
-    claims nothing and advertises no idle slot.
+    """XACA-1708-005: True while the VM-recycle sentinel exists. While it does the
+    agent claims no RECYCLE_HELD_OS (Linux) job and advertises no idle Linux slot;
+    XACA-1770 scoped this from every slot to the lanes the recycle takes down.
 
     FAIL CLOSED: the only "no recycle" answer is a definite does-not-exist
     (ENOENT/ENOTDIR). Present, unparseable, wrong-shaped, or any other error
-    (EACCES, EIO, ...) all return True. The content is deliberately not
-    validated: existence is the contract. A machine name that cannot form a
-    sentinel filename returns False (the poll itself is refused as BAD_CONFIG).
+    (EACCES, EIO, ...) all return True: existence is the contract.
     """
-    if not machine or not re.match(r"^[A-Za-z0-9._-]+$", machine):
-        return False
-    path = os.path.join(marker_dir or DEFAULT_MARKER_DIR, host_key(machine) + ".recycle.json")
-    try:
-        os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        return True
-    return True
+    return recycle_state(marker_dir, machine) != "absent"
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +612,7 @@ def validate_server_url(url, allow_insecure=False):
     return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path.rstrip("/"), "", ""))
 
 
-def build_poll_body(report, send_pause_marker=False):
+def build_poll_body(report, send_pause_marker=False, send_recycle_state=False):
     """C3 body from collect_capacity()'s report.
 
     `pauseMarker` is part of C3 (server allowlist, XACA-1441-025) and surfaces
@@ -600,10 +622,16 @@ def build_poll_body(report, send_pause_marker=False):
     default stays False on purpose: a hand-built or legacy agent.json, or a
     host polling an older server that still answers 400 to unknown fields,
     fails safe (that 400 would make the machine read stale and ineligible).
+
+    `recycleSentinel` (XACA-1770: absent|recycling|error|corrupt) follows the
+    same rule with "sendRecycleState": true. fleet-monitor pages
+    ci-recycle-stuck from it; enable it only once the server accepts the field.
     """
     body = dict(report)
     if not send_pause_marker:
         body.pop("pauseMarker", None)
+    if not send_recycle_state:
+        body.pop("recycleSentinel", None)
     return body
 
 
@@ -1545,23 +1573,32 @@ class PollLoop(object):
     def step(self):
         self._guard("reap", self.sup.reap)
         slots = self._guard("slots_state", self.sup.slots_state) or []
-        recycling = recycle_in_progress(self.config.get("markerDir"),
-                                        self.config.get("machine"))
+        rstate = recycle_state(self.config.get("markerDir"), self.config.get("machine"))
+        recycling = rstate != "absent"
         if recycling:
             # XACA-1708-005: advertise no idle slot ("cleaning" is online but not
             # claimable, assignmentId stays null); busy/starting/broken pass through.
-            slots = [dict(s, state="cleaning") if s.get("state") == "idle" else s
+            # XACA-1770: only the lanes the recycle takes down (the Linux VM); the
+            # macOS lane keeps claiming, so a failed VM recycle cannot stall it.
+            slots = [dict(s, state="cleaning")
+                     if s.get("state") == "idle" and s.get("os") in RECYCLE_HELD_OS else s
                      for s in slots]
-        if recycling != self._last_recycling:
-            log.info("recycle sentinel: %s", "present, claims held" if recycling else "absent")
-            self._last_recycling = recycling
+        if rstate != self._last_recycling:
+            if recycling:
+                log.info("recycle sentinel: present (state %s), Linux claims held; macOS lane unaffected",
+                         rstate)
+            else:
+                log.info("recycle sentinel: absent")
+            self._last_recycling = rstate
         self._recycling = recycling
         report = collect_capacity(self.config, slots, self.cache, self.swap_tracker)
+        report["recycleSentinel"] = rstate
         marker = report.get("pauseMarker")
         if marker != self._last_marker:
             log.info("pause marker: %s", marker)
             self._last_marker = marker
-        body = build_poll_body(report, self.config.get("sendPauseMarker") is True)
+        body = build_poll_body(report, self.config.get("sendPauseMarker") is True,
+                               self.config.get("sendRecycleState") is True)
         res = poll(self.config, body, self.allow_insecure, self.opener)
         delay = self._handle(res)
         if res.kind not in (UNAUTHORIZED, KEY_INVALID, BAD_CONFIG):
@@ -1608,22 +1645,27 @@ class PollLoop(object):
         for cid in resp["cancel"]:
             log.info("cancel requested id=%s", cid)
             self._guard("cancel", self.sup.cancel, cid)
-        runnable = resp["enabled"] and not resp["paused"] and not self._recycling
+        runnable = resp["enabled"] and not resp["paused"]
         for a in resp["assignments"]:
-            # XACA-1708-007: the sentinel is first read at the top of step(), BEFORE the poll round trip.
-            # `ci-host.sh recycle` may write it (and run its "idle?" re-check) inside that window; read it
-            # again immediately before starting anything so a job is never started behind a visible sentinel.
-            if runnable and not self._recycling and recycle_in_progress(
-                    self.config.get("markerDir"), self.config.get("machine")):
-                self._recycling = True
-                runnable = False
             if not runnable:
                 # Contract says this list is empty when paused/disabled. If it is not,
                 # start NOTHING; fail the assignment so the server frees it.
                 log.warning("assignment id=%s received while paused/disabled; not started", a.id)
-                self.outbox.add(a.id, "failed",
-                                reason="agent-recycling" if self._recycling else "agent-paused")
+                self.outbox.add(a.id, "failed", reason="agent-paused")
                 continue
+            if a.os in RECYCLE_HELD_OS:
+                # XACA-1708-007: the sentinel is first read at the top of step(), BEFORE the poll round
+                # trip. `ci-host.sh recycle` may write it (and run its "idle?" re-check) inside that
+                # window; read it again immediately before starting so a Linux job is never started
+                # behind a visible sentinel. XACA-1770: a macOS job is not held (the VM is not its lane).
+                if not self._recycling and recycle_in_progress(
+                        self.config.get("markerDir"), self.config.get("machine")):
+                    self._recycling = True
+                if self._recycling:
+                    log.warning("assignment id=%s os=%s received during a VM recycle; not started",
+                                a.id, a.os)
+                    self.outbox.add(a.id, "failed", reason="agent-recycling")
+                    continue
             log.info("assignment id=%s os=%s runner=%s", a.id, a.os, a.runner_name)
             try:
                 self.sup.start(a)
