@@ -20377,7 +20377,7 @@ _kb_build_ux_prompt() {
     # UX expert routing table
     # Teams with no UX expert (command, dns, finance, legal, medical) are listed
     # for completeness; callers should not reach this builder for those teams.
-    local ux_persona ux_substitute ux_role
+    local ux_persona ux_substitute ux_role ux_overridden=""
     case "$team" in
         freelance|freelance-*)
             # XACA-1881: real freelance teams are slugged freelance-<client>-<project>
@@ -20405,9 +20405,62 @@ _kb_build_ux_prompt() {
             ;;
     esac
 
+    # XACA-1827: KB_UX_PERSONA overrides the routed persona for this launch
+    # (the default table above is unchanged). Only a plain persona slug is
+    # accepted -- it is interpolated into the prompt -- anything else is
+    # ignored with a warning on stderr (callers capture stdout only).
+    if [[ -n "${KB_UX_PERSONA:-}" ]]; then
+        # A well-formed slug must also name a known agent: a `name: <slug>` line inside the
+        # YAML frontmatter of a *.md in a persona dir where personas are really installed:
+        #   ./.claude/agents, ~/.claude/agents, $AITEAMFORGE_DIR/<team>/personas/agents,
+        #   <brew prefix>/opt/aiteamforge/libexec/share/personas/<team>/agents
+        # ($HOMEBREW_PREFIX when set, else /opt/homebrew and /usr/local). general-purpose is
+        # built in. With no persona dir at all the name cannot be checked: used with a warning.
+        local _ux_known="" _ux_searched="" _ux_d _ux_pfx _ux_dirs=""
+        if [[ "$KB_UX_PERSONA" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+            if [[ "$KB_UX_PERSONA" == "general-purpose" ]]; then
+                _ux_known=1
+            else
+                _ux_dirs="${PWD}/.claude/agents"$'\n'"${HOME}/.claude/agents"
+                if [[ -n "${AITEAMFORGE_DIR:-}" && -d "$AITEAMFORGE_DIR" ]]; then
+                    _ux_dirs+=$'\n'"$(find "$AITEAMFORGE_DIR" -mindepth 3 -maxdepth 3 -type d -path '*/personas/agents' 2>/dev/null)"
+                fi
+                # An array, not ${HOMEBREW_PREFIX:-a b}: zsh does not word-split that expansion.
+                local -a _ux_pfxs=(/opt/homebrew /usr/local)
+                [[ -n "${HOMEBREW_PREFIX:-}" ]] && _ux_pfxs=("$HOMEBREW_PREFIX")
+                for _ux_pfx in "${_ux_pfxs[@]}"; do
+                    [[ -d "$_ux_pfx/opt/aiteamforge/libexec/share/personas" ]] || continue
+                    _ux_dirs+=$'\n'"$(find "$_ux_pfx/opt/aiteamforge/libexec/share/personas" -mindepth 2 -maxdepth 2 -type d -name agents 2>/dev/null)"
+                done
+                while IFS= read -r _ux_d; do
+                    [[ -n "$_ux_d" && -d "$_ux_d" ]] || continue
+                    _ux_searched=1
+                    if find "$_ux_d" -maxdepth 1 -name '*.md' -type f -exec awk -v n="name: $KB_UX_PERSONA" \
+                        'FNR==1 {fm=($0=="---"); next} fm && $0=="---" {fm=0} fm && $0==n {print "HIT"; exit}' {} + 2>/dev/null | grep -q HIT; then
+                        _ux_known=1; break
+                    fi
+                done <<< "$_ux_dirs"
+            fi
+        fi
+        if [[ "$KB_UX_PERSONA" =~ ^[a-z][a-z0-9_-]*$ && -n "$_ux_searched" && -z "$_ux_known" ]]; then
+            echo "⚠️  _kb_build_ux_prompt: ignoring KB_UX_PERSONA='${KB_UX_PERSONA}' (no agent definition with that name; keeping '${ux_persona}')" >&2
+        elif [[ "$KB_UX_PERSONA" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+            [[ -n "$_ux_known" ]] || echo "⚠️  _kb_build_ux_prompt: KB_UX_PERSONA='${KB_UX_PERSONA}' could not be verified (no persona directory found); using it as given" >&2
+            if [[ "$ux_persona" == "general-purpose" ]]; then
+                ux_role="UX/UI evaluation (persona set by KB_UX_PERSONA; team '$team' has no routed UX expert)"
+            fi
+            ux_persona="$KB_UX_PERSONA"
+            ux_substitute=""
+            ux_overridden=1
+        else
+            echo "⚠️  _kb_build_ux_prompt: ignoring KB_UX_PERSONA='${KB_UX_PERSONA}' (expected a persona slug such as lal)" >&2
+        fi
+    fi
+
     local prompt="You are the UX expert conducting a UX/UI evaluation of a Pull Request for kanban item [$item_id].\n\n"
 
-    if [[ "$ux_persona" != "general-purpose" ]]; then
+    # XACA-1827: an explicit override (even general-purpose) is a chosen persona, not a routing gap.
+    if [[ "$ux_persona" != "general-purpose" || -n "$ux_overridden" ]]; then
         prompt+="**Your persona:** ${ux_persona}"
         if [[ -n "$ux_substitute" ]]; then
             prompt+=" (substitute: ${ux_substitute})"

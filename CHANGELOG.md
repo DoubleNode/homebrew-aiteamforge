@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1827 KB_UX_PERSONA override and portable UX prompt source lines
+- Tap files updated in this publish: `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1996 kb-pr-monitor reports red CI and unlaunched stale gates early
 - Tap files updated in this publish: `share/scripts/kb-pr-monitor`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1770 failed VM recycle no longer holds macOS lane; bounded retry + ci-recycle-stuck alert
