@@ -6438,10 +6438,14 @@ update_shell_helpers() {
 # inject-time-context.sh are actually WIRED as hooks in settings.json.template
 # — those are the files whose absence breaks a live hook, so those are the
 # ones worth a loud warning if still missing after materialize.
+# XACA-1604: damage-control/_kanban_auth.py is mandatory too. It is not wired
+# in settings.json, but the edit and write hooks import it, and without it they
+# fail CLOSED (every edit and write blocked), so its absence breaks live hooks.
 _xaca0771_mandatory_hook_basenames() {
   cat <<'EOF'
 inject-time-context.sh
 block-icloud-paths.py
+damage-control/_kanban_auth.py
 damage-control/bash-tool-damage-control.py
 damage-control/edit-tool-damage-control.py
 damage-control/write-tool-damage-control.py

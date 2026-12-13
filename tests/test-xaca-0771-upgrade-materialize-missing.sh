@@ -343,7 +343,8 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════
 test_start "T7: missing damage-control/*.py hook scripts are CREATED by update_claude_hooks"
 _T7_ALL_PRESENT=true
-for _dc in bash-tool-damage-control.py edit-tool-damage-control.py write-tool-damage-control.py; do
+# XACA-1604: _kanban_auth.py is imported by the edit/write hooks, so it must land too.
+for _dc in _kanban_auth.py bash-tool-damage-control.py edit-tool-damage-control.py write-tool-damage-control.py; do
     if [ ! -f "$T5_CLAUDE/hooks/damage-control/$_dc" ]; then
         _T7_ALL_PRESENT=false
         break
@@ -353,6 +354,16 @@ if [ "$_T7_ALL_PRESENT" = true ]; then
     test_pass
 else
     test_fail "one or more damage-control/*.py hook scripts missing under $T5_CLAUDE/hooks/damage-control/ (reusing T5's run)"
+fi
+
+# XACA-1604: the assert-present list itself must name _kanban_auth.py, or a
+# failed copy would go unreported (install_hooks copies it either way, so T7
+# alone cannot catch the list losing it).
+test_start "T7b: _xaca0771_mandatory_hook_basenames lists damage-control/_kanban_auth.py"
+if grep -qxF 'damage-control/_kanban_auth.py' <<<"$(_xaca0771_mandatory_hook_basenames)"; then
+    test_pass
+else
+    test_fail "damage-control/_kanban_auth.py missing from _xaca0771_mandatory_hook_basenames"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
