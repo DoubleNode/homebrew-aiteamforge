@@ -6866,6 +6866,9 @@ update_claude_settings() {
   # receipt (v2 set keyed by canonical settings path, written BEFORE the file
   # write) and backup rules: _xaca1227_remove_legacy_template_plugins() in
   # install-claude-config.sh. Same subshell/fail-soft pattern as above.
+  # XACA-1774: legacy ids that are INSTALLED here (plugin registry under
+  # $CLAUDE_CONFIG_DIR/plugins) are kept (kept-installed=...); an unreadable
+  # registry returns rc 3 (untouched, no receipt; the next upgrade retries).
   local _xaca1227_result="" _xaca1227_rc=0
   _xaca1227_result="$(
       AITEAMFORGE_DIR="${WORKING_DIR}"

@@ -1848,6 +1848,58 @@ _xaca1227_legacy_template_plugins() {
     printf '%s\n' '["frontend-design@claude-plugins-official","atlassian@claude-plugins-official","firebase@claude-plugins-official","swift-lsp@claude-plugins-official","kanban-integration@local"]'
 }
 
+# XACA-1774: is legacy plugin <id> ("name@marketplace") resolvable on THIS
+# machine? XACA-1227 assumed the 4 @claude-plugins-official ids never resolve on
+# a consumer, but every fleet box has them INSTALLED and working, so blindly
+# removing them silently disabled 4 working plugins. A legacy key is only
+# removable when it CANNOT resolve here.
+#
+# Reads ${CLAUDE_CONFIG_DIR}/plugins/installed_plugins.json and
+# known_marketplaces.json (the same config dir the target settings.json lives in).
+#   installed_plugins.json v2: {"version":2,"plugins":{"<id>":[{scope,...},...]}}
+#                          v1: {"plugins":{"<id>":{...}}}
+#   "Installed" = .plugins has <id> with a non-empty value, at ANY scope. Keeping
+#   a project-only key costs at most one `claude doctor` warning; wrongly removing
+#   one disables a working plugin, so the asymmetric risk says keep.
+#   known_marketplaces.json: object keyed by marketplace name.
+# rc 0 resolvable (installed AND marketplace known) -- keep the key
+#    1 unresolvable (a registry file is absent, the id is not installed, or its
+#      marketplace is unknown) -- safe to remove
+#    3 a registry file EXISTS but is unreadable / not the expected shape --
+#      the caller must fail closed (remove nothing, record nothing)
+# Both files are validated before either is consulted, so an unreadable file
+# always yields rc 3 regardless of what the other one says.
+_xaca1774_legacy_plugin_resolvable() {
+    local id="$1" pdir installed markets market
+    pdir="${CLAUDE_CONFIG_DIR}/plugins"
+    installed="${pdir}/installed_plugins.json"
+    markets="${pdir}/known_marketplaces.json"
+    market="${id##*@}"
+    [[ -n "$id" && "$market" != "$id" && -n "$market" ]] || return 1
+
+    if [[ -e "$installed" || -L "$installed" ]]; then
+        jq -e 'type == "object" and (((.plugins // {}) | type) == "object")' \
+            "$installed" >/dev/null 2>&1 || return 3
+    fi
+    if [[ -e "$markets" || -L "$markets" ]]; then
+        jq -e 'type == "object"' "$markets" >/dev/null 2>&1 || return 3
+    fi
+    [[ -f "$installed" && -f "$markets" ]] || return 1
+
+    # jq -e: 0 true, 1 false/null, >1 error. An error is NOT "absent": fail closed.
+    local rc=0
+    jq -e --arg id "$id" '
+        (.plugins // {}) as $p
+        | ($p | has($id)) and ($p[$id] as $v
+            | $v != null and $v != false
+              and ((($v | type) != "array" and ($v | type) != "object") or ($v | length) > 0))' \
+        "$installed" >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0) ;; 1) return 1 ;; *) return 3 ;; esac
+    jq -e --arg m "$market" 'has($m)' "$markets" >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0) ;; 1) return 1 ;; *) return 3 ;; esac
+    return 0
+}
+
 # Receipt (v2): ${AITEAMFORGE_DIR}/.xaca1227-legacy-plugins.receipt, a SET of
 # covered settings files:
 #   {"ticket":"XACA-1227","version":2,
@@ -1931,10 +1983,12 @@ _xaca1227_receipt_covers() {
     esac
 }
 
-# $1 canonical target, $2 JSON array of removed ids, $3 backup path or "".
+# $1 canonical target, $2 JSON array of removed ids, $3 backup path or "",
+# $4 (optional, XACA-1774) JSON array of legacy ids KEPT because they are
+# installed here (default []). Readers ignore unknown fields: no version bump.
 # Merges into the receipt set; refuses (rc 1) to touch an unreadable receipt.
 _xaca1227_write_receipt() {
-    local canon="$1" removed="$2" backup="$3" receipt tmp state existing v1t v1c
+    local canon="$1" removed="$2" backup="$3" kept_installed="${4:-[]}" receipt tmp state existing v1t v1c
     receipt="$(_xaca1227_receipt_path)"
     state="$(_xaca1227_receipt_state)"
     case "$state" in
@@ -1951,9 +2005,9 @@ _xaca1227_write_receipt() {
     mkdir -p "$(dirname "$receipt")" 2>/dev/null || return 1
     tmp="$(mktemp "${receipt}.XXXXXX" 2>/dev/null)" || return 1
     if ! jq -n -c --argjson ex "$existing" --arg k "$canon" --argjson r "$removed" --arg b "$backup" \
-            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson ki "$kept_installed" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{ticket:"XACA-1227",version:2,
-              targets:((($ex.targets) // {}) + {($k):{removed:$r,backup:(if $b=="" then null else $b end),at:$at}})}' \
+              targets:((($ex.targets) // {}) + {($k):{removed:$r,kept_installed:$ki,backup:(if $b=="" then null else $b end),at:$at}})}' \
             > "$tmp" 2>/dev/null \
         || ! jq -e --arg k "$canon" '.version == 2 and (.targets | has($k))' "$tmp" >/dev/null 2>&1 \
         || ! mv -f "$tmp" "$receipt" 2>/dev/null; then
@@ -1988,18 +2042,26 @@ _xaca1227_template_is_clean() {
 # enabledPlugins[<id>] == true (JSON true; not "true", 1, false or objects) for
 # the 5 legacy ids, once per settings file (canonical identity, see receipt v2
 # above). Never touches any other key. An emptied enabledPlugins stays {}.
+# XACA-1774: a true-valued legacy id that RESOLVES on this machine
+# (_xaca1774_legacy_plugin_resolvable rc 0: installed + marketplace known) is
+# KEPT; only unresolvable ids are removed. Already-migrated (receipt-covered)
+# files are never revisited and nothing is restored (decision: prevent-only).
 #
 # Usage: _xaca1227_remove_legacy_template_plugins [--dry-run]
-# Env:   CLAUDE_CONFIG_DIR (target = $CLAUDE_CONFIG_DIR/settings.json),
-#        AITEAMFORGE_DIR (receipt + .backups), TEMPLATE_DIR (order guard).
+# Env:   CLAUDE_CONFIG_DIR (target = $CLAUDE_CONFIG_DIR/settings.json, plugin
+#        registry = $CLAUDE_CONFIG_DIR/plugins/), AITEAMFORGE_DIR (receipt +
+#        .backups), TEMPLATE_DIR (order guard).
 # Every outcome prints ONE line starting with the stable token "legacy-plugins:".
-#   legacy-plugins: removed=N kept=M keys=<a,b> backup=<dir> (...)
-#   legacy-plugins: removed=0 kept=M (...)    legacy-plugins: already migrated
+#   legacy-plugins: removed=N kept=M keys=<a,b> [kept-installed=<c,d>] backup=<dir> (...)
+#   legacy-plugins: removed=0 kept=M [kept-installed=<c,d>] (...)
+#   legacy-plugins: already migrated
 #   legacy-plugins: untouched (...)           legacy-plugins: skipped (...)
 #   legacy-plugins: dry-run (...)
-# (kept=M is the number of enabledPlugins keys remaining, of any value.)
+# (kept=M is the number of enabledPlugins keys remaining, of any value,
+#  including the kept-installed ones.)
 # Return codes: 0 nothing to do / already done / dry-run, 2 pairs removed,
-#   3 left untouched (symlink, invalid JSON, unreadable receipt),
+#   3 left untouched (symlink, invalid JSON, unreadable receipt, unreadable
+#     plugin registry -- no receipt, so a later run retries),
 #   1 skipped/error (file untouched, or -- receipt present but mv failed --
 #   keys left in place and the file treated as migrated from now on).
 _xaca1227_remove_legacy_template_plugins() {
@@ -2082,23 +2144,60 @@ _xaca1227_remove_legacy_template_plugins() {
         echo "legacy-plugins: untouched (could not evaluate ${target})"
         return 3 ;;
     esac
+    # XACA-1774: keep every true-valued legacy id that RESOLVES on this machine
+    # (installed + marketplace known); only unresolvable ones are removed. An
+    # unreadable plugin registry fails closed: nothing removed, no receipt, no
+    # backup, so a later run (after the registry is fixed) retries.
+    local remove_ids="[]" kept_installed="[]" _lid _res_rc
+    if [[ "$removed_n" -gt 0 ]]; then
+        while IFS= read -r _lid; do
+            [[ -n "$_lid" ]] || continue
+            _res_rc=0
+            _xaca1774_legacy_plugin_resolvable "$_lid" || _res_rc=$?
+            case "$_res_rc" in
+                0) kept_installed="$(jq -c --arg k "$_lid" '. + [$k]' <<<"$kept_installed")" ;;
+                1) remove_ids="$(jq -c --arg k "$_lid" '. + [$k]' <<<"$remove_ids")" ;;
+                *) echo "legacy-plugins: untouched (plugin registry ${CLAUDE_CONFIG_DIR}/plugins unreadable; not migrating -- fix it and re-run)"
+                   return 3 ;;
+            esac
+        done < <(jq -r '.[]' <<<"$removed" 2>/dev/null)
+        # Every candidate must land in exactly one bucket; otherwise the receipt
+        # would mark a half-evaluated file migrated forever.
+        if ! jq -e -n --argjson a "$remove_ids" --argjson b "$kept_installed" --argjson n "$removed_n" \
+                '($a | length) + ($b | length) == $n' >/dev/null 2>&1; then
+            echo "legacy-plugins: untouched (could not evaluate ${target})"
+            return 3
+        fi
+        removed="$remove_ids"
+        removed_n="$(jq -r 'length' <<<"$removed" 2>/dev/null)" || removed_n=""
+        case "$removed_n" in ''|*[!0-9]*)
+            echo "legacy-plugins: untouched (could not evaluate ${target})"
+            return 3 ;;
+        esac
+    fi
+    local kept_inst_csv="" kept_inst_field=""
+    kept_inst_csv="$(jq -r 'join(",")' <<<"$kept_installed" 2>/dev/null)" || kept_inst_csv=""
+    [[ -n "$kept_inst_csv" ]] && kept_inst_field=" kept-installed=${kept_inst_csv}"
+
     removed_csv="$(jq -r 'join(",")' <<<"$removed" 2>/dev/null)" || removed_csv=""
     kept_n="$(jq -r --argjson r "$removed" '((.enabledPlugins // {}) | keys | length) - ($r | length)' "$target" 2>/dev/null)" || kept_n="?"
 
     if [[ "$dry_run" == true ]]; then
         if [[ "$removed_n" -eq 0 ]]; then
-            echo "legacy-plugins: dry-run (nothing to remove; kept=${kept_n}; a receipt would be recorded)"
+            echo "legacy-plugins: dry-run (nothing to remove; kept=${kept_n}${kept_inst_field}; a receipt would be recorded)"
         else
-            echo "legacy-plugins: dry-run (would remove ${removed_n}: ${removed_csv}; kept=${kept_n}; backup first, then a receipt, then the write)"
+            echo "legacy-plugins: dry-run (would remove ${removed_n}: ${removed_csv}; kept=${kept_n}${kept_inst_field}; backup first, then a receipt, then the write)"
         fi
         return 0
     fi
 
     if [[ "$removed_n" -eq 0 ]]; then
-        if _xaca1227_write_receipt "$canon" "[]" ""; then
-            echo "legacy-plugins: removed=0 kept=${kept_n} (no legacy plugin keys present; receipt recorded)"
+        local _why="no legacy plugin keys present"
+        [[ -n "$kept_inst_csv" ]] && _why="legacy plugin keys present but installed here; kept"
+        if _xaca1227_write_receipt "$canon" "[]" "" "$kept_installed"; then
+            echo "legacy-plugins: removed=0 kept=${kept_n}${kept_inst_field} (${_why}; receipt recorded)"
         else
-            echo "legacy-plugins: removed=0 kept=${kept_n} (no legacy plugin keys present; could not record receipt; a later run will re-check)"
+            echo "legacy-plugins: removed=0 kept=${kept_n}${kept_inst_field} (${_why}; could not record receipt; a later run will re-check)"
         fi
         return 0
     fi
@@ -2145,7 +2244,7 @@ _xaca1227_remove_legacy_template_plugins() {
     chmod "$_mode" "$candidate" 2>/dev/null || true
 
     # Receipt BEFORE the write: no recorded receipt, no removal.
-    if ! _xaca1227_write_receipt "$canon" "$removed" "$backup_file_path"; then
+    if ! _xaca1227_write_receipt "$canon" "$removed" "$backup_file_path" "$kept_installed"; then
         rm -f "$candidate"
         echo "legacy-plugins: skipped (could not record receipt; nothing removed)"
         return 1
@@ -2156,7 +2255,7 @@ _xaca1227_remove_legacy_template_plugins() {
         echo "legacy-plugins: skipped (failed to install the updated settings.json; keys left in place, and the receipt is already recorded so later runs treat this file as migrated and will not remove anything; remove its entry from ${receipt_file} to retry)"
         return 1
     fi
-    echo "legacy-plugins: removed=${removed_n} kept=${kept_n} keys=${removed_csv} backup=${backup_dir} (receipt recorded; re-enable any of these deliberately with /plugin or 'claude plugin install <id>')"
+    echo "legacy-plugins: removed=${removed_n} kept=${kept_n} keys=${removed_csv}${kept_inst_field} backup=${backup_dir} (receipt recorded; re-enable any of these deliberately with /plugin or 'claude plugin install <id>')"
     return 2
 }
 
