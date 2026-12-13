@@ -16803,7 +16803,7 @@ _kb_headless_worker_rules() {
     r+="- **Full normal flow.** Stay on this worktree branch. Work the subitems (\`kb-backlog sub start/done\`). Run lint and tests. Open the PR against the branch this worktree was cut from (\`develop\`, or the item's release branch when it has one), then \`kb-pr\`. Launch BOTH gates yourself, each in its OWN background Bash call: \`kb-run-test ${id} --yes\` and \`kb-run-review ${id} --yes\` (add \`kb-run-ux ${id} --yes\` if the diff touches UI). Then run \`kb-pr-monitor --pr <N> --item ${id}\`. On GATES_PASSED: \`kb-sweep ${id}\`, then \`kb-done\`.\n"
     r+="- **Order.** This flow overrides step 6 of the delegation workflow above: \`kb-done\` comes only after GATES_PASSED and \`kb-sweep\`, never as soon as the subitems are complete.\n"
     r+="- **Questions: stop, never guess.** There is no coordinator, so \`kb-ask\` is not available (rc 4). For a user-owned decision (scope, product behaviour, anything destructive or outward-facing), or anything you cannot resolve with confidence, stop and end your turn with the question as your final message.\n"
-    r+="- **Monitor verdicts.** 10/11/12/13 are retried per the normal rules. After any 10/11/12 fix push, re-launch BOTH gates: the named one in full, the other per its \`*_mode=\` hint (13 STALE_APPROVAL: no fix push, re-launch each \`stale_bots=\` gate per its \`*_mode=\` hint). If that gate's session is still running, let it finish instead of launching a second one. 21 UX_REOPEN is self-serve: re-open the \`[UX]\` subitem, run \`kb-run-ux ${id} --yes\`, then re-run the monitor. If it ends 20 CONFLICT, 22 BLOCKED, 24 CI_FLAKE_REPEAT, 30 PR_CLOSED or 31 TIMEOUT, stop and report the VERDICT line; do not retry.\n"
+    r+="- **Monitor verdicts.** 10/11/12/13 are retried per the normal rules. After any 10/11/12 fix push, re-launch BOTH gates: the named one in full, the other per its \`*_mode=\` hint (13 STALE_APPROVAL: no fix push, re-launch each \`stale_bots=\` gate per its \`*_mode=\` hint). If that gate's session is still running, let it finish instead of launching a second one. 21 UX_REOPEN is self-serve: re-open the \`[UX]\` subitem, run \`kb-run-ux ${id} --yes\`, then re-run the monitor. If it ends 20 CONFLICT, 22 BLOCKED, 24 CI_FLAKE_REPEAT, 30 PR_CLOSED or 31 TIMEOUT, stop and report the VERDICT line; do not retry. **After ANY push that lands after an approval** (an advisory fix included, not only a RESPAWN fix), re-launch the affected gates yourself at once: the approved bot per its delta (\`kb-run-review ${id} --delta <approved-sha> --yes\` / \`kb-run-test ${id} --delta <approved-sha> --yes\`). Do not idle behind the monitor waiting for it to report STALE_APPROVAL.\n"
     r+="- **Every wait has a deadline.** Run suites under \`timeout\` (full shell suite \`timeout 60m\`, bats \`timeout 20m\`). Prefer targeted suites (the changed files' tests plus related ones); run the full suite once, before the PR. On a timeout, stop and report; do not rerun blindly.\n"
     r+="- **Git hygiene.** Set work aside with a temporary WIP commit, never \`git stash\` (the stash stack is shared by every worktree and session). Restore a file by rewriting it or \`git show HEAD:<path> > <path>\`, never \`git checkout -- <path>\`. Destructive git only on genuine need, and stop and ask first.\n"
     r+="- **Never** run \`kb-release promote\`, change a release stage, or touch another ticket's PR.\n"
@@ -16823,7 +16823,7 @@ _kb_orchestrated_worker_rules() {
     r+="- **A late answer still binds.** After rc 3/130, run \`kb-ask --wait --timeout 10\` once more before you park, and again at the start of every later turn until it returns 0 or 9.\n"
     r+="- **Milestone pings.** \`kb-msg send ${coord} \"${id}: <milestone>\"\` when the PR is opened (include the number), on each gate verdict, when merged, and when done.\n"
     r+="- **Freeze orders.** Right before merging, run \`kb-msg inbox --all\`. If the coordinator or the lead has ordered a freeze or hold, do not merge: park and say so.\n"
-    r+="- **Escalate, do not retry.** If kb-pr-monitor ends 20 CONFLICT, 21 UX_REOPEN, 22 BLOCKED, 24 CI_FLAKE_REPEAT, 30 PR_CLOSED or 31 TIMEOUT, stop, \`kb-msg send ${coord}\` the VERDICT line, and park. Only 10/11/12/13 are retried, per the normal rules. After any 10/11/12 fix push, re-launch BOTH gates: the named one in full, the other per its \`*_mode=\` hint (13 STALE_APPROVAL: no fix push, re-launch each \`stale_bots=\` gate per its \`*_mode=\` hint). If that gate's session is still running, let it finish instead of launching a second one.\n"
+    r+="- **Escalate, do not retry.** If kb-pr-monitor ends 20 CONFLICT, 21 UX_REOPEN, 22 BLOCKED, 24 CI_FLAKE_REPEAT, 30 PR_CLOSED or 31 TIMEOUT, stop, \`kb-msg send ${coord}\` the VERDICT line, and park. Only 10/11/12/13 are retried, per the normal rules. After any 10/11/12 fix push, re-launch BOTH gates: the named one in full, the other per its \`*_mode=\` hint (13 STALE_APPROVAL: no fix push, re-launch each \`stale_bots=\` gate per its \`*_mode=\` hint). If that gate's session is still running, let it finish instead of launching a second one. **After ANY push that lands after an approval** (an advisory fix included, not only a RESPAWN fix), re-launch the affected gates yourself at once: the approved bot per its delta (\`kb-run-review ${id} --delta <approved-sha> --yes\` / \`kb-run-test ${id} --delta <approved-sha> --yes\`). Do not idle behind the monitor waiting for it to report STALE_APPROVAL.\n"
     r+="- **Every wait has a deadline.** Run suites under \`timeout\` (full shell suite \`timeout 60m\`, bats \`timeout 20m\`). Prefer targeted suites (the changed files' tests plus related ones); run the full suite once, before the PR. On a timeout, kb-ask; do not rerun blindly.\n"
     r+="- **Git hygiene.** Set work aside with a temporary WIP commit, never \`git stash\` (the stash stack is shared by every worktree and session). Restore a file by rewriting it or \`git show HEAD:<path> > <path>\`, never \`git checkout -- <path>\`. Destructive git only on genuine need, and kb-ask first.\n"
     r+="- **Effort dialog at merge (lead decision, XACA-1880-004).** Never try to change your own effort level. After kb-pr-monitor returned GATES_PASSED on the current head and the freeze check was clean, kb-msg the coordinator \"<ITEM-ID>: GATES_PASSED, freeze clean, merging\" and run the merge. If an effort dialog appears, leave it: the coordinator (or the user) answers it. Tap release cuts, \`--push-tap-edit\` / \`--push-only\`, any commit that moves the homebrew-tap gitlink, and \`gh variable set TAP_PUBLISHER_ENABLED\`: kb-ask the coordinator first.\n"
@@ -19449,6 +19449,32 @@ _kb_require_pr_head() {
     return 2
 }
 
+# Usage: _kb_gate_launch_mark <tester|reviewer> <owner/repo> <pr_number> <head_sha>
+# XACA-1996-003: records that a gate was launched against this exact PR head, so kb-pr-monitor's
+# stale-approval arm can tell "the gate is running, give it its window" from "nobody launched it"
+# (then it reports STALE_APPROVAL after KBPM_STALE_UNLAUNCHED_MINUTES instead of 60/150 min).
+# File: ${KBPM_STATE_DIR:-$HOME/.aiteamforge/run/kb-pr-monitor}/gate-launch/<owner>/<repo>/<pr>.<head>.<role>
+# holding the launch epoch -- the same state root and keying kb-pr-monitor uses. Best effort: rc 1 +
+# a warning on a bad component or a failed write, and callers never block a launch on it.
+_kb_gate_launch_mark() {
+    local role="${1-}" repo="${2-}" pr="${3-}" head="${4-}"
+    local owner="${repo%%/*}" name="${repo##*/}"
+    case "$role" in tester|reviewer) ;; *) echo "⚠️  _kb_gate_launch_mark: bad role '$role'" >&2; return 1 ;; esac
+    # Exactly ONE slash (XACA-1996-013): "o/r/x" would otherwise be keyed to o/x.
+    if ! [[ "$repo" == */* && "$repo" != */*/* && "$owner" =~ ^[A-Za-z0-9._-]+$ && "$name" =~ ^[A-Za-z0-9._-]+$ ]] \
+        || [[ "$owner" == "." || "$owner" == ".." || "$name" == "." || "$name" == ".." ]] \
+        || ! [[ "$pr" =~ ^[0-9]+$ && "$head" =~ ^[0-9a-fA-F]+$ ]]; then
+        echo "⚠️  _kb_gate_launch_mark: refusing to record a launch for repo='$repo' pr='$pr' head='$head'" >&2
+        return 1
+    fi
+    local dir="${KBPM_STATE_DIR:-$HOME/.aiteamforge/run/kb-pr-monitor}/gate-launch/$owner/$name"
+    if ! mkdir -p "$dir" 2>/dev/null || ! printf '%s\n' "$(date +%s)" > "$dir/$pr.$head.$role" 2>/dev/null; then
+        echo "⚠️  could not record the $role gate launch under $dir; kb-pr-monitor may report STALE_APPROVAL early for this head." >&2
+        return 1
+    fi
+    return 0
+}
+
 # Usage: _kb_gate_postcondition <launcher> <gate> <item_id> <branch> <launch_epoch> <board_file> <index>
 # Called by each gate launcher AFTER cc returned 0. rc 0 = verdict landed; non-zero = it did
 # not (or could not be verified), with a loud actionable message. Always returns the verdict
@@ -19733,6 +19759,8 @@ kb-run-review() {
         return 2
     fi
     _kb_require_pr_head "${_kb_prh_rp##* }" "${_kb_prh_rp%% *}" || return 2
+    # XACA-1996-003: record the launch on this head for kb-pr-monitor (best effort, never blocks).
+    _kb_gate_launch_mark reviewer "${_kb_prh_rp%% *}" "${_kb_prh_rp##* }" "$(git rev-parse HEAD 2>/dev/null)" || true
 
     # Build the review prompt using shared helper
     local prompt
@@ -20142,6 +20170,8 @@ kb-run-test() {
         return 2
     fi
     _kb_require_pr_head "${_kb_prh_rp##* }" "${_kb_prh_rp%% *}" || return 2
+    # XACA-1996-003: record the launch on this head for kb-pr-monitor (best effort, never blocks).
+    _kb_gate_launch_mark tester "${_kb_prh_rp%% *}" "${_kb_prh_rp##* }" "$(git rev-parse HEAD 2>/dev/null)" || true
 
     # Build the test prompt using shared helper
     local prompt

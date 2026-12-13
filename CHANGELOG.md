@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1996 kb-pr-monitor reports red CI and unlaunched stale gates early
+- Tap files updated in this publish: `share/scripts/kb-pr-monitor`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1770 failed VM recycle no longer holds macOS lane; bounded retry + ci-recycle-stuck alert
 - Tap files updated in this publish: `fleet-monitor/server/config/notice_types.json`,`fleet-monitor/server/lib/ci-dispatcher.js` `fleet-monitor/server/lib/ci-pool-routes.js`,`fleet-monitor/server/package.json` `fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-draining.json`,`fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-mixed.json` `fleet-monitor/server/tests/fixtures/xaca-1444-ci-pool-no-capacity.json`,`fleet-monitor/server/tests/xaca-1441-ci-pool-routes.test.js` (+6 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1991 kb-release-orchestrate park/add for live runs

@@ -41,6 +41,19 @@
 #                        the arm, and a bot seen reviewing HEAD clears its
 #                        record. If a relaunched gate's session is still
 #                        running, let it finish instead of launching a second.
+#                        (XACA-1996) A stale bot with NO gate launch recorded
+#                        on HEAD gets KBPM_STALE_UNLAUNCHED_MINUTES (default
+#                        10, never longer than its own window) instead:
+#                        nothing is coming to review HEAD, so 13 fires early
+#                        and detail= adds `unlaunched=<bots>`. The record is a
+#                        marker kb-run-test / kb-run-review write once the
+#                        launcher is verified at the PR head:
+#                        $KBPM_STATE_DIR/gate-launch/<owner>/<repo>/<pr>.<head>.<tester|reviewer>.
+#                        A gate launched another way (an Agent fallback, a
+#                        different machine) writes none and can draw an early
+#                        13. Workers re-launch the affected gates themselves
+#                        right after any push that lands after an approval,
+#                        so this arm is a backstop, not the trigger.
 #   23  ROUND_LIMIT      (XACA-1299-004) a bot submitted CHANGES_REQUESTED for
 #                        the >=4th time (KBPM_ROUND_LIMIT, env-overridable) on
 #                        this PR — TERMINAL, like BLOCKED: the monitor does NOT
@@ -91,6 +104,13 @@
 #                        started (Actions billing) — never rerun, apply the
 #                        local CI-equivalent waiver protocol. `ci_rerun_failed`
 #                        = an automatic rerun was refused by gh.
+#                        (XACA-1996) CI is read on HEAD while the gates are
+#                        still waiting too, so a red check returns this verdict
+#                        (or 24, or spends its one rerun) at once instead of
+#                        after both approvals. Pending/queued/passing checks,
+#                        an unreadable read and "no checks reported" change
+#                        nothing there; BILLING_NOT_STARTED is NOT reported
+#                        early (no push fixes it) and still blocks at Gate 3.5.
 #   24  CI_FLAKE_REPEAT  (XACA-1883) a check classified TIMEOUT_CANCEL (job
 #                        cancelled at its timeout-minutes, no failed step) or
 #                        UNRELATED_FAIL (every failing test/file outside the
@@ -219,6 +239,10 @@
 #                  unrelated -> own, fail CLOSED to OWN_FAIL on any gh read
 #                  failure or missing evidence) + ONE durable rerun per
 #                  (pr, head, check) + CI_FLAKE_REPEAT (24) on a second red
+#   XACA-1996      CI read during the review wait (_kbpm_ci_early, same
+#                  Gate 3.5 code) + early STALE_APPROVAL when no gate launch
+#                  is recorded on HEAD + the stale line names a review on
+#                  HEAD that predates the cutoff
 # ============================================================================
 
 PR_NUM=""
@@ -1103,6 +1127,14 @@ KBPM_STALE_RESPAWN_MINUTES="${KBPM_STALE_RESPAWN_MINUTES:-150}"
 case "$KBPM_STALE_RESPAWN_MINUTES" in
     ''|*[!0-9]*|0|00|000) verdict USAGE_ERROR "KBPM_STALE_RESPAWN_MINUTES must be a positive whole number of minutes, got '$KBPM_STALE_RESPAWN_MINUTES'" ;;
 esac
+# XACA-1996-003: the window for a stale bot with NO gate launch recorded on
+# HEAD (no kb-run-test / kb-run-review marker, see _kbpm_gate_launch_file):
+# nobody is going to review HEAD, so waiting 60/150 min only idles the worker
+# (PR #1424). Capped at the bot's ordinary window, never longer.
+KBPM_STALE_UNLAUNCHED_MINUTES="${KBPM_STALE_UNLAUNCHED_MINUTES:-10}"
+case "$KBPM_STALE_UNLAUNCHED_MINUTES" in
+    ''|*[!0-9]*|0|00|000) verdict USAGE_ERROR "KBPM_STALE_UNLAUNCHED_MINUTES must be a positive whole number of minutes, got '$KBPM_STALE_UNLAUNCHED_MINUTES'" ;;
+esac
 
 command -v gh  >/dev/null 2>&1 || verdict USAGE_ERROR "gh CLI not found on PATH"
 command -v zsh >/dev/null 2>&1 || verdict USAGE_ERROR "zsh not found on PATH (kanban-helpers.sh is zsh-only)"
@@ -1484,6 +1516,18 @@ _kbpm_stale_file() {
     printf '%s/%s.%s.%s\n' "$(_kbpm_stale_dir)" "$PR_NUM" "$1" "$2"
 }
 
+# Gate-launch marker (XACA-1996-003), written by kb-run-test (tester) and
+# kb-run-review (reviewer) via _kb_gate_launch_mark once the launcher has
+# verified it sits at the PR head:
+#   $KBPM_STATE_DIR/gate-launch/<owner>/<repo>/<pr>.<head>.<role>
+# Its PRESENCE is the only thing read: a gate was launched against this exact
+# head, so a stale bot gets its ordinary window to finish. A non-hex head is
+# refused as a path component, like _kbpm_stale_file.
+_kbpm_gate_launch_file() {
+    case "$1" in ""|*[!0-9a-fA-F]*) return 1 ;; esac
+    printf '%s/gate-launch/%s/%s/%s.%s.%s\n' "$KBPM_STATE_DIR" "$REPO_OWNER" "$REPO_NAME" "$PR_NUM" "$1" "$2"
+}
+
 # _kbpm_stale_mode <status> <sha> <state> — the re-launch hint for one bot.
 _kbpm_stale_mode() {
     case "$1" in
@@ -1535,7 +1579,7 @@ KBPM_STALE_SCAN_EOF
         return 0
     fi
 
-    _sa_expired=""; _sa_persisted=""; _sa_persist_min=0; _sa_expire_min=0
+    _sa_expired=""; _sa_persisted=""; _sa_persist_min=0; _sa_expire_min=0; _sa_unlaunched=""
     for _sa_role in tester reviewer; do
         if [ "$_sa_role" = "tester" ]; then
             _sa_st="$_sa_t_status"; _sa_sha="$_sa_t_sha"; _sa_state="$_sa_t_state"
@@ -1550,11 +1594,29 @@ KBPM_STALE_SCAN_EOF
         else
             _sa_min="$KBPM_STALE_APPROVAL_MINUTES"
         fi
+        # XACA-1996-003: no gate launched on HEAD for this bot -> the short
+        # window. A marker written later (a late launch) restores the long one
+        # on the next poll; the first-seen record is unchanged either way.
+        _sa_why=""
+        _sa_mark=$(_kbpm_gate_launch_file "$HEAD_SHA" "$_sa_role") || _sa_mark=""
+        if { [ -z "$_sa_mark" ] || [ ! -f "$_sa_mark" ]; } \
+            && [ "$KBPM_STALE_UNLAUNCHED_MINUTES" -lt "$_sa_min" ]; then
+            _sa_min="$KBPM_STALE_UNLAUNCHED_MINUTES"
+            _sa_why=" (no gate launch recorded for HEAD)"
+        fi
+        # XACA-1996-010: a review ON HEAD can still be stale when it predates
+        # the cutoff (update-branch / rebase re-pointed it, or a retarget).
+        # Name that cause instead of printing "on X, not HEAD X".
+        if [ "$_sa_sha" = "$HEAD_SHA" ]; then
+            _sa_where="is on HEAD $HEAD_SHA but was submitted before the cutoff $EFFECTIVE_CUTOFF (the head commit's date, or a force-push/retarget floor), so it does not count"
+        else
+            _sa_where="is on $_sa_sha, not HEAD $HEAD_SHA"
+        fi
         _sa_win=$((_sa_min * 60))
         _sa_file=$(_kbpm_stale_file "$HEAD_SHA" "$_sa_role") \
             || verdict BLOCKED "cannot key the stale-approval state for head '$HEAD_SHA' (not a git object id)"
         if ! mkdir -p "$(_kbpm_stale_dir)" 2>/dev/null; then
-            verdict BLOCKED "could not create the stale-approval state dir $(_kbpm_stale_dir) — the $_sa_role bot's review is on $_sa_sha, not HEAD $HEAD_SHA; check KBPM_STATE_DIR"
+            verdict BLOCKED "could not create the stale-approval state dir $(_kbpm_stale_dir) — the $_sa_role bot's review $_sa_where; check KBPM_STATE_DIR"
         fi
         _sa_first=""; _sa_emitted=""
         if [ -f "$_sa_file" ]; then
@@ -1579,10 +1641,11 @@ KBPM_STALE_SCAN_EOF
         elif [ $((_sa_now - _sa_first)) -ge "$_sa_win" ]; then
             _sa_expired="$_sa_expired${_sa_expired:+,}$_sa_role"
             [ "$_sa_min" -gt "$_sa_expire_min" ] && _sa_expire_min="$_sa_min"
+            [ -n "$_sa_why" ] && _sa_unlaunched="$_sa_unlaunched${_sa_unlaunched:+,}$_sa_role"
             printf '%s %s\n' "$_sa_first" "$_sa_now" > "$_sa_file" 2>/dev/null \
                 || printf '%s\n' "! could not record the STALE_APPROVAL emission in $_sa_file — the second-expiry BLOCKED cannot fire for it."
         else
-            printf '%s\n' "! stale approval: the $_sa_role bot's latest review ($_sa_state) is on $_sa_sha, not HEAD $HEAD_SHA; STALE_APPROVAL in $(( (_sa_win - (_sa_now - _sa_first) + 59) / 60 )) min unless it reviews HEAD."
+            printf '%s\n' "! stale approval: the $_sa_role bot's latest review ($_sa_state) $_sa_where; STALE_APPROVAL in $(( (_sa_win - (_sa_now - _sa_first) + 59) / 60 )) min$_sa_why unless it reviews HEAD."
         fi
     done
 
@@ -1603,12 +1666,311 @@ KBPM_STALE_SCAN_EOF
             case "$_sa_rm" in delta:*) _sa_c="kb-run-review $ITEM_ID --delta ${_sa_rm#delta:} --yes" ;; *) _sa_c="kb-run-review $ITEM_ID --yes" ;; esac
             _sa_cmds="$_sa_cmds${_sa_cmds:+; }$_sa_c" ;;
         esac
+        [ -n "$_sa_unlaunched" ] && printf '%s\n' "x stale approval: no kb-run-test/kb-run-review launch is recorded on HEAD $HEAD_SHA for $_sa_unlaunched, so nothing is coming to review it (KBPM_STALE_UNLAUNCHED_MINUTES=$KBPM_STALE_UNLAUNCHED_MINUTES)."
         printf '%s\n' "x stale approval: $_sa_expired has no review on HEAD $HEAD_SHA after ${_sa_expire_min} min. No fix push needed — re-launch: $_sa_cmds (if that gate's session is still running, let it finish instead of launching a second one)"
-        verdict STALE_APPROVAL "stale_bots=$_sa_expired head=$HEAD_SHA tester_mode=$_sa_tm reviewer_mode=$_sa_rm tester_last=$_sa_t_state@$_sa_t_sha reviewer_last=$_sa_r_state@$_sa_r_sha window=${_sa_expire_min}m; relaunch: $_sa_cmds (if that gate's session is still running, let it finish instead of launching a second one)"
+        verdict STALE_APPROVAL "stale_bots=$_sa_expired head=$HEAD_SHA tester_mode=$_sa_tm reviewer_mode=$_sa_rm tester_last=$_sa_t_state@$_sa_t_sha reviewer_last=$_sa_r_state@$_sa_r_sha window=${_sa_expire_min}m${_sa_unlaunched:+ unlaunched=$_sa_unlaunched}; relaunch: $_sa_cmds (if that gate's session is still running, let it finish instead of launching a second one)"
     fi
     return 0
 }
 # ── end stale other-gate approval ───────────────────────────────────────────
+
+# ── Gate 3.5 building blocks, shared with the early CI read (XACA-1996) ─────
+# Extracted unchanged from Gate 3.5 so the review-wait probe (_kbpm_ci_early)
+# reaches the SAME verdicts by the SAME code: one parser, one pair of tap
+# arms, one red-row adjudicator (XACA-1883 classifier + bounded rerun). No
+# subshells: every accumulator below is a global the caller reads.
+
+# _kbpm_ci_parse_rows — classifies $CHECKS_OUT ("name|bucket|link" rows) into
+# CLASSIFIED_CHECKS, SYNC_TAP_BUCKET, CHANGELOG_BUCKET, PENDING_CHECKS and
+# RED_CHECK_ROWS. The caller resets those before calling.
+_kbpm_ci_parse_rows() {
+        # A here-doc, NOT a pipe: a `while` on the right of a pipe runs in a
+        # subshell and these accumulators would not survive the loop.
+        while IFS='|' read -r C_NAME C_BUCKET C_LINK; do
+            [ -n "$C_NAME" ] || continue
+            CLASSIFIED_CHECKS=$((CLASSIFIED_CHECKS + 1))
+            # Record the two tap buckets for their bypass-aware arms, but do
+            # NOT `continue` past the classifier (PR #855 blocking finding): an
+            # earlier version did, so a `pending`/unreadable bucket on them
+            # matched neither fail nor cancel and fell straight through to
+            # Gate 4 and merged. It hid whenever another pending check masked
+            # it, and surfaced exactly when the tap checks were last to finish
+            # — the normal case for a path-filtered workflow.
+            case "$C_NAME" in
+                sync-tap-drift)
+                    [ "$(_x1159_rank "$C_BUCKET")" -gt "$(_x1159_rank "$SYNC_TAP_BUCKET")" ] \
+                        && SYNC_TAP_BUCKET="$C_BUCKET" ;;
+                tap-changelog-completeness)
+                    [ "$(_x1159_rank "$C_BUCKET")" -gt "$(_x1159_rank "$CHANGELOG_BUCKET")" ] \
+                        && CHANGELOG_BUCKET="$C_BUCKET" ;;
+            esac
+            case "$C_BUCKET" in
+                pass|skipping) : ;;
+                fail|cancel)
+                    case "$C_NAME" in
+                        sync-tap-drift|tap-changelog-completeness) : ;;   # own arms adjudicate
+                        # XACA-1883: classified after the loop (see the
+                        # red-check block before the catch-all), never
+                        # silently dropped — every row here ends in
+                        # UNSAFE_CHECKS, a rerun, or CI_FLAKE_REPEAT.
+                        *) RED_CHECK_ROWS="${RED_CHECK_ROWS}${C_NAME}|${C_BUCKET}|${C_LINK}
+" ;;
+                    esac ;;
+                # Includes the two tap checks: a PENDING or unreadable tap gate
+                # re-polls like any other. A bypass answers "this failure is
+                # intentional", not "this check has not finished".
+                *) PENDING_CHECKS="${PENDING_CHECKS}${PENDING_CHECKS:+, }$C_NAME (${C_BUCKET:-<unreadable>})" ;;
+            esac
+        done <<CHECKS_EOF
+$CHECKS_OUT
+CHECKS_EOF
+}
+
+# _kbpm_ci_tap_arms — the two bypass-aware tap arms. BLOCKED (exits) on a red
+# tap check without its bypass; returns 0 otherwise.
+_kbpm_ci_tap_arms() {
+    if [ "$SYNC_TAP_BUCKET" = "fail" ] || [ "$SYNC_TAP_BUCKET" = "cancel" ]; then
+        BYPASS=$(gh pr view "$PR_NUM" --repo "$REPO" --json commits,labels --jq '([.commits[] | (.messageHeadline + "\n" + (.messageBody // ""))] | any(test("(?m)^Tap-Only-Edit:[[:space:]]*intentional"; "i"))) or ([.labels[].name] | any(. == "tap-only-intentional"))' 2>/dev/null)
+        if [ "$BYPASS" != "true" ]; then
+            # XACA-1122: the publisher is MERGED but not necessarily ARMED, and
+            # the correct remedy INVERTS between those states — a line naming
+            # only one is wrong half the time without ever looking wrong. The
+            # arming switch is the repo variable TAP_PUBLISHER_ENABLED and it is
+            # the ONLY predicate the gates read. Checking the App instead is its
+            # own trap: App present + variable unset reads as "live" while
+            # nothing mirrors.
+            printf '%s\n' "x sync-tap-drift FAILED (bucket=$SYNC_TAP_BUCKET) on PR #$PR_NUM. WHICH REMEDY APPLIES DEPENDS ON WHETHER THE PUBLISHER IS ARMED — determine it, do not assume. DECISIVE: 'gh variable get TAP_PUBLISHER_ENABLED --repo DoubleNode/dev-team' — armed if it prints 'true' in ANY casing (Actions == ignores case; the shell guards fold to match), and NOT armed for '1', 'yes', or surrounding whitespace; exit 1 with 'variable TAP_PUBLISHER_ENABLED was not found' means not armed. That variable is what the gates key on (vars.TAP_PUBLISHER_ENABLED == 'true'). PRECONDITIONS, not the switch: 'gh api apps/aiteamforge-publisher' (404 = App not created, so arming would fail) and 'REMOTE_NAME=dev-team bash scripts/check-tap-cutover-ready.sh' (exit 0 = tap mainline equals develop's gitlink with zero drift). Do NOT decide on 'gh workflow list --repo DoubleNode/dev-team | grep tap-publisher' — it tests presence only. IF THE PUBLISHER IS NOT ARMED: run sync-tap.sh, commit the tap submodule bump, push — the manual two-step is the ONLY working mechanism and your PR can legitimately be red here. IF IT IS ARMED: do NOT run sync-tap.sh or commit a gitlink bump; the publisher owns the mirror and a feature PR should not be red. Investigate whether the drift is yours at all or a publisher run that has not landed yet. EITHER WAY: 'Tap-Only-Edit: intentional' trailer / 'tap-only-intentional' label remains the bypass for a deliberate tap-only edit."
+            verdict BLOCKED "sync-tap-drift bucket=$SYNC_TAP_BUCKET with no Tap-Only-Edit bypass"
+        fi
+        printf '%s\n' "sync-tap-drift FAILED (bucket=$SYNC_TAP_BUCKET) but bypass present — proceeding."
+    fi
+    if [ "$CHANGELOG_BUCKET" = "fail" ] || [ "$CHANGELOG_BUCKET" = "cancel" ]; then
+        BYPASS=$(gh pr view "$PR_NUM" --repo "$REPO" --json commits,labels --jq '([.commits[] | (.messageHeadline + "\n" + (.messageBody // ""))] | any(test("(?m)^Changelog-Skip:[[:space:]]+.+"; "i"))) or ([.labels[].name] | any(. == "changelog-skip"))' 2>/dev/null)
+        if [ "$BYPASS" != "true" ]; then
+            printf '%s\n' "x tap-changelog-completeness FAILED (bucket=$CHANGELOG_BUCKET) on PR #$PR_NUM. Add missing XACA ids to homebrew-tap/CHANGELOG.md [Unreleased], or add a 'Changelog-Skip: <reason>' trailer / 'changelog-skip' label if this is a no-op tap edit."
+            verdict BLOCKED "tap-changelog-completeness bucket=$CHANGELOG_BUCKET with no Changelog-Skip bypass"
+        fi
+        printf '%s\n' "tap-changelog-completeness FAILED (bucket=$CHANGELOG_BUCKET) but bypass present — proceeding."
+    fi
+    return 0
+}
+
+# _kbpm_ci_adjudicate_red <gate|early> — classifies every non-tap red row in
+# $RED_CHECK_ROWS. Exits via verdict() on an unsafe row or a repeat flake.
+# Returns 1 when the caller must re-poll (a rerun was just issued, or one is
+# still registering; $_KBPM_CI_REPOLL_MSG says which), 0 when nothing red is
+# left to wait on. `early` (the review-wait probe) differs in ONE way:
+# BILLING_NOT_STARTED rows are collected in $_KBPM_CI_DEFERRED instead of
+# blocking, because no push fixes them and the billing waiver needs both
+# gates done anyway; Gate 3.5 still blocks on them after the approvals.
+_kbpm_ci_adjudicate_red() {
+    _ar_mode="${1:-gate}"
+    _KBPM_CI_REPOLL_MSG=""; _KBPM_CI_DEFERRED=""; UNSAFE_CHECKS=""
+    # ── XACA-1883: classify every non-tap red row (see _kbpm_ci_classify) ──
+    # Rerunnable classes (TIMEOUT_CANCEL, UNRELATED_FAIL) consult the durable
+    # per-(pr, head, check) budget:
+    #   no record        -> planned for ONE `gh run rerun <run> --failed`
+    #   record, SAME job -> the rerun has not replaced the failed job in gh's
+    #                       answer yet: wait (bounded), never a second rerun
+    #   record, NEW job  -> second red on this head: CI_FLAKE_REPEAT (24)
+    #   unreadable state -> no auto-rerun: BLOCKED like any other red
+    # Everything else (OWN_FAIL, BILLING_NOT_STARTED) goes to UNSAFE_CHECKS
+    # with its class, and the catch-all below blocks BEFORE any rerun is
+    # spent — a PR whose own red is pending a fix does not burn the budget.
+    CI_RERUN_PLAN=""; CI_FLAKE_REPEATS=""; CI_RERUN_WAITING=""
+    while IFS='|' read -r R_NAME R_BUCKET R_LINK; do
+        [ -n "$R_NAME" ] || continue
+        if [ "$_ar_mode" = "early" ]; then
+            _kbpm_ci_classify_cached "$R_NAME" "$R_BUCKET" "$R_LINK"
+        else
+            _kbpm_ci_classify "$R_NAME" "$R_BUCKET" "$R_LINK"
+        fi
+        case "$CI_CLASS" in
+            TIMEOUT_CANCEL|UNRELATED_FAIL)
+                _CI_REC=$(_kbpm_ci_rerun_read "$HEAD_SHA" "$R_NAME")
+                case $? in
+                    0)
+                        if [ "$(_kbpm_ci_rec_field "$_CI_REC" job)" = "$CI_JOB_ID" ]; then
+                            CI_RERUN_WAITING="${CI_RERUN_WAITING}${CI_RERUN_WAITING:+, }$R_NAME (job $CI_JOB_ID)"
+                        else
+                            CI_FLAKE_REPEATS="${CI_FLAKE_REPEATS}${CI_FLAKE_REPEATS:+; }check='$R_NAME' ci_class=$CI_CLASS run=$CI_RUN_ID first_run=$(_kbpm_ci_rec_field "$_CI_REC" run) ids=${CI_IDS:-none}"
+                        fi ;;
+                    1)
+                        CI_RERUN_PLAN="${CI_RERUN_PLAN}${R_NAME}|${CI_CLASS}|${CI_RUN_ID}|${CI_JOB_ID}|${CI_WHY}|${CI_IDS}
+" ;;
+                    *)
+                        UNSAFE_CHECKS="${UNSAFE_CHECKS}${UNSAFE_CHECKS:+, }$R_NAME ($R_BUCKET, ci_class=$CI_CLASS, no auto-rerun: rerun state unreadable under $KBPM_STATE_DIR)" ;;
+                esac ;;
+            BILLING_NOT_STARTED)
+                if [ "$_ar_mode" = "early" ]; then
+                    _KBPM_CI_DEFERRED="${_KBPM_CI_DEFERRED}${_KBPM_CI_DEFERRED:+, }$R_NAME"
+                else
+                    UNSAFE_CHECKS="${UNSAFE_CHECKS}${UNSAFE_CHECKS:+, }$R_NAME ($R_BUCKET, ci_class=$CI_CLASS why=${CI_WHY:-unclassified})"
+                fi ;;
+            *)
+                UNSAFE_CHECKS="${UNSAFE_CHECKS}${UNSAFE_CHECKS:+, }$R_NAME ($R_BUCKET, ci_class=${CI_CLASS:-OWN_FAIL} why=${CI_WHY:-unclassified})" ;;
+        esac
+    done <<RED_ROWS_EOF
+$RED_CHECK_ROWS
+RED_ROWS_EOF
+
+    # Catch-all: every OTHER check must land in pass/skipping. Allowlist only
+    # the two adjudicated arms above — do NOT extend this by enumerating more
+    # names, that rebuilds the denylist this replaces. Before XACA-0822 this
+    # step enumerated exactly those two, so `cochange` (XACA-0810/0811) fell
+    # through and --admin merged over it; verified red on PR #842.
+    if [ -n "$UNSAFE_CHECKS" ]; then
+        printf '%s\n' "x Failing/cancelled/timed-out check(s) not covered by a named arm: $UNSAFE_CHECKS"
+        printf '%s\n' "  Investigate before merging. Do NOT --admin past these; that is how a red gate ships."
+        case "$UNSAFE_CHECKS" in
+            *BILLING_NOT_STARTED*)
+                printf '%s\n' "  ci_class=BILLING_NOT_STARTED: the job never got a runner (Actions billing). It is NOT rerun."
+                printf '%s\n' "  Apply the billing waiver protocol: run the local CI-equivalent and record it on the PR." ;;
+        esac
+        case "$UNSAFE_CHECKS" in
+            *OWN_FAIL*)
+                printf '%s\n' "  ci_class=OWN_FAIL: treat it as this PR's failure (or one that could not be proven"
+                printf '%s\n' "  unrelated — fail closed). Fix it and push; no automatic rerun was spent." ;;
+        esac
+        verdict BLOCKED "unsafe CI check(s): $UNSAFE_CHECKS"
+    fi
+    if [ -n "$CI_FLAKE_REPEATS" ]; then
+        printf '%s\n' "x CI check(s) went red AGAIN after their one automatic rerun on $HEAD_SHA: $CI_FLAKE_REPEATS"
+        printf '%s\n' "  NOT proof it is outside this PR: either this PR's regression in a suite it did not edit, or a hard flake. First check whether the failing suite exercises any changed file; fix it if so, else escalate for a follow-up against the owning area."
+        printf '%s\n' "  Do NOT rerun by hand to get past it, and never --admin past a red check."
+        verdict CI_FLAKE_REPEAT "$CI_FLAKE_REPEATS head=$HEAD_SHA"
+    fi
+    if [ -n "$CI_RERUN_PLAN" ]; then
+        CI_RERUN_DONE_RUNS=" "; CI_RERUN_SUMMARY=""
+        while IFS='|' read -r P_NAME P_CLASS P_RUN P_JOB P_WHY P_IDS; do
+            [ -n "$P_NAME" ] || continue
+            # Record FIRST: a crash between record and rerun costs the rerun,
+            # it can never grant a second one.
+            if ! _kbpm_ci_rerun_write "$HEAD_SHA" "$P_NAME" "class=$P_CLASS run=$P_RUN job=$P_JOB why=$P_WHY"; then
+                printf '%s\n' "x could not record the rerun budget for '$P_NAME' under $(_kbpm_ci_rerun_dir) — not rerunning."
+                verdict BLOCKED "unsafe CI check(s): $P_NAME (ci_class=$P_CLASS, no auto-rerun: rerun state unwritable under $KBPM_STATE_DIR)"
+            fi
+            # One `gh run rerun --failed` per RUN: it reruns every failed job
+            # in that run, so a second call for a sibling job is redundant.
+            case "$CI_RERUN_DONE_RUNS" in
+                *" $P_RUN "*) : ;;
+                *)
+                    RERUN_OUT=$(gh run rerun "$P_RUN" --failed --repo "$REPO" 2>&1)
+                    RERUN_RC=$?
+                    if [ "$RERUN_RC" -ne 0 ]; then
+                        printf '%s\n' "x gh run rerun $P_RUN --failed exited $RERUN_RC: $RERUN_OUT"
+                        verdict BLOCKED "ci_rerun_failed check='$P_NAME' ci_class=$P_CLASS run=$P_RUN rc=$RERUN_RC"
+                    fi
+                    CI_RERUN_DONE_RUNS="${CI_RERUN_DONE_RUNS}${P_RUN} " ;;
+            esac
+            printf '%s\n' "ci_rerun: check='$P_NAME' ci_class=$P_CLASS why=$P_WHY run=$P_RUN job=$P_JOB ids=${P_IDS:-none} — ONE automatic 'gh run rerun --failed' issued; a second red on this head is CI_FLAKE_REPEAT."
+            _CI_LOG=$(_kbpm_helpers_run _kb_log_activity ci_rerun "$ITEM_ID" item check "$P_NAME" "" "$P_CLASS run=$P_RUN pr=$PR_NUM head=$HEAD_SHA")
+            _CI_LOG_RC=$(cut -d' ' -f2 "$KBPM_RCFILE" 2>/dev/null)
+            [ "${_CI_LOG_RC:-1}" = "0" ] \
+                || printf '%s\n' "! could not write the ci_rerun activity-log entry for $ITEM_ID (non-blocking): ${_CI_LOG:-<no output>}"
+            CI_RERUN_SUMMARY="${CI_RERUN_SUMMARY}${CI_RERUN_SUMMARY:+; }check='$P_NAME' ci_class=$P_CLASS run=$P_RUN"
+        done <<RERUN_PLAN_EOF
+$CI_RERUN_PLAN
+RERUN_PLAN_EOF
+        CI_RERUN_WAIT_POLLS=0
+        _KBPM_CI_REPOLL_MSG="ci_rerun issued: $CI_RERUN_SUMMARY"
+        return 1
+    fi
+    if [ -n "$CI_RERUN_WAITING" ]; then
+        # gh still answers with the job the rerun replaced. Bounded: a rerun
+        # that never registers must surface, not poll to TIMEOUT.
+        CI_RERUN_WAIT_POLLS=$((${CI_RERUN_WAIT_POLLS:-0} + 1))
+        if [ "$CI_RERUN_WAIT_POLLS" -ge 10 ]; then
+            printf '%s\n' "x the automatic rerun never replaced the failed job after $CI_RERUN_WAIT_POLLS polls: $CI_RERUN_WAITING"
+            verdict BLOCKED "ci_rerun_not_registered: $CI_RERUN_WAITING"
+        fi
+        printf '%s\n' "Waiting for the automatic rerun to replace the failed job (poll $CI_RERUN_WAIT_POLLS/10): $CI_RERUN_WAITING"
+        _KBPM_CI_REPOLL_MSG="ci_rerun pending registration: $CI_RERUN_WAITING"
+        return 1
+    fi
+    CI_RERUN_WAIT_POLLS=0
+    return 0
+}
+
+# _kbpm_ci_classify_cached <name> <bucket> <link> — XACA-1996-014: the review
+# wait polls every POLL_SECONDS, and _kbpm_ci_classify costs 2-3+ gh API calls
+# per red row, so a red row that the early probe does NOT terminate on (a
+# deferred BILLING_NOT_STARTED, a rerun still registering) was re-classified
+# on every poll, draining the API budget every agent shares. The class is a
+# function of (head, check, job): the link carries the job id, and a rerun or
+# a new push changes the link or the head, so the key misses and the row is
+# classified fresh. In-process only, early mode only: Gate 3.5 always
+# classifies fresh. Fields are separated by US (\037), NOT a tab: tab is IFS
+# whitespace, so `read` merges consecutive tabs and an empty middle field
+# (no run/job id, no why) would shift every field after it (XACA-1996-015).
+# US is non-whitespace, so empty fields survive; no cached value contains it.
+_KBPM_US=$(printf '\037')
+_KBPM_CI_CLASS_CACHE=""
+_kbpm_ci_classify_cached() {
+    _cc_key="$HEAD_SHA|$1|$3"
+    while IFS="$_KBPM_US" read -r _cc_k _cc_c _cc_r _cc_j _cc_w _cc_i; do
+        [ "$_cc_k" = "$_cc_key" ] || continue
+        CI_CLASS="$_cc_c"; CI_RUN_ID="$_cc_r"; CI_JOB_ID="$_cc_j"; CI_WHY="$_cc_w"; CI_IDS="$_cc_i"
+        return 0
+    done <<CLASS_CACHE_EOF
+$_KBPM_CI_CLASS_CACHE
+CLASS_CACHE_EOF
+    _kbpm_ci_classify "$1" "$2" "$3"
+    _KBPM_CI_CLASS_CACHE="${_KBPM_CI_CLASS_CACHE}${_cc_key}${_KBPM_US}${CI_CLASS}${_KBPM_US}${CI_RUN_ID}${_KBPM_US}${CI_JOB_ID}${_KBPM_US}${CI_WHY}${_KBPM_US}${CI_IDS}
+"
+    return 0
+}
+
+# _kbpm_ci_early — XACA-1996: read CI on HEAD while a gate is still waiting.
+# Before this, the review wait re-polled until BOTH bots approved HEAD and only
+# then reached Gate 3.5, so a red check after a fix push went unreported for
+# as long as the gates took (PR #1423: 21 min). A red row now returns its
+# Gate 3.5 verdict at once (or spends its one automatic rerun). Everything
+# that is NOT a red row changes nothing here: pass/pending/queued rows, a
+# failed read, "no checks reported" and zero rows all fall through to the
+# ordinary wait, and Gate 3.5 keeps its own budgets and fail-closed terminals
+# for those shapes once the gates are satisfied. Returns 0 to fall through.
+_kbpm_ci_early() {
+    CHECKS_OUT=$(gh pr checks "$PR_NUM" --repo "$REPO" --json name,bucket,link --jq '.[] | "\(.name)|\(.bucket)|\(.link // "")"' 2>/dev/null)
+    _ce_rc=$?   # capture-first
+    [ "$_ce_rc" -eq 0 ] || return 0
+    CLASSIFIED_CHECKS=0; SYNC_TAP_BUCKET=""; CHANGELOG_BUCKET=""; PENDING_CHECKS=""; RED_CHECK_ROWS=""
+    _kbpm_ci_parse_rows
+    _ce_tap=""
+    case "$SYNC_TAP_BUCKET" in fail|cancel) _ce_tap="yes" ;; esac
+    case "$CHANGELOG_BUCKET" in fail|cancel) _ce_tap="yes" ;; esac
+    if [ -z "$RED_CHECK_ROWS" ] && [ -z "$_ce_tap" ]; then
+        # XACA-1996-012: nothing red, so no rerun is waiting to register. A
+        # count left over from an earlier rerun-wait must not carry into the
+        # next one and hit the 10-poll BLOCKED cap early.
+        CI_RERUN_WAIT_POLLS=0
+        return 0
+    fi
+    # XACA-1996-011: a red tap arm whose bypass was already confirmed on this
+    # head (same buckets) is not news: do not re-announce it or re-query the
+    # bypass on every poll. Gate 3.5 re-checks the bypass itself before merge,
+    # so a bypass removed later is still caught.
+    _ce_tapkey="$HEAD_SHA|$SYNC_TAP_BUCKET|$CHANGELOG_BUCKET"
+    if [ -n "$_ce_tap" ] && [ "$_ce_tapkey" = "${_KBPM_CE_TAP_OK:-}" ]; then
+        _ce_tap=""
+        if [ -z "$RED_CHECK_ROWS" ]; then
+            CI_RERUN_WAIT_POLLS=0
+            return 0
+        fi
+    fi
+    printf '%s\n' "! CI is red on HEAD $HEAD_SHA while the gates are still pending (TEST=$TEST_OK REVIEW=$REVIEW_OK) — adjudicating now, not after the approvals (XACA-1996)."
+    if [ -n "$_ce_tap" ]; then
+        _kbpm_ci_tap_arms
+        _KBPM_CE_TAP_OK="$_ce_tapkey"   # reached only when every red tap arm had its bypass
+    fi
+    if ! _kbpm_ci_adjudicate_red early; then
+        printf '%s\n' "  $_KBPM_CI_REPOLL_MSG"
+    fi
+    if [ -n "$_KBPM_CI_DEFERRED" ]; then
+        printf '%s\n' "! ci_class=BILLING_NOT_STARTED on $_KBPM_CI_DEFERRED: not reported early (no push fixes it); Gate 3.5 reports it once both gates approve HEAD."
+    fi
+    return 0
+}
 
 PR_MONITOR_START=$(_kbpm_now)
 POLL=0
@@ -1867,6 +2229,10 @@ while true; do
     fi
 
     if [ "$TEST_OK" != "true" ] || [ "$REVIEW_OK" != "true" ]; then
+        # XACA-1996: CI first. A red check on HEAD returns its Gate 3.5
+        # verdict now instead of after both approvals (may exit BLOCKED /
+        # CI_FLAKE_REPEAT, or spend the one automatic rerun).
+        _kbpm_ci_early
         # XACA-1876: a gate whose only review is on an older commit must not
         # wait silently to MAX_HOURS (may exit STALE_APPROVAL / BLOCKED).
         # XACA-1978-001: NOT on a fail-closed poll. The 9999 sentinel cutoff
@@ -2339,46 +2705,7 @@ while true; do
         # require at least one below. This counter claims exactly that and
         # nothing more.
         CLASSIFIED_CHECKS=0
-        # A here-doc, NOT a pipe: a `while` on the right of a pipe runs in a
-        # subshell and these accumulators would not survive the loop.
-        while IFS='|' read -r C_NAME C_BUCKET C_LINK; do
-            [ -n "$C_NAME" ] || continue
-            CLASSIFIED_CHECKS=$((CLASSIFIED_CHECKS + 1))
-            # Record the two tap buckets for their bypass-aware arms, but do
-            # NOT `continue` past the classifier (PR #855 blocking finding): an
-            # earlier version did, so a `pending`/unreadable bucket on them
-            # matched neither fail nor cancel and fell straight through to
-            # Gate 4 and merged. It hid whenever another pending check masked
-            # it, and surfaced exactly when the tap checks were last to finish
-            # — the normal case for a path-filtered workflow.
-            case "$C_NAME" in
-                sync-tap-drift)
-                    [ "$(_x1159_rank "$C_BUCKET")" -gt "$(_x1159_rank "$SYNC_TAP_BUCKET")" ] \
-                        && SYNC_TAP_BUCKET="$C_BUCKET" ;;
-                tap-changelog-completeness)
-                    [ "$(_x1159_rank "$C_BUCKET")" -gt "$(_x1159_rank "$CHANGELOG_BUCKET")" ] \
-                        && CHANGELOG_BUCKET="$C_BUCKET" ;;
-            esac
-            case "$C_BUCKET" in
-                pass|skipping) : ;;
-                fail|cancel)
-                    case "$C_NAME" in
-                        sync-tap-drift|tap-changelog-completeness) : ;;   # own arms adjudicate
-                        # XACA-1883: classified after the loop (see the
-                        # red-check block before the catch-all), never
-                        # silently dropped — every row here ends in
-                        # UNSAFE_CHECKS, a rerun, or CI_FLAKE_REPEAT.
-                        *) RED_CHECK_ROWS="${RED_CHECK_ROWS}${C_NAME}|${C_BUCKET}|${C_LINK}
-" ;;
-                    esac ;;
-                # Includes the two tap checks: a PENDING or unreadable tap gate
-                # re-polls like any other. A bypass answers "this failure is
-                # intentional", not "this check has not finished".
-                *) PENDING_CHECKS="${PENDING_CHECKS}${PENDING_CHECKS:+, }$C_NAME (${C_BUCKET:-<unreadable>})" ;;
-            esac
-        done <<CHECKS_EOF
-$CHECKS_OUT
-CHECKS_EOF
+        _kbpm_ci_parse_rows
 
         # rc=0 with zero classified rows is ANOMALOUS, not a documented signal.
         # gh reports a genuinely check-less PR as an ERROR whose text carries
@@ -2451,143 +2778,12 @@ CHECKS_EOF
             || printf '%s\n' "! could not persist the CI-absence contradiction record for $HEAD_SHA under $KBPM_STATE_DIR (non-blocking here)."
     fi
 
-    if [ "$SYNC_TAP_BUCKET" = "fail" ] || [ "$SYNC_TAP_BUCKET" = "cancel" ]; then
-        BYPASS=$(gh pr view "$PR_NUM" --repo "$REPO" --json commits,labels --jq '([.commits[] | (.messageHeadline + "\n" + (.messageBody // ""))] | any(test("(?m)^Tap-Only-Edit:[[:space:]]*intentional"; "i"))) or ([.labels[].name] | any(. == "tap-only-intentional"))' 2>/dev/null)
-        if [ "$BYPASS" != "true" ]; then
-            # XACA-1122: the publisher is MERGED but not necessarily ARMED, and
-            # the correct remedy INVERTS between those states — a line naming
-            # only one is wrong half the time without ever looking wrong. The
-            # arming switch is the repo variable TAP_PUBLISHER_ENABLED and it is
-            # the ONLY predicate the gates read. Checking the App instead is its
-            # own trap: App present + variable unset reads as "live" while
-            # nothing mirrors.
-            printf '%s\n' "x sync-tap-drift FAILED (bucket=$SYNC_TAP_BUCKET) on PR #$PR_NUM. WHICH REMEDY APPLIES DEPENDS ON WHETHER THE PUBLISHER IS ARMED — determine it, do not assume. DECISIVE: 'gh variable get TAP_PUBLISHER_ENABLED --repo DoubleNode/dev-team' — armed if it prints 'true' in ANY casing (Actions == ignores case; the shell guards fold to match), and NOT armed for '1', 'yes', or surrounding whitespace; exit 1 with 'variable TAP_PUBLISHER_ENABLED was not found' means not armed. That variable is what the gates key on (vars.TAP_PUBLISHER_ENABLED == 'true'). PRECONDITIONS, not the switch: 'gh api apps/aiteamforge-publisher' (404 = App not created, so arming would fail) and 'REMOTE_NAME=dev-team bash scripts/check-tap-cutover-ready.sh' (exit 0 = tap mainline equals develop's gitlink with zero drift). Do NOT decide on 'gh workflow list --repo DoubleNode/dev-team | grep tap-publisher' — it tests presence only. IF THE PUBLISHER IS NOT ARMED: run sync-tap.sh, commit the tap submodule bump, push — the manual two-step is the ONLY working mechanism and your PR can legitimately be red here. IF IT IS ARMED: do NOT run sync-tap.sh or commit a gitlink bump; the publisher owns the mirror and a feature PR should not be red. Investigate whether the drift is yours at all or a publisher run that has not landed yet. EITHER WAY: 'Tap-Only-Edit: intentional' trailer / 'tap-only-intentional' label remains the bypass for a deliberate tap-only edit."
-            verdict BLOCKED "sync-tap-drift bucket=$SYNC_TAP_BUCKET with no Tap-Only-Edit bypass"
-        fi
-        printf '%s\n' "sync-tap-drift FAILED (bucket=$SYNC_TAP_BUCKET) but bypass present — proceeding."
-    fi
-    if [ "$CHANGELOG_BUCKET" = "fail" ] || [ "$CHANGELOG_BUCKET" = "cancel" ]; then
-        BYPASS=$(gh pr view "$PR_NUM" --repo "$REPO" --json commits,labels --jq '([.commits[] | (.messageHeadline + "\n" + (.messageBody // ""))] | any(test("(?m)^Changelog-Skip:[[:space:]]+.+"; "i"))) or ([.labels[].name] | any(. == "changelog-skip"))' 2>/dev/null)
-        if [ "$BYPASS" != "true" ]; then
-            printf '%s\n' "x tap-changelog-completeness FAILED (bucket=$CHANGELOG_BUCKET) on PR #$PR_NUM. Add missing XACA ids to homebrew-tap/CHANGELOG.md [Unreleased], or add a 'Changelog-Skip: <reason>' trailer / 'changelog-skip' label if this is a no-op tap edit."
-            verdict BLOCKED "tap-changelog-completeness bucket=$CHANGELOG_BUCKET with no Changelog-Skip bypass"
-        fi
-        printf '%s\n' "tap-changelog-completeness FAILED (bucket=$CHANGELOG_BUCKET) but bypass present — proceeding."
-    fi
+    _kbpm_ci_tap_arms
 
-    # ── XACA-1883: classify every non-tap red row (see _kbpm_ci_classify) ──
-    # Rerunnable classes (TIMEOUT_CANCEL, UNRELATED_FAIL) consult the durable
-    # per-(pr, head, check) budget:
-    #   no record        -> planned for ONE `gh run rerun <run> --failed`
-    #   record, SAME job -> the rerun has not replaced the failed job in gh's
-    #                       answer yet: wait (bounded), never a second rerun
-    #   record, NEW job  -> second red on this head: CI_FLAKE_REPEAT (24)
-    #   unreadable state -> no auto-rerun: BLOCKED like any other red
-    # Everything else (OWN_FAIL, BILLING_NOT_STARTED) goes to UNSAFE_CHECKS
-    # with its class, and the catch-all below blocks BEFORE any rerun is
-    # spent — a PR whose own red is pending a fix does not burn the budget.
-    CI_RERUN_PLAN=""; CI_FLAKE_REPEATS=""; CI_RERUN_WAITING=""
-    while IFS='|' read -r R_NAME R_BUCKET R_LINK; do
-        [ -n "$R_NAME" ] || continue
-        _kbpm_ci_classify "$R_NAME" "$R_BUCKET" "$R_LINK"
-        case "$CI_CLASS" in
-            TIMEOUT_CANCEL|UNRELATED_FAIL)
-                _CI_REC=$(_kbpm_ci_rerun_read "$HEAD_SHA" "$R_NAME")
-                case $? in
-                    0)
-                        if [ "$(_kbpm_ci_rec_field "$_CI_REC" job)" = "$CI_JOB_ID" ]; then
-                            CI_RERUN_WAITING="${CI_RERUN_WAITING}${CI_RERUN_WAITING:+, }$R_NAME (job $CI_JOB_ID)"
-                        else
-                            CI_FLAKE_REPEATS="${CI_FLAKE_REPEATS}${CI_FLAKE_REPEATS:+; }check='$R_NAME' ci_class=$CI_CLASS run=$CI_RUN_ID first_run=$(_kbpm_ci_rec_field "$_CI_REC" run) ids=${CI_IDS:-none}"
-                        fi ;;
-                    1)
-                        CI_RERUN_PLAN="${CI_RERUN_PLAN}${R_NAME}|${CI_CLASS}|${CI_RUN_ID}|${CI_JOB_ID}|${CI_WHY}|${CI_IDS}
-" ;;
-                    *)
-                        UNSAFE_CHECKS="${UNSAFE_CHECKS}${UNSAFE_CHECKS:+, }$R_NAME ($R_BUCKET, ci_class=$CI_CLASS, no auto-rerun: rerun state unreadable under $KBPM_STATE_DIR)" ;;
-                esac ;;
-            *)
-                UNSAFE_CHECKS="${UNSAFE_CHECKS}${UNSAFE_CHECKS:+, }$R_NAME ($R_BUCKET, ci_class=${CI_CLASS:-OWN_FAIL} why=${CI_WHY:-unclassified})" ;;
-        esac
-    done <<RED_ROWS_EOF
-$RED_CHECK_ROWS
-RED_ROWS_EOF
-
-    # Catch-all: every OTHER check must land in pass/skipping. Allowlist only
-    # the two adjudicated arms above — do NOT extend this by enumerating more
-    # names, that rebuilds the denylist this replaces. Before XACA-0822 this
-    # step enumerated exactly those two, so `cochange` (XACA-0810/0811) fell
-    # through and --admin merged over it; verified red on PR #842.
-    if [ -n "$UNSAFE_CHECKS" ]; then
-        printf '%s\n' "x Failing/cancelled/timed-out check(s) not covered by a named arm: $UNSAFE_CHECKS"
-        printf '%s\n' "  Investigate before merging. Do NOT --admin past these; that is how a red gate ships."
-        case "$UNSAFE_CHECKS" in
-            *BILLING_NOT_STARTED*)
-                printf '%s\n' "  ci_class=BILLING_NOT_STARTED: the job never got a runner (Actions billing). It is NOT rerun."
-                printf '%s\n' "  Apply the billing waiver protocol: run the local CI-equivalent and record it on the PR." ;;
-        esac
-        case "$UNSAFE_CHECKS" in
-            *OWN_FAIL*)
-                printf '%s\n' "  ci_class=OWN_FAIL: treat it as this PR's failure (or one that could not be proven"
-                printf '%s\n' "  unrelated — fail closed). Fix it and push; no automatic rerun was spent." ;;
-        esac
-        verdict BLOCKED "unsafe CI check(s): $UNSAFE_CHECKS"
-    fi
-    if [ -n "$CI_FLAKE_REPEATS" ]; then
-        printf '%s\n' "x CI check(s) went red AGAIN after their one automatic rerun on $HEAD_SHA: $CI_FLAKE_REPEATS"
-        printf '%s\n' "  NOT proof it is outside this PR: either this PR's regression in a suite it did not edit, or a hard flake. First check whether the failing suite exercises any changed file; fix it if so, else escalate for a follow-up against the owning area."
-        printf '%s\n' "  Do NOT rerun by hand to get past it, and never --admin past a red check."
-        verdict CI_FLAKE_REPEAT "$CI_FLAKE_REPEATS head=$HEAD_SHA"
-    fi
-    if [ -n "$CI_RERUN_PLAN" ]; then
-        CI_RERUN_DONE_RUNS=" "; CI_RERUN_SUMMARY=""
-        while IFS='|' read -r P_NAME P_CLASS P_RUN P_JOB P_WHY P_IDS; do
-            [ -n "$P_NAME" ] || continue
-            # Record FIRST: a crash between record and rerun costs the rerun,
-            # it can never grant a second one.
-            if ! _kbpm_ci_rerun_write "$HEAD_SHA" "$P_NAME" "class=$P_CLASS run=$P_RUN job=$P_JOB why=$P_WHY"; then
-                printf '%s\n' "x could not record the rerun budget for '$P_NAME' under $(_kbpm_ci_rerun_dir) — not rerunning."
-                verdict BLOCKED "unsafe CI check(s): $P_NAME (ci_class=$P_CLASS, no auto-rerun: rerun state unwritable under $KBPM_STATE_DIR)"
-            fi
-            # One `gh run rerun --failed` per RUN: it reruns every failed job
-            # in that run, so a second call for a sibling job is redundant.
-            case "$CI_RERUN_DONE_RUNS" in
-                *" $P_RUN "*) : ;;
-                *)
-                    RERUN_OUT=$(gh run rerun "$P_RUN" --failed --repo "$REPO" 2>&1)
-                    RERUN_RC=$?
-                    if [ "$RERUN_RC" -ne 0 ]; then
-                        printf '%s\n' "x gh run rerun $P_RUN --failed exited $RERUN_RC: $RERUN_OUT"
-                        verdict BLOCKED "ci_rerun_failed check='$P_NAME' ci_class=$P_CLASS run=$P_RUN rc=$RERUN_RC"
-                    fi
-                    CI_RERUN_DONE_RUNS="${CI_RERUN_DONE_RUNS}${P_RUN} " ;;
-            esac
-            printf '%s\n' "ci_rerun: check='$P_NAME' ci_class=$P_CLASS why=$P_WHY run=$P_RUN job=$P_JOB ids=${P_IDS:-none} — ONE automatic 'gh run rerun --failed' issued; a second red on this head is CI_FLAKE_REPEAT."
-            _CI_LOG=$(_kbpm_helpers_run _kb_log_activity ci_rerun "$ITEM_ID" item check "$P_NAME" "" "$P_CLASS run=$P_RUN pr=$PR_NUM head=$HEAD_SHA")
-            _CI_LOG_RC=$(cut -d' ' -f2 "$KBPM_RCFILE" 2>/dev/null)
-            [ "${_CI_LOG_RC:-1}" = "0" ] \
-                || printf '%s\n' "! could not write the ci_rerun activity-log entry for $ITEM_ID (non-blocking): ${_CI_LOG:-<no output>}"
-            CI_RERUN_SUMMARY="${CI_RERUN_SUMMARY}${CI_RERUN_SUMMARY:+; }check='$P_NAME' ci_class=$P_CLASS run=$P_RUN"
-        done <<RERUN_PLAN_EOF
-$CI_RERUN_PLAN
-RERUN_PLAN_EOF
-        CI_RERUN_WAIT_POLLS=0
-        repoll_or_block "$POLL_SECONDS" "ci_rerun issued: $CI_RERUN_SUMMARY"
+    if ! _kbpm_ci_adjudicate_red gate; then
+        repoll_or_block "$POLL_SECONDS" "$_KBPM_CI_REPOLL_MSG"
         continue
     fi
-    if [ -n "$CI_RERUN_WAITING" ]; then
-        # gh still answers with the job the rerun replaced. Bounded: a rerun
-        # that never registers must surface, not poll to TIMEOUT.
-        CI_RERUN_WAIT_POLLS=$((${CI_RERUN_WAIT_POLLS:-0} + 1))
-        if [ "$CI_RERUN_WAIT_POLLS" -ge 10 ]; then
-            printf '%s\n' "x the automatic rerun never replaced the failed job after $CI_RERUN_WAIT_POLLS polls: $CI_RERUN_WAITING"
-            verdict BLOCKED "ci_rerun_not_registered: $CI_RERUN_WAITING"
-        fi
-        printf '%s\n' "Waiting for the automatic rerun to replace the failed job (poll $CI_RERUN_WAIT_POLLS/10): $CI_RERUN_WAITING"
-        repoll_or_block "$POLL_SECONDS" "ci_rerun pending registration: $CI_RERUN_WAITING"
-        continue
-    fi
-    CI_RERUN_WAIT_POLLS=0
     if [ -n "$PENDING_CHECKS" ]; then
         printf '%s\n' "CI still running/unresolved on PR #$PR_NUM: $PENDING_CHECKS — re-polling rather than merging on an unfinished build."
         repoll_or_block "$POLL_SECONDS" "CI checks unresolved: $PENDING_CHECKS"
