@@ -24,6 +24,10 @@
 #   K10 CONTROL: K1/K9 against the PRISTINE (pre-1774) installer -> the 4 keys
 #       ARE removed there, so this suite discriminates. Skipped LOUDLY (never a
 #       silent pass) when tap history is unavailable.
+#   K11 jq ERROR during the per-id lookup (plugin or marketplace) on a READABLE
+#       registry -> rc 3, fail closed (XACA-1774-014). A jq shim exits 5 only
+#       on the lookup call. K11c CONTROL: the same row against an in-suite
+#       mutant whose lookup maps rc>1 to 1 (fail open) MUST remove the keys.
 #
 # Mutation seams (unset in CI):
 #   XACA1774_INSTALLER=<path>  run against a mutated install-claude-config.sh
@@ -177,6 +181,8 @@ run_helper() {
     OUT="$(
         export HOME="$SB/home" AITEAMFORGE_DIR="$SB/aiteamforge" \
                CLAUDE_CONFIG_DIR="$SB/home/.claude" TEMPLATE_DIR="$GOOD_TMPL_DIR"
+        # K11: HELPER_PATH_PREFIX puts a fault-injecting jq shim first on PATH
+        if [ -n "${HELPER_PATH_PREFIX:-}" ]; then export PATH="$HELPER_PATH_PREFIX:$PATH"; fi
         # shellcheck source=/dev/null
         source "$libexec/installers/install-claude-config.sh" >/dev/null 2>&1
         set +e
@@ -461,6 +467,87 @@ if [[ "$UOUT" == *"WARN: legacy-plugins: untouched (plugin registry"* ]] && [ "$
     test_pass
 else
     test_fail "out: $UOUT"
+fi
+
+# ===========================================================================
+# K11 - jq ERROR on the per-id lookup fails closed (XACA-1774-014)
+# ===========================================================================
+# The registry files are valid, so the type pre-checks pass; only the lookup
+# call (identified by its `--arg <name>`) errors. The shim records each firing
+# so a row can't pass because the shim never ran.
+REAL_JQ="$(command -v jq)"
+make_jq_shim() {  # <dir> <arg-name-to-fail-on: id|m>
+    mkdir -p "$1"
+    cat > "$1/jq" <<SHIM
+#!/bin/bash
+prev=""
+for a in "\$@"; do
+    if [ "\$prev" = "--arg" ] && [ "\$a" = "$2" ]; then
+        echo fired >> "$1/fired"
+        echo "jq: error (injected by XACA-1774 K11)" >&2
+        exit 5
+    fi
+    prev="\$a"
+done
+exec "$REAL_JQ" "\$@"
+SHIM
+    chmod +x "$1/jq"
+}
+SHIM_ID="$TEST_TMP_DIR/jqshim-id"
+SHIM_M="$TEST_TMP_DIR/jqshim-m"
+make_jq_shim "$SHIM_ID" id
+make_jq_shim "$SHIM_M" m
+
+# k11_row <label> <shim-dir>
+k11_row() {
+    test_start "$1"
+    new_sandbox "$SEED_ALL"
+    seed_registry v2 known
+    : > "$2/fired"
+    local before
+    before="$(cksum < "$(settings)")"
+    HELPER_PATH_PREFIX="$2" run_helper
+    if [ ! -s "$2/fired" ]; then
+        test_fail "jq shim never fired: the row is vacuous; out: $OUT"
+    elif [ "$RC" != "3" ]; then
+        test_fail "rc=$RC (want 3: a jq error must fail closed); out: $OUT"
+    elif [ "$before" != "$(cksum < "$(settings)")" ]; then
+        test_fail "settings.json changed: $(jq -c .enabledPlugins "$(settings)")"
+    elif [ -e "$(receipt)" ]; then
+        test_fail "receipt written although the lookup errored"
+    elif [ "$(count_backups)" != "0" ]; then
+        test_fail "backup created although nothing was migrated"
+    elif [[ "$OUT" != *"legacy-plugins: untouched (plugin registry"* ]]; then
+        test_fail "report wrong: $OUT"
+    else
+        test_pass
+    fi
+}
+k11_row "K11a: jq errors on the installed-plugin lookup -> rc 3, untouched, no receipt, no backup" "$SHIM_ID"
+k11_row "K11b: jq errors on the marketplace lookup -> rc 3, untouched, no receipt, no backup" "$SHIM_M"
+
+test_start "K11c CONTROL: a fail-open lookup (rc>1 -> 1) REMOVES the installed keys under the K11a shim - proves K11 discriminates"
+MUT="$TEST_TMP_DIR/failopen-libexec"
+mkdir -p "$MUT/installers"
+# shellcheck disable=SC2016  # literal $rc: this rewrites source text
+sed 's/case "\$rc" in 0) ;; 1) return 1 ;; \*) return 3 ;; esac/case "$rc" in 0) ;; *) return 1 ;; esac/' \
+    "$UT_LIBEXEC/installers/install-claude-config.sh" > "$MUT/installers/install-claude-config.sh"
+# shellcheck disable=SC2016  # literal $rc in the grep pattern
+N_MUT="$(grep -c 'case "\$rc" in 0) ;; \*) return 1 ;; esac' "$MUT/installers/install-claude-config.sh")"
+if [ "$N_MUT" != "2" ]; then
+    test_fail "fail-open mutant did not apply to both lookups (applied $N_MUT/2): K11 control NOT exercised"
+else
+    new_sandbox "$SEED_ALL"
+    seed_registry v2 known
+    : > "$SHIM_ID/fired"
+    HELPER_PATH_PREFIX="$SHIM_ID" HELPER_LIBEXEC="$MUT" run_helper
+    N="$(official_true_count "$(settings)")"
+    if [ -s "$SHIM_ID/fired" ] && [ "$RC" = "2" ] && [ "$N" = "0" ]; then
+        echo "     CONTROL OK: fail-open lookup removed all 4 installed keys (K11a would be RED there)"
+        test_pass
+    else
+        test_fail "fail-open mutant did not strip keys (rc=$RC, official true=$N, fired=$(wc -l < "$SHIM_ID/fired" | tr -d ' ')): K11a may be vacuous. out: $OUT"
+    fi
 fi
 
 # ===========================================================================
