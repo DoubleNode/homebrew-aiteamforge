@@ -216,6 +216,29 @@
 # KBPM_PR_BASE overrides the resolver path (tests); default is the kb-pr-base
 # sibling of this script.
 #
+# TAP PUBLISHER STATE (XACA-1828): every verdict's detail= ends with
+# `publisher=<state>`, the state of the Tap Publisher on develop as classified
+# by the sibling scripts/check-tap-publisher-health.sh. It is REPORT-ONLY: no
+# exit code and no verdict name changes because of it.
+#   success | failure | pending | unknown   from the health script (OK /
+#              FAILING / PENDING / UNKNOWN). unknown is fail-visible: gh
+#              error, no runs, or the health script is absent (degrades,
+#              never blocks).
+#   unchecked  the verdict fired before the first poll (usage errors etc.).
+#   skipped    post-merge wait disabled (KBPM_PUBLISHER_WAIT=0).
+# Pre-merge, the state is re-read at most every KBPM_PUBLISHER_CHECK_SECONDS
+# (default 300) inside the poll loop. A failing publisher prints a warning
+# naming the pointer-parity wedge and its fix (kb-tap-release
+# --record-tap-edit) but NEVER blocks: the fix may be the PR being monitored.
+# Post-merge (only after kb-merge succeeded), the monitor polls every
+# --poll-seconds for up to KBPM_PUBLISHER_WAIT seconds (default 900; 0 skips)
+# for the publisher run on the MERGE commit, and GATES_PASSED's publisher=
+# reports THAT run (pending = still running when the wait expired). On failure
+# it sends ONE `kb-msg send academy` broadcast per run id, deduplicated by a
+# marker under ${XDG_STATE_HOME:-$HOME/.local/state}/kb-pr-monitor/. --once
+# checks once and never sleeps. KBPM_PUBLISHER_HEALTH overrides the health
+# script path (tests). The exit code stays 0: the PR is already merged.
+#
 # SHELL PORTABILITY: this script must parse and run under BOTH zsh and
 # /bin/bash 3.2 (macOS system bash). No bash-4 constructs, no top-level
 # `local`, no `export -f`, no bare glob qualifiers.
@@ -274,6 +297,8 @@
 #                  HEAD that predates the cutoff
 #   XACA-1993      CI_QUEUED_STALL (25): a check queued past the threshold
 #                  is a named verdict with wait, required-ness and pool reason
+#   XACA-1828      publisher=<state> on every verdict detail, pre-merge wedge
+#                  warning, post-merge publisher wait + deduplicated kb-msg
 # ============================================================================
 
 PR_NUM=""
@@ -365,6 +390,8 @@ _kbpm_default_pr_base() {
 KBPM_PR_BASE="${KBPM_PR_BASE:-$(_kbpm_default_pr_base)}"
 KBPM_PIDFILE=""
 KBPM_RCFILE=""
+# XACA-1828: Tap Publisher state for detail= (see TAP PUBLISHER STATE above).
+KBPM_PUBLISHER_STATE=""
 # XACA-1281-002: durable, head-keyed home for the Gate 3.5 CI-absence
 # contradiction record (see _kbpm_ca_* below). Override for tests — a test
 # MUST NEVER write into the live ~/.aiteamforge tree.
@@ -432,6 +459,8 @@ verdict() {
                       && _kbpm_ci_queue_stall_clear ;;
            esac ;;
     esac
+    # XACA-1828: the publisher state rides on EVERY detail (report-only).
+    _v_detail="${_v_detail} publisher=${KBPM_PUBLISHER_STATE:-unchecked}"
     printf 'VERDICT: %s pr=%s item=%s detail=%s\n' \
         "$_v_name" "${PR_NUM:-none}" "${ITEM_ID:-none}" "$_v_detail"
     exit "$_v_code"
@@ -1187,6 +1216,19 @@ KBPM_STALE_UNLAUNCHED_MINUTES="${KBPM_STALE_UNLAUNCHED_MINUTES:-10}"
 case "$KBPM_STALE_UNLAUNCHED_MINUTES" in
     ''|*[!0-9]*|0|00|000) verdict USAGE_ERROR "KBPM_STALE_UNLAUNCHED_MINUTES must be a positive whole number of minutes, got '$KBPM_STALE_UNLAUNCHED_MINUTES'" ;;
 esac
+
+# XACA-1828: post-merge publisher wait (seconds, 0 skips) and the pre-merge
+# re-check interval (seconds, 0 = every poll). Whole numbers only.
+KBPM_PUBLISHER_WAIT="${KBPM_PUBLISHER_WAIT:-900}"
+case "$KBPM_PUBLISHER_WAIT" in
+    ''|*[!0-9]*) verdict USAGE_ERROR "KBPM_PUBLISHER_WAIT must be a whole number of seconds (0 skips), got '$KBPM_PUBLISHER_WAIT'" ;;
+esac
+KBPM_PUBLISHER_WAIT=$((10#$KBPM_PUBLISHER_WAIT))
+KBPM_PUBLISHER_CHECK_SECONDS="${KBPM_PUBLISHER_CHECK_SECONDS:-300}"
+case "$KBPM_PUBLISHER_CHECK_SECONDS" in
+    ''|*[!0-9]*) verdict USAGE_ERROR "KBPM_PUBLISHER_CHECK_SECONDS must be a whole number of seconds, got '$KBPM_PUBLISHER_CHECK_SECONDS'" ;;
+esac
+KBPM_PUBLISHER_CHECK_SECONDS=$((10#$KBPM_PUBLISHER_CHECK_SECONDS))
 
 command -v gh  >/dev/null 2>&1 || verdict USAGE_ERROR "gh CLI not found on PATH"
 command -v zsh >/dev/null 2>&1 || verdict USAGE_ERROR "zsh not found on PATH (kanban-helpers.sh is zsh-only)"
@@ -2247,6 +2289,155 @@ _kbpm_ci_early() {
     return 0
 }
 
+# ── Tap Publisher state (XACA-1828) ──────────────────────────────────────────
+# The health script is the SIBLING of this script (same $KBPM_SELF resolution
+# as kb-pr-base above; sync-tap.sh mirrors both into the same scripts/ dir).
+# Absent => publisher=unknown, never an error.
+_kbpm_publisher_health_path() {
+    if [ -n "${KBPM_PUBLISHER_HEALTH:-}" ]; then printf '%s\n' "$KBPM_PUBLISHER_HEALTH"; return 0; fi
+    _ph_dir=$(cd -- "$(dirname -- "$KBPM_SELF")" >/dev/null 2>&1 && pwd -P) || _ph_dir=""
+    printf '%s\n' "${_ph_dir:-.}/check-tap-publisher-health.sh"
+}
+
+# Runs the health script ("$@" = extra args, e.g. --sha X). Sets _KBPM_PUB_STATE
+# (success|failure|pending|unknown), _KBPM_PUB_RUN, _KBPM_PUB_SHA, _KBPM_PUB_STEP.
+# Anything but a well-formed line with a matching rc is unknown (fail-visible).
+_kbpm_publisher_read() {
+    _KBPM_PUB_STATE="unknown"; _KBPM_PUB_RUN="-"; _KBPM_PUB_SHA="-"; _KBPM_PUB_STEP="-"
+    _pr_script=$(_kbpm_publisher_health_path)
+    if [ ! -f "$_pr_script" ]; then
+        _KBPM_PUB_NOTE="health script not found at $_pr_script"
+        return 0
+    fi
+    _pr_line=$(bash "$_pr_script" --repo "$REPO" "$@" 2>/dev/null)
+    _pr_rc=$?   # capture-first
+    _pr_line=$(printf '%s\n' "$_pr_line" | sed -n '1p')
+    _KBPM_PUB_NOTE=""
+    case "$_pr_line" in
+        "PUBLISHER: "*" run="*" sha="*" step="*) : ;;
+        *) _KBPM_PUB_NOTE="unparseable health output (rc=$_pr_rc)"; return 0 ;;
+    esac
+    _pr_s="${_pr_line#PUBLISHER: }"; _pr_s="${_pr_s%% *}"
+    _KBPM_PUB_RUN="${_pr_line#* run=}"; _KBPM_PUB_RUN="${_KBPM_PUB_RUN%% *}"
+    _KBPM_PUB_SHA="${_pr_line#* sha=}"; _KBPM_PUB_SHA="${_KBPM_PUB_SHA%% *}"
+    _KBPM_PUB_STEP="${_pr_line#* step=}"
+    case "$_pr_s:$_pr_rc" in
+        OK:0)      _KBPM_PUB_STATE="success" ;;
+        FAILING:1) _KBPM_PUB_STATE="failure" ;;
+        PENDING:3) _KBPM_PUB_STATE="pending" ;;
+        *)         _KBPM_PUB_STATE="unknown" ;;
+    esac
+    return 0
+}
+
+# A pointer-parity failure is THE wedge this ticket is about; name its fix.
+_kbpm_publisher_hint() { # <step>
+    case "$1" in
+        *[Pp]ointer\ parity*|*pointer-parity*)
+            printf '%s\n' "the tap-pointer-parity wedge (a tap-only commit never recorded on develop); fix: kb-tap-release --record-tap-edit" ;;
+        *)
+            printf '%s\n' "inspect: gh run view $_KBPM_PUB_RUN --repo $REPO --log-failed" ;;
+    esac
+}
+
+# Pre-merge: called once per poll, re-reads at most every
+# KBPM_PUBLISHER_CHECK_SECONDS (keeps the API cost to ~1 call / 5 min). Takes
+# the loop's $NOW so it adds no clock reads of its own. Never blocks.
+_KBPM_PUB_LAST_CHECK=""
+_KBPM_PUB_WARNED_RUN=""
+_kbpm_publisher_premerge() { # <now>
+    if [ -n "$_KBPM_PUB_LAST_CHECK" ] \
+        && [ $(( $1 - _KBPM_PUB_LAST_CHECK )) -lt "$KBPM_PUBLISHER_CHECK_SECONDS" ]; then
+        return 0
+    fi
+    _KBPM_PUB_LAST_CHECK="$1"
+    _kbpm_publisher_read
+    KBPM_PUBLISHER_STATE="$_KBPM_PUB_STATE"
+    if [ "$_KBPM_PUB_STATE" = "failure" ] && [ "$_KBPM_PUB_RUN" != "$_KBPM_PUB_WARNED_RUN" ]; then
+        _KBPM_PUB_WARNED_RUN="$_KBPM_PUB_RUN"
+        printf '%s\n' "! Tap Publisher is FAILING on develop (run $_KBPM_PUB_RUN, sha $_KBPM_PUB_SHA, step: $_KBPM_PUB_STEP)."
+        printf '%s\n' "  Likely $(_kbpm_publisher_hint "$_KBPM_PUB_STEP")."
+        printf '%s\n' "  Not blocking this PR (it may be the fix), but nothing merged reaches the tap until it is green."
+    fi
+    return 0
+}
+
+# Sends the academy broadcast for a failed run, ONCE per run id. The marker is
+# written only after kb-msg succeeds, so a failed send is retried next time.
+_kbpm_publisher_alert() { # <merge sha>
+    _pa_dir="${XDG_STATE_HOME:-$HOME/.local/state}/kb-pr-monitor"
+    _pa_key=$(printf '%s' "$_KBPM_PUB_RUN" | tr -cd '0-9')
+    [ -n "$_pa_key" ] || _pa_key="sha-$(printf '%s' "$1" | tr -cd '0-9a-fA-F')"
+    _pa_marker="$_pa_dir/publisher-alert-$_pa_key"
+    if [ -f "$_pa_marker" ]; then
+        printf '%s\n' "  kb-msg alert for publisher run $_KBPM_PUB_RUN already sent ($_pa_marker); not re-sending."
+        return 0
+    fi
+    _pa_msg="Tap Publisher FAILED for $1 (run $_KBPM_PUB_RUN, step $_KBPM_PUB_STEP) after merging PR #$PR_NUM ($ITEM_ID) in $REPO. Likely $(_kbpm_publisher_hint "$_KBPM_PUB_STEP")."
+    _pa_out=$(_kbpm_helpers_run kb-msg send academy "$_pa_msg")
+    _pa_pair=$(cat "$KBPM_RCFILE" 2>/dev/null)
+    if [ "$_pa_pair" = "0 0" ]; then
+        if mkdir -p "$_pa_dir" 2>/dev/null && printf '%s\n' "$_pa_msg" > "$_pa_marker" 2>/dev/null; then
+            printf '%s\n' "  kb-msg academy alert sent for publisher run $_KBPM_PUB_RUN."
+        else
+            printf '%s\n' "x kb-msg alert sent, but the dedupe marker $_pa_marker could not be written; a re-run may alert again."
+        fi
+    else
+        printf '%s\n' "x kb-msg send academy FAILED (rc pair: ${_pa_pair:-none}): $(printf '%s' "$_pa_out" | head -1)"
+        printf '%s\n' "  Tell the academy team by hand: $_pa_msg"
+    fi
+    return 0
+}
+
+# Post-merge: waits for the publisher run on the MERGE commit. Sets
+# KBPM_PUBLISHER_STATE for the GATES_PASSED detail. Never changes the verdict.
+# Wait accounting counts the --poll-seconds actually slept (not the wall
+# clock), so a stubbed `sleep` keeps the bound deterministic.
+_kbpm_publisher_post_merge() {
+    if [ "$KBPM_PUBLISHER_WAIT" -eq 0 ]; then
+        KBPM_PUBLISHER_STATE="skipped"
+        printf '%s\n' "Tap Publisher: post-merge wait skipped (KBPM_PUBLISHER_WAIT=0)."
+        return 0
+    fi
+    if [ ! -f "$(_kbpm_publisher_health_path)" ]; then
+        KBPM_PUBLISHER_STATE="unknown"
+        printf '%s\n' "! Tap Publisher: health script not found at $(_kbpm_publisher_health_path); publisher=unknown."
+        return 0
+    fi
+    _pm_sha=$(gh pr view "$PR_NUM" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // empty' 2>/dev/null)
+    case "$_pm_sha" in
+        ''|*[!0-9a-fA-F]*)
+            KBPM_PUBLISHER_STATE="unknown"
+            printf '%s\n' "! Tap Publisher: could not read PR #$PR_NUM's merge commit ('${_pm_sha:-<empty>}'); publisher=unknown."
+            return 0 ;;
+    esac
+    _pm_step="$POLL_SECONDS"; [ "$_pm_step" -gt 0 ] || _pm_step=1
+    _pm_waited=0
+    printf '%s\n' "Tap Publisher: waiting up to ${KBPM_PUBLISHER_WAIT}s for the run on merge commit $_pm_sha..."
+    while true; do
+        _kbpm_publisher_read --sha "$_pm_sha"
+        [ "$_KBPM_PUB_STATE" = "pending" ] || break
+        if [ "$ONCE" = "true" ] || [ "$_pm_waited" -ge "$KBPM_PUBLISHER_WAIT" ]; then
+            printf '%s\n' "! Tap Publisher: run for $_pm_sha still pending after ${_pm_waited}s; publisher=pending (check it yourself before ALL-CLEAR)."
+            break
+        fi
+        _pm_left=$((KBPM_PUBLISHER_WAIT - _pm_waited))
+        _pm_nap="$_pm_step"; [ "$_pm_nap" -le "$_pm_left" ] || _pm_nap="$_pm_left"
+        sleep "$_pm_nap"
+        _pm_waited=$((_pm_waited + _pm_nap))
+    done
+    KBPM_PUBLISHER_STATE="$_KBPM_PUB_STATE"
+    case "$_KBPM_PUB_STATE" in
+        success) printf '%s\n' "Tap Publisher: run $_KBPM_PUB_RUN on $_pm_sha succeeded." ;;
+        failure)
+            printf '%s\n' "x Tap Publisher FAILED on merge commit $_pm_sha (run $_KBPM_PUB_RUN, step: $_KBPM_PUB_STEP)."
+            printf '%s\n' "  Likely $(_kbpm_publisher_hint "$_KBPM_PUB_STEP")."
+            _kbpm_publisher_alert "$_pm_sha" ;;
+        unknown) printf '%s\n' "! Tap Publisher: state for $_pm_sha is unreadable${_KBPM_PUB_NOTE:+ ($_KBPM_PUB_NOTE)}; publisher=unknown." ;;
+    esac
+    return 0
+}
+
 PR_MONITOR_START=$(_kbpm_now)
 POLL=0
 
@@ -2255,6 +2446,8 @@ while true; do
     if [ $((NOW - PR_MONITOR_START)) -gt $((MAX_HOURS * 3600)) ]; then
         verdict TIMEOUT "monitor exceeded ${MAX_HOURS}h"
     fi
+    # XACA-1828: report-only publisher state (warns on a wedge, never blocks).
+    _kbpm_publisher_premerge "$NOW"
 
     # XACA-1275-028: this was the ONE unguarded read in the poll loop. Head SHA,
     # committer date, mergeable and behind_by all fail closed; this one did not,
@@ -3575,6 +3768,8 @@ PR_FILTER_EOF
     if [ "$MERGE_SOURCE_RC" -ne 0 ] || [ "$MERGE_CMD_RC" -ne 0 ]; then
         verdict BLOCKED "kb-merge did not succeed (source rc=$MERGE_SOURCE_RC, kb-merge rc=$MERGE_CMD_RC) — PR not merged"
     fi
+    # XACA-1828: only after a SUCCESSFUL kb-merge. Report-only: rc stays 0.
+    _kbpm_publisher_post_merge
     # kb-done is deliberately NOT run here; the caller owns closing the item.
     verdict GATES_PASSED "merged PR #$PR_NUM via kb-merge; merge_method=$MERGE_METHOD; run kb-done yourself"
 done

@@ -4,6 +4,7 @@
 # Usage: kb-tap-release {patch|minor|major} [--dry-run] [--no-push] [--as-human] [--help]
 #        kb-tap-release --push-only [--as-human]
 #        kb-tap-release --push-tap-edit [--dry-run] [--as-human]
+#        kb-tap-release --record-tap-edit [--dry-run]
 #
 # Cuts a release of the AITeamForge homebrew tap:
 #   Phase 0: Acquire the tap-writer lock (XACA-1122-008; skipped by --dry-run
@@ -15,7 +16,11 @@
 # XACA-1170-041: --push-tap-edit is the sanctioned way to push an already-prepared
 # TAP-ONLY commit (a file with no dev-team canonical: tests/, libexec/, bin/, ...)
 # to tap main as the release App once STRICT tap protection leaves no other write
-# path. It is not a release cut: it commits nothing, tags nothing, bumps no version.
+# path. It is not a release cut: it tags nothing and bumps no version.
+# XACA-1828: still under the tap-writer lock it then records the new tap head in
+# <outer-remote>/develop's homebrew-tap gitlink (one plumbing-only commit), so the
+# Tap Publisher's pointer-parity gate is never left wedged. --record-tap-edit runs
+# that record step alone (idempotent recovery).
 #
 # XACA-1170-003: the two TAP pushes (main + release tag) are made as the
 # `aiteamforge-release` GitHub App, not as the human admin. Under STRICT tap
@@ -46,6 +51,7 @@ Usage: kb-tap-release {patch|minor|major} [--dry-run] [--no-push] [--as-human]
                        [--tap-ahead-release="<reason>"] [--help]
        kb-tap-release --push-only [--as-human]
        kb-tap-release --push-tap-edit [--dry-run] [--as-human]
+       kb-tap-release --record-tap-edit [--dry-run]
 
 Cut a release of the AITeamForge homebrew tap.
 
@@ -114,14 +120,35 @@ Flags:
                     sync-tap.sh's own `git add` calls). Adds, modifies, deletes and
                     BOTH sides of a rename count; offenders are listed per commit.
                     Needs zsh on PATH (fail closed without it).
+                  - <outer-remote>/develop's homebrew-tap gitlink is recordable: equal
+                    to tap main, or behind it only by commits that pass the same
+                    trailer and path checks (XACA-1828).
                 After the lock is taken tap main is re-fetched and must be unchanged,
-                and HEAD must still be the commit that was checked. On success it
-                prints the new tap SHA and the two-step follow-up (a dev-team PR that
-                bumps the gitlink - this command never touches the outer repo).
+                and HEAD must still be the commit that was checked. After the tap push,
+                STILL UNDER THE LOCK, it records the new tap head in develop's
+                homebrew-tap gitlink (XACA-1828): one plumbing-only commit on the
+                fetched <outer-remote>/develop tip (no checkout, no branch switch),
+                subject 'chore: Record tap-only edit <sha10> in homebrew-tap gitlink',
+                trailers 'Tap-Only-Edit: intentional' and 'Changelog-Fragment-Skip:',
+                pushed as you (develop's ruleset bypasses admins). If develop moved it
+                rebuilds on the new tip (3 attempts). Success prints
+                'Recorded in develop: <sha>'. If the record fails the tap push is KEPT
+                and the command exits 3 with the recovery (see below).
                 Cannot be combined with a bump level, --push-only, --no-push or
                 --tap-ahead-release. --dry-run runs every precondition and nothing
                 else (no lock, no token, no push). --as-human is allowed, with the loud
                 banner, and is refused by GitHub once STRICT is applied.
+                --dry-run also prints the develop record commit it would push.
+  --record-tap-edit
+                Recovery (XACA-1828): run ONLY the develop-record step for the CURRENT
+                tap main. Takes the tap-writer lock, re-validates every tap commit
+                between develop's gitlink and tap main (exact 'Tap-Only-Edit:
+                intentional' trailer, no publisher-owned path, linear - a hand push is
+                refused, never laundered), then pushes the record commit to develop.
+                Idempotent: a no-op (exit 0) when develop's gitlink already equals tap
+                main. Pushes nothing to the tap and needs no release App credentials.
+                Only --dry-run combines with it (prints the commit, takes no lock).
+                Exit 0 recorded / nothing to do, 1 refused, 3 the develop push failed.
   -h, --help    Print this usage and exit 0.
 
 Release identity (XACA-1170-003) — one-time setup, per machine:
@@ -206,6 +233,30 @@ Partial-failure recovery:
 
   In all cases: do NOT re-run kb-tap-release after a partial publish. The
   tag-collision preflight will block. Finish the publish by hand instead.
+
+  --push-tap-edit: tap pushed, develop record failed (exit 3; XACA-1828):
+    Until develop records the new tap head, every Tap Publisher run refuses at its
+    pointer-parity gate. Announce it (kb-msg send academy "..."), then:
+    1. kb-tap-release --record-tap-edit        # preferred; idempotent
+    2. Only without admin push rights to develop: a gitlink-only PR, declared on
+       its FIRST push:
+         git switch -c chore/record-tap-edit-<sha10> <outer-remote>/develop
+         git submodule update --init homebrew-tap && git -C homebrew-tap fetch origin main
+         git -C homebrew-tap checkout <tap sha>
+         git add homebrew-tap
+         git commit -m "chore: Record tap-only edit <sha10> in homebrew-tap gitlink" \
+                    --trailer "Tap-Only-Edit: intentional" \
+                    --trailer "Changelog-Fragment-Skip: gitlink-only record of a tap-only edit"
+         git push -u <outer-remote> HEAD
+         gh pr create --base develop --label tap-only-intentional --label changelog-fragment-skip ...
+       --trailer writes both into a real trailer block (the guards parse it with
+       git interpret-trailers; a trailer inside prose does not count).
+       Use 'Changelog-Fragment-Skip:' - NOT 'Changelog-Skip:', which that gate ignores.
+       Labels AT creation: the guards read them from the pull_request event and
+       sync-tap-check has no 'labeled' trigger, so a label added later needs
+       another push ('gh run rerun' replays the old event and is not enough).
+       If develop moved: gh pr update-branch <PR>. Never the subject 'chore: Bump
+       homebrew-tap submodule to vX.Y.Z' (reserved for release cuts, XACA-1581).
 EOF
 }
 
@@ -216,6 +267,7 @@ DRY_RUN=0
 NO_PUSH=0
 PUSH_ONLY=0
 PUSH_TAP_EDIT=0
+RECORD_TAP_EDIT=0
 PUSH_AS_HUMAN=0
 if [ "${TAP_RELEASE_PUSH_AS_HUMAN:-}" = "1" ]; then PUSH_AS_HUMAN=1; fi
 TAP_AHEAD_RELEASE_REASON=""
@@ -239,6 +291,9 @@ for arg in "$@"; do
       ;;
     --push-tap-edit)
       PUSH_TAP_EDIT=1
+      ;;
+    --record-tap-edit)
+      RECORD_TAP_EDIT=1
       ;;
     --tap-ahead-release=*)
       # =value syntax (not a separate positional token) — this loop iterates
@@ -282,7 +337,14 @@ if [ "$PUSH_TAP_EDIT" -eq 1 ]; then
   fi
 fi
 
-if [ -z "$LEVEL" ] && [ "$PUSH_ONLY" -eq 0 ] && [ "$PUSH_TAP_EDIT" -eq 0 ]; then
+if [ "$RECORD_TAP_EDIT" -eq 1 ]; then
+  if [ "$PUSH_TAP_EDIT" -eq 1 ] || [ "$PUSH_ONLY" -eq 1 ] || [ -n "$LEVEL" ] || [ "$NO_PUSH" -eq 1 ] || [ -n "$TAP_AHEAD_RELEASE_REASON" ]; then
+    echo "Error: --record-tap-edit cannot be combined with a bump level, --push-tap-edit, --push-only, --no-push or --tap-ahead-release (only --dry-run)." >&2
+    exit 1
+  fi
+fi
+
+if [ -z "$LEVEL" ] && [ "$PUSH_ONLY" -eq 0 ] && [ "$PUSH_TAP_EDIT" -eq 0 ] && [ "$RECORD_TAP_EDIT" -eq 0 ]; then
   echo "Error: bump level is required (patch, minor, or major)." >&2
   usage >&2
   exit 1
@@ -1050,7 +1112,11 @@ KB_TAP_LOCK_ACQUIRED=0
 # files have NO dev-team canonical (tests/, libexec/ except one file, bin/, plugins/,
 # Formula/, README.md, ...), so the publisher never writes them. Without a sanctioned
 # path an edit to one of them could not be pushed at all. This is that path. It pushes
-# commits somebody already made; it commits, tags and bumps nothing.
+# commits somebody already made; it commits, tags and bumps nothing in the TAP.
+# XACA-1828: it then records the new tap head in develop's homebrew-tap gitlink (a plumbing-only
+# commit pushed to <outer-remote>/develop under the same tap-writer lock), so the publisher's
+# pointer-parity gate never sees tap main ahead of the gitlink. --record-tap-edit re-runs that
+# record step alone (the recovery path when the develop push failed).
 #
 # THE ONE SAFETY PROPERTY: it can never push something the publisher owns. That is
 # decided from the publisher's OWN map, never re-derived here, and evaluated the way the publisher
@@ -1094,6 +1160,7 @@ PTE_BASE=""; PTE_HEAD=""
 # widen it (absolute path whose last component is the mktemp template we asked for).
 _pte_cleanup() {
   rm -f "${PTE_MAP_FILE:-}" "${PTE_DIRS_FILE:-}" "${PTE_FILES_FILE:-}" "${PTE_OWNED_FILE:-}" "${PTE_SHAS_FILE:-}" "${PTE_OFFENCES_FILE:-}"
+  rm -f "${PTE_REC_IDX:-}" "${PTE_REC_MSG:-}"   # XACA-1828 record step
   if [ -n "${PTE_SYNC_ROOT:-}" ] && [ "${PTE_SYNC_ROOT#/}" != "$PTE_SYNC_ROOT" ]; then
     case "${PTE_SYNC_ROOT##*/}" in
       kb-tap-release-sync.??*) rm -rf -- "$PTE_SYNC_ROOT" ;;
@@ -1139,21 +1206,37 @@ pte_fetch_main() {
 # fetch fills FETCH_HEAD only and needs no token (the outer remote is the human's own, exactly as the
 # release path's develop fetch). Fail closed: unresolvable remote, fetch failure, no develop commit,
 # extract failure, no sync-tap.sh in the tree.
-pte_fetch_develop_sync() {
-  local out rc=0 dev
+# pte_fetch_develop_tip - XACA-1828: the read-only half of pte_fetch_develop_sync, shared with the
+# develop gitlink record (which re-fetches on every attempt). Fetches <OUTER_REMOTE>/develop into
+# FETCH_HEAD only (no ref moves, no checkout, no token: the outer remote is the human's own) and
+# sets PTE_DEV_TIP to its commit. Fail closed on a missing remote, a fetch failure or no commit.
+PTE_DEV_TIP=""
+pte_fetch_develop_tip() {
+  local out rc=0
+  PTE_DEV_TIP=""
   if ! git -C "$OUTER_DIR" remote get-url "$OUTER_REMOTE" >/dev/null 2>&1; then
-    echo "Error: outer remote '${OUTER_REMOTE}' does not exist in ${OUTER_DIR} - cannot read develop's tree (the publisher-owned map). Set KB_TAP_RELEASE_OUTER_REMOTE. Refusing (fail closed)." >&2
+    echo "Error: outer remote '${OUTER_REMOTE}' does not exist in ${OUTER_DIR} - cannot read develop. Set KB_TAP_RELEASE_OUTER_REMOTE. Refusing (fail closed)." >&2
     return 1
   fi
   out="$(GIT_TERMINAL_PROMPT=0 git -C "$OUTER_DIR" fetch --quiet --no-tags "$OUTER_REMOTE" develop 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "Error: could not fetch ${OUTER_REMOTE}/develop to read the publisher-owned map:" >&2
+    echo "Error: could not fetch ${OUTER_REMOTE}/develop:" >&2
     printf '%s\n' "$out" | sed 's/^/       /' >&2
-    echo "       Refusing (fail closed): the map must come from develop, not from this checkout." >&2
     return 1
   fi
-  dev="$(git -C "$OUTER_DIR" rev-parse --verify --quiet 'FETCH_HEAD^{commit}')" || {
+  PTE_DEV_TIP="$(git -C "$OUTER_DIR" rev-parse --verify --quiet 'FETCH_HEAD^{commit}')" || {
+    PTE_DEV_TIP=""
     echo "Error: fetched ${OUTER_REMOTE}/develop but could not resolve its commit. Refusing (fail closed)." >&2; return 1; }
+  return 0
+}
+
+pte_fetch_develop_sync() {
+  local dev
+  if ! pte_fetch_develop_tip; then
+    echo "       Refusing (fail closed): the publisher-owned map must come from develop, not from this checkout." >&2
+    return 1
+  fi
+  dev="$PTE_DEV_TIP"
   PTE_SYNC_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kb-tap-release-sync.XXXXXX")" || { echo "Error: mktemp -d failed." >&2; return 1; }
   mkdir -p "${PTE_SYNC_ROOT}/src" "${PTE_SYNC_ROOT}/ref/homebrew-tap" || { echo "Error: could not create ${PTE_SYNC_ROOT}." >&2; return 1; }
   if ! git -C "$OUTER_DIR" archive "$dev" | tar -x -C "${PTE_SYNC_ROOT}/src"; then
@@ -1411,7 +1494,296 @@ pte_preconditions() {
   else
     check_pass "Every new commit carries 'Tap-Only-Edit: intentional' and touches no publisher-owned path ($(wc -l < "$PTE_MAP_FILE" | tr -d '[:space:]') mirrored destinations + staged directories checked)."
   fi
+
+  # XACA-1828: this run will also record the new tap head in develop's gitlink (under the lock), so
+  # the gitlink must be recordable NOW - before anything is locked or pushed. It must sit at or behind
+  # tap main, and anything between it and tap main (an earlier tap-only edit whose record failed)
+  # must itself be tap-only: recording a hand push would launder it past the publisher's gate.
+  local gl
+  if ! gl="$(pte_gitlink_at "${PTE_DEV_TIP:-}")"; then
+    check_fail "${OUTER_REMOTE}/develop (${PTE_DEV_TIP:0:10}) records no homebrew-tap gitlink, so the push could not be recorded there. Refusing (fail closed)."
+  elif [ "$gl" = "$PTE_BASE" ]; then
+    check_pass "${OUTER_REMOTE}/develop's homebrew-tap gitlink equals tap main (${gl:0:10}): the new head can be recorded there."
+  elif ! git -C "$TAP_DIR" merge-base --is-ancestor "$gl" "$PTE_BASE" 2>/dev/null; then
+    check_fail "${OUTER_REMOTE}/develop's homebrew-tap gitlink (${gl:0:10}) is not an ancestor of tap main (${PTE_BASE:0:10}). Reconcile the tap and the gitlink deliberately first."
+  elif ( pte_check_record_range "$gl" "$PTE_BASE" ) >/dev/null 2>&1; then
+    check_pass "Tap main is $(git -C "$TAP_DIR" rev-list --count "${gl}..${PTE_BASE}") unrecorded commit(s) ahead of develop's gitlink, all valid tap-only edits: they are recorded together with yours."
+  else
+    check_fail "Tap main carries commit(s) that develop's gitlink does not record and that are NOT valid tap-only edits (${gl:0:10}..${PTE_BASE:0:10}); recording them would hide them from the publisher's pointer-parity gate. A publisher run may also be mid-flight: check 'scripts/kb-tap-lock.sh status' and retry. Offences:"
+    pte_check_record_range "$gl" "$PTE_BASE" 2>&1 | sed -n 's/^           /           /p'
+  fi
+  # The range check above reused PTE_OFFENCES_FILE; it is re-checked under the lock anyway.
   return 0
+}
+
+# ─── XACA-1828: record the tap-only edit in develop's homebrew-tap gitlink ─────
+#
+# WHY. The publisher's pre-write gate (check-tap-cutover-ready.sh --pointer-only, GATE 1) refuses
+# every run while tap main is ahead of develop's recorded gitlink. A --push-tap-edit that stopped at
+# the tap push therefore wedged the publisher until a human landed a gitlink-only PR (2026-11-15:
+# ~4.5h, five develop pushes never mirrored). GATE 1 stays strict on purpose (XACA-1122-032); the
+# fix is that the one actor that just wrote the tap also records it, under the SAME tap-writer lock,
+# so the publisher (which takes that lock before GATE 1) can never run in the gap.
+#
+# HOW. Plumbing only, on the FETCHED <OUTER_REMOTE>/develop tip: a temp index read from the tip,
+# the gitlink entry replaced, write-tree, commit-tree with the tip as the single parent, then a push
+# of <commit>:refs/heads/develop as the human admin (develop's ruleset bypasses admins, not the
+# release App - same identity as phase 3 of a release cut). No checkout, no branch switch, no local
+# ref moves: safe from a linked worktree and from a dirty outer checkout.
+#
+# SUBJECT. Deliberately NOT `chore: Bump homebrew-tap submodule to vX.Y.Z`. sync-tap.sh trusts that
+# exact subject as an attribution BASE (XACA-1581); a non-release bump used as the base would strand
+# canonical drift merged before it outside the publisher's range (XACA-0854). This commit must fall
+# INSIDE the range, so it gets its own subject and no Tap-Publisher: trailer.
+#
+# TRAILERS. `Tap-Only-Edit: intentional` (it moves the gitlink to a tap-only commit) and
+# `Changelog-Fragment-Skip: <reason>` (no user-visible dev-team change), in a real trailer block.
+#
+# SAFETY. Every tap commit between the CURRENT gitlink and the new tap head is re-validated with the
+# same per-commit checks --push-tap-edit applies (exact trailer, no publisher-owned path, linear).
+# Recording a hand-pushed commit would launder it past GATE 1 and let the publisher mirror canonical
+# over shipped tap content - so anything that is not provably tap-only is refused.
+
+PTE_REC_IDX=""; PTE_REC_MSG=""; PTE_RECORD_SHA=""; PTE_RECORD_WHY=""
+PTE_RECORD_MAX_ATTEMPTS=3
+
+# pte_gitlink_at <outer-commit> — prints the homebrew-tap gitlink recorded in that commit, or fails.
+pte_gitlink_at() {
+  local line
+  line="$(git -C "$OUTER_DIR" ls-tree "$1" -- homebrew-tap 2>/dev/null)" || return 1
+  case "$line" in
+    "160000 commit "*) line="${line#160000 commit }"; printf '%s' "${line%%[[:space:]]*}"; return 0 ;;
+  esac
+  return 1
+}
+
+# pte_check_record_range <cur> <target> — every tap commit in cur..target must be a valid tap-only
+# edit (linear; pte_check_commit's trailer + owned-path rules). Needs the owned map (built here if
+# this run has not built it yet). Prints the offences and returns 1 when any commit fails.
+pte_check_record_range() {
+  local cur="$1" target="$2" rev merges list
+  if [ -z "${PTE_MAP_FILE:-}" ] || [ ! -s "${PTE_MAP_FILE:-}" ]; then
+    pte_build_owned_map || { echo "Error: could not establish which tap paths the publisher owns (details above). Refusing to record (fail closed)." >&2; return 1; }
+  fi
+  merges="$(git -C "$TAP_DIR" rev-list --merges "${cur}..${target}" 2>/dev/null)" || { echo "Error: could not list ${cur:0:10}..${target:0:10} in the tap. Refusing to record (fail closed)." >&2; return 1; }
+  if [ -n "$merges" ]; then
+    echo "Error: the tap range ${cur:0:10}..${target:0:10} contains a merge commit (${merges:0:10}); only a linear range of tap-only commits can be recorded." >&2
+    return 1
+  fi
+  if [ -z "${PTE_OFFENCES_FILE:-}" ]; then
+    PTE_OFFENCES_FILE="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-off.XXXXXX")" || return 1
+  fi
+  : > "$PTE_OFFENCES_FILE"
+  list="$(git -C "$TAP_DIR" rev-list --reverse "${cur}..${target}")" || { echo "Error: could not list the tap commits to record. Refusing (fail closed)." >&2; return 1; }
+  for rev in $list; do
+    pte_check_commit "$rev"
+  done
+  if [ -s "$PTE_OFFENCES_FILE" ]; then
+    echo "Error: tap commit(s) between develop's gitlink (${cur:0:10}) and ${target:0:10} are NOT valid tap-only edits:" >&2
+    sed 's/^/           /' "$PTE_OFFENCES_FILE" >&2
+    echo "       Recording them would hide them from the publisher's pointer-parity gate. Reconcile the tap deliberately instead." >&2
+    return 1
+  fi
+  return 0
+}
+
+# pte_record_message <cur> <target> <file> — the record commit's message.
+pte_record_message() {
+  local cur="$1" target="$2" f="$3"
+  {
+    printf 'chore: Record tap-only edit %s in homebrew-tap gitlink\n\n' "${target:0:10}"
+    printf 'Records tap main %s in develop'"'"'s homebrew-tap gitlink (was %s),\n' "$target" "$cur"
+    printf 'so the Tap Publisher'"'"'s pointer-parity gate holds again. Written by\n'
+    printf 'kb-tap-release under the tap-writer lock (XACA-1828), not by hand.\n\n'
+    printf 'Tap-only commits recorded:\n'
+    git -C "$TAP_DIR" log --reverse --format='  %h %s' --abbrev=10 "${cur}..${target}"
+    printf '\nTap-Only-Edit: intentional\n'
+    printf 'Changelog-Fragment-Skip: gitlink-only record of a tap-only edit (XACA-1828)\n'
+  } > "$f"
+}
+
+# pte_record_gitlink_on_develop <target> [preview] — record <target> in <OUTER_REMOTE>/develop's
+# gitlink. Returns 0 (recorded: PTE_RECORD_SHA set; or already recorded: PTE_RECORD_SHA empty),
+# 1 (refused: the gitlink is missing / not an ancestor / the range is not tap-only), 2 (the push
+# failed: refused, or develop moved on every attempt). PTE_RECORD_WHY holds the reason. With
+# "preview" it validates and prints the commit it WOULD push, and writes nothing.
+pte_record_gitlink_on_develop() {
+  local target="$1" preview="${2:-}" attempt=1 tip cur tree commit out rc
+  PTE_RECORD_SHA=""; PTE_RECORD_WHY=""
+  while :; do
+    if ! pte_fetch_develop_tip; then PTE_RECORD_WHY="could not fetch ${OUTER_REMOTE}/develop"; return 2; fi
+    tip="$PTE_DEV_TIP"
+    if ! cur="$(pte_gitlink_at "$tip")"; then
+      PTE_RECORD_WHY="${OUTER_REMOTE}/develop (${tip:0:10}) records no homebrew-tap gitlink"
+      return 1
+    fi
+    if [ "$cur" = "$target" ]; then
+      echo "  ${OUTER_REMOTE}/develop already records ${target} in its homebrew-tap gitlink - nothing to record."
+      return 0
+    fi
+    if ! git -C "$TAP_DIR" merge-base --is-ancestor "$cur" "$target" 2>/dev/null; then
+      PTE_RECORD_WHY="develop's gitlink ${cur:0:10} is not an ancestor of ${target:0:10} (something else moved it)"
+      return 1
+    fi
+    if ! pte_check_record_range "$cur" "$target"; then
+      PTE_RECORD_WHY="the tap range ${cur:0:10}..${target:0:10} is not entirely tap-only (details above)"
+      return 1
+    fi
+    if [ -z "$PTE_REC_MSG" ]; then
+      PTE_REC_MSG="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-recmsg.XXXXXX")" || { PTE_REC_MSG=""; PTE_RECORD_WHY="mktemp failed"; return 2; }
+    fi
+    pte_record_message "$cur" "$target" "$PTE_REC_MSG"
+    if [ "$preview" = preview ]; then
+      echo "  Would push to ${OUTER_REMOTE}/develop (parent ${tip:0:10}; homebrew-tap gitlink ${cur:0:10} -> ${target:0:10}):"
+      sed 's/^/    | /' "$PTE_REC_MSG"
+      return 0
+    fi
+    # Plumbing: a private index, never the checkout's. read-tree needs the file NOT to exist yet.
+    PTE_REC_IDX="$(mktemp "${TMPDIR:-/tmp}/kb-tap-release-idx.XXXXXX")" || { PTE_REC_IDX=""; PTE_RECORD_WHY="mktemp failed"; return 2; }
+    rm -f "$PTE_REC_IDX"
+    if ! GIT_INDEX_FILE="$PTE_REC_IDX" git -C "$OUTER_DIR" read-tree "$tip" \
+       || ! GIT_INDEX_FILE="$PTE_REC_IDX" git -C "$OUTER_DIR" update-index --add --cacheinfo "160000,${target},homebrew-tap" \
+       || ! tree="$(GIT_INDEX_FILE="$PTE_REC_IDX" git -C "$OUTER_DIR" write-tree)" \
+       || ! commit="$(git -C "$OUTER_DIR" commit-tree "$tree" -p "$tip" -F "$PTE_REC_MSG")"; then
+      PTE_RECORD_WHY="could not build the record commit with git plumbing"
+      return 2
+    fi
+    rm -f "$PTE_REC_IDX"
+    echo "  Record commit ${commit:0:10} on ${tip:0:10} (attempt ${attempt}/${PTE_RECORD_MAX_ATTEMPTS}); pushing to ${OUTER_REMOTE}/develop as the human admin..."
+    rc=0
+    out="$(GIT_TERMINAL_PROMPT=0 git -C "$OUTER_DIR" push "$OUTER_REMOTE" "${commit}:refs/heads/develop" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      PTE_RECORD_SHA="$commit"
+      return 0
+    fi
+    # Only a MOVED develop is retried (rebuild on the new tip: the gitlink is the only change, so it
+    # never conflicts). Anything else - a ruleset refusal, no admin, network - fails at once.
+    if pte_fetch_develop_tip && [ "$PTE_DEV_TIP" != "$tip" ]; then
+      if [ "$attempt" -lt "$PTE_RECORD_MAX_ATTEMPTS" ]; then
+        echo "  ${OUTER_REMOTE}/develop moved (${tip:0:10} -> ${PTE_DEV_TIP:0:10}) - rebuilding on the new tip."
+        attempt=$((attempt+1))
+        continue
+      fi
+      PTE_RECORD_WHY="${OUTER_REMOTE}/develop moved on every one of ${PTE_RECORD_MAX_ATTEMPTS} attempts"
+    else
+      PTE_RECORD_WHY="the push to ${OUTER_REMOTE}/develop was refused: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)"
+    fi
+    return 2
+  done
+}
+
+# pte_print_record_recovery <target> — the R6/R8 recovery text, on stderr. --record-tap-edit first
+# (idempotent), then the manual gitlink-PR recipe with exactly what CI reads on the FIRST push:
+# sync-tap-check.yml's tap-write guard reads the 'Tap-Only-Edit: intentional' trailer or the
+# 'tap-only-intentional' label; changelog-fragment.yml reads the 'changelog-fragment-skip' label or a
+# 'Changelog-Fragment-Skip: <reason>' trailer (NOT 'Changelog-Skip:'). Labels come from the
+# pull_request event payload and sync-tap-check.yml has no 'labeled' trigger (K366).
+pte_print_record_recovery() {
+  local target="$1" s10="${1:0:10}"
+  {
+    echo ""
+    echo "=== RECORD FAILED: tap main is ${target}, develop's gitlink is not ==="
+    echo "  Until develop records it, EVERY Tap Publisher run refuses at its pointer-parity gate."
+    echo "  ANNOUNCE it now (kb-msg send academy \"...\") and recover:"
+    echo ""
+    echo "  1. Preferred - re-run the record step alone (idempotent; a no-op once develop records tap main):"
+    echo "       kb-tap-release --record-tap-edit"
+    echo ""
+    echo "  2. Only if you cannot push to develop (no admin bypass): a gitlink-only PR, declared correctly"
+    echo "     on its FIRST push."
+    echo "       git fetch ${OUTER_REMOTE} develop"
+    echo "       git switch -c chore/record-tap-edit-${s10} ${OUTER_REMOTE}/develop   # a branch, never develop itself"
+    echo "       git submodule update --init homebrew-tap && git -C homebrew-tap fetch origin main"
+    echo "       git -C homebrew-tap checkout ${target}"
+    echo "       git add homebrew-tap"
+    echo "       git commit -m \"chore: Record tap-only edit ${s10} in homebrew-tap gitlink\" \\"
+    echo "                  --trailer \"Tap-Only-Edit: intentional\" \\"
+    echo "                  --trailer \"Changelog-Fragment-Skip: gitlink-only record of a tap-only edit\""
+    echo "       git push -u ${OUTER_REMOTE} HEAD"
+    echo "       gh pr create --base develop --label tap-only-intentional --label changelog-fragment-skip ..."
+    echo "     - --trailer puts both in a real trailer block (the guards parse it; a trailer in prose does not count)."
+    echo "     - Use 'Changelog-Fragment-Skip:' - NOT 'Changelog-Skip:', which the changelog-fragment gate ignores."
+    echo "     - Apply both labels AT 'gh pr create'. The guards read labels from the pull_request event, and"
+    echo "       sync-tap-check has no 'labeled' trigger: a label added later counts only after another push"
+    echo "       ('gh run rerun' replays the old event and is NOT enough)."
+    echo "     - If develop moved while you waited: gh pr update-branch <PR>   (then let the gates re-run)."
+    echo "     - Do NOT use the subject 'chore: Bump homebrew-tap submodule to vX.Y.Z' (a trusted attribution"
+    echo "       base reserved for release cuts, XACA-1581)."
+  } >&2
+}
+
+# pte_acquire_lock <holder-label> <rerun-command> — take the tap-writer lock or exit 1.
+pte_acquire_lock() {
+  local rc=0
+  if [ ! -f "$LOCK_LIB" ]; then
+    echo "Error: cannot find kb-tap-lock.sh (looked in ${OUTER_DIR}/scripts/ and next to this script). Refusing to write without the tap-writer lock." >&2
+    exit 1
+  fi
+  # shellcheck source=scripts/kb-tap-lock.sh
+  . "$LOCK_LIB"
+  KB_TAP_LOCK_TAP_DIR="$TAP_DIR"
+  export KB_TAP_LOCK_TAP_DIR
+  echo ""
+  echo "=== Acquiring the tap-writer lock ==="
+  kb_tap_lock_acquire \
+    "$1 — $(id -un 2>/dev/null || echo unknown)@$(hostname -s 2>/dev/null || echo unknown)" \
+    "${KB_TAP_RELEASE_LOCK_WAIT:-0}" || rc=$?
+  case "$rc" in
+    0) KB_TAP_LOCK_ACQUIRED=1
+       echo "  Held: ${KB_TAP_LOCK_REF} (${KB_TAP_LOCK_HELD_SHA})" ;;
+    10) echo "" >&2
+        echo "Refusing: another writer holds the tap-writer lock (details above). Wait and re-run, or" >&2
+        echo "  KB_TAP_RELEASE_LOCK_WAIT=600 $2    (inspect: scripts/kb-tap-lock.sh status)" >&2
+        exit 1 ;;
+    *)  echo "" >&2
+        echo "Refusing: could not determine the tap-writer lock state (exit ${rc}). Do NOT skip the lock." >&2
+        exit 1 ;;
+  esac
+}
+
+# record_tap_edit_main — XACA-1828 --record-tap-edit: the record step alone, for the current tap
+# main. The R6 recovery path after a --push-tap-edit whose develop push failed. Idempotent. Takes
+# the tap-writer lock (not under --dry-run). Pushes nothing to the tap, so it needs no App identity:
+# tap main is read with a plain read-only fetch (KB_TAP_RELEASE_TAP_URL, else the tap's origin).
+record_tap_edit_main() {
+  local before rrc=0
+  echo ""
+  echo "=== kb-tap-release --record-tap-edit ==="
+  echo ""
+  if [ ! -e "${TAP_DIR}/.git" ]; then
+    echo "Error: ${TAP_DIR} is not an initialized tap checkout. Run from the outer dev-team checkout." >&2
+    exit 1
+  fi
+  TAP_PUSH_MODE="human"   # read-only use of pte_fetch_main: no pin, no token, nothing is pushed to the tap
+  TAP_PUSH_TARGET="${KB_TAP_RELEASE_TAP_URL:-origin}"
+  pte_fetch_main || { echo "Refusing: could not read tap main. Nothing was recorded." >&2; exit 1; }
+  PTE_HEAD="$PTE_BASE"
+  echo "  Tap main: ${PTE_HEAD}"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    pte_record_gitlink_on_develop "$PTE_HEAD" preview || rrc=$?
+    if [ "$rrc" -ne 0 ]; then echo "Refusing: ${PTE_RECORD_WHY}. Nothing was recorded." >&2; exit 1; fi
+    echo "[DRY-RUN] No lock was taken and nothing was pushed."
+    exit 0
+  fi
+  pte_acquire_lock "kb-tap-release record-tap-edit" "kb-tap-release --record-tap-edit"
+  before="$PTE_BASE"
+  pte_fetch_main || { echo "Refusing: could not re-fetch tap main under the lock. Nothing was recorded." >&2; exit 1; }
+  if [ "$before" != "$PTE_BASE" ]; then
+    echo "Refusing: tap main moved while waiting for the lock (${before} -> ${PTE_BASE}). Re-run. Nothing was recorded." >&2
+    exit 1
+  fi
+  pte_record_gitlink_on_develop "$PTE_HEAD" || rrc=$?
+  case "$rrc" in
+    0) if [ -n "$PTE_RECORD_SHA" ]; then echo "  Recorded in develop: ${PTE_RECORD_SHA}"; fi
+       exit 0 ;;
+    1) echo "" >&2
+       echo "Refusing to record: ${PTE_RECORD_WHY}. Nothing was pushed." >&2
+       exit 1 ;;
+    *) echo "" >&2
+       echo "Error: ${PTE_RECORD_WHY}." >&2
+       pte_print_record_recovery "$PTE_HEAD"
+       exit 3 ;;
+  esac
 }
 
 # push_tap_edit_main — the whole --push-tap-edit flow. Never returns into the release path.
@@ -1446,34 +1818,16 @@ push_tap_edit_main() {
     echo ""
     echo "[DRY-RUN] All preconditions passed. Would take the tap-writer lock, mint the release App token,"
     echo "[DRY-RUN] and push ${PTE_HEAD}:refs/heads/main to ${TAP_PUSH_TARGET}. No lock, token or push was made."
+    echo "[DRY-RUN] Then, still under the lock, it would record the new tap head in develop's gitlink (XACA-1828):"
+    if ! pte_record_gitlink_on_develop "$PTE_HEAD" preview; then
+      echo "[DRY-RUN] WARNING: the develop record would fail: ${PTE_RECORD_WHY}." >&2
+      exit 1
+    fi
     exit 0
   fi
 
   # Lock, THEN mint (a long KB_TAP_RELEASE_LOCK_WAIT must not age the 1h token).
-  if [ ! -f "$LOCK_LIB" ]; then
-    echo "Error: cannot find kb-tap-lock.sh (looked in ${OUTER_DIR}/scripts/ and next to this script). Refusing to push without the tap-writer lock." >&2
-    exit 1
-  fi
-  # shellcheck source=scripts/kb-tap-lock.sh
-  . "$LOCK_LIB"
-  KB_TAP_LOCK_TAP_DIR="$TAP_DIR"
-  export KB_TAP_LOCK_TAP_DIR
-  echo ""
-  echo "=== Acquiring the tap-writer lock ==="
-  kb_tap_lock_acquire \
-    "kb-tap-release push-tap-edit — $(id -un 2>/dev/null || echo unknown)@$(hostname -s 2>/dev/null || echo unknown)" \
-    "${KB_TAP_RELEASE_LOCK_WAIT:-0}" || rc=$?
-  case "$rc" in
-    0) KB_TAP_LOCK_ACQUIRED=1
-       echo "  Held: ${KB_TAP_LOCK_REF} (${KB_TAP_LOCK_HELD_SHA})" ;;
-    10) echo "" >&2
-        echo "Refusing: another writer holds the tap-writer lock (details above). Wait and re-run, or" >&2
-        echo "  KB_TAP_RELEASE_LOCK_WAIT=600 kb-tap-release --push-tap-edit    (inspect: scripts/kb-tap-lock.sh status)" >&2
-        exit 1 ;;
-    *)  echo "" >&2
-        echo "Refusing: could not determine the tap-writer lock state (exit ${rc}). Do NOT skip the lock." >&2
-        exit 1 ;;
-  esac
+  pte_acquire_lock "kb-tap-release push-tap-edit" "kb-tap-release --push-tap-edit"
 
   # Under the lock: nothing may have moved since the preconditions ran.
   before="$PTE_BASE"
@@ -1495,25 +1849,34 @@ push_tap_edit_main() {
   TAP_SINGLE_WRITER_RELEASE=1 tap_authed_git -C "${TAP_DIR}" push "${TAP_PUSH_TARGET}" "${PTE_HEAD}:refs/heads/main"
   git -C "${TAP_DIR}" update-ref refs/remotes/origin/main "${PTE_HEAD}"
   echo "  Tap push complete."
-  echo ""
-  echo "=== Next: TWO-STEP follow-up (the tap is now ahead of dev-team's gitlink) ==="
   echo "  New tap main SHA: ${PTE_HEAD}"
-  echo "  Until the gitlink PR below merges, the publisher's pointer-parity gate refuses (tap main is ahead of"
-  echo "  develop's gitlink) and it catches up afterwards. So: ANNOUNCE this now (kb-msg send academy \"...\"),"
-  echo "  do it one at a time, and merge promptly."
-  echo "    git checkout -b chore/bump-tap-gitlink-${PTE_HEAD:0:10} dev-team/develop     # a branch, never develop itself"
-  echo "    git submodule update --init homebrew-tap && git -C homebrew-tap checkout ${PTE_HEAD}"
-  echo "    git add homebrew-tap"
-  echo "    git commit -m \"chore: Bump homebrew-tap gitlink to ${PTE_HEAD}\" \\"
-  echo "               -m \"Tap-only edit pushed by kb-tap-release --push-tap-edit (no dev-team canonical).\""
-  echo "    # changelog: the tap-changelog-completeness gate SKIPS commits carrying 'Tap-Only-Edit: intentional'"
-  echo "    # (yours do), so no homebrew-tap/CHANGELOG.md entry is needed: the next release cut records each"
-  echo "    # tap-only commit's SUBJECT as its release note (XACA-1929), even when [Unreleased] is empty."
-  echo "    # dev-team still wants its own fragment:"
-  echo "    #   scripts/kb-changelog new <ITEM-ID>   (or a 'Changelog-Skip: <reason>' trailer)"
-  echo "    git push -u dev-team HEAD && gh pr create --base develop ...   # then kb-pr-monitor as usual"
+
+  # XACA-1828: record it in develop's gitlink while the lock is STILL held (released by the EXIT
+  # trap), so no publisher run can reach its pointer-parity gate in between.
+  echo ""
+  echo "=== Recording ${PTE_HEAD:0:10} in ${OUTER_REMOTE}/develop's homebrew-tap gitlink (under the lock) ==="
+  rc=0
+  pte_record_gitlink_on_develop "$PTE_HEAD" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # The tap push is KEPT (it is already published); this is a real failure, never a success.
+    echo "" >&2
+    echo "Error: the tap push succeeded but recording it on develop FAILED: ${PTE_RECORD_WHY}." >&2
+    pte_print_record_recovery "$PTE_HEAD"
+    exit 3
+  fi
+  echo ""
+  if [ -n "$PTE_RECORD_SHA" ]; then
+    echo "  Recorded in develop: ${PTE_RECORD_SHA}"
+  fi
+  echo "  Tap main and develop's gitlink agree; the next Tap Publisher run passes its pointer-parity gate."
+  echo "  Release notes: the tap-changelog-completeness gate skips 'Tap-Only-Edit: intentional' commits, and"
+  echo "  the next release cut records each tap-only commit's SUBJECT as its note (XACA-1929). Nothing else to do."
   exit 0
 }
+
+if [ "$RECORD_TAP_EDIT" -eq 1 ]; then
+  record_tap_edit_main
+fi
 
 if [ "$PUSH_TAP_EDIT" -eq 1 ]; then
   push_tap_edit_main
