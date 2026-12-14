@@ -29,7 +29,7 @@
 #   D5  doctor wiring: in the default (all) run, next to check_board_resolution /
 #       check_mandatory_teams, and a --check terminal-routing component; the bin
 #       doctor's routing source block does not split the XACA-1624-003 block (025)
-#   D6  both doctors: unknown warning code / non-list warnings / non-dict board
+#   D6  both doctors: unknown warning code / non-list (incl. falsy {}) warnings / non-dict board
 #       entry -> one WARN row each, never silently dropped, no PASS row
 #   M1-M4 in-suite MUTATION SENTINELS: the I1 / U2 / D3 / D6 assertions go RED on
 #       a mutant (merge reverted to replace; --dry-run dropped; no-coordinator row
@@ -555,7 +555,8 @@ for _doc in libexec bin; do
 done
 
 # assert_d6 <doctor>: 0 when a terminal_roles.py emitting an UNKNOWN warning code,
-# a non-list warnings value and a non-dict board entry yields a WARN row for each
+# a non-list warnings value (a FALSY one too: {}; XACA-1865-026) and a non-dict
+# board entry yields a WARN row for each
 # (never silently dropped) and no PASS row (XACA-1865 PR2 TEST-gate note).
 D6_WHY=""
 assert_d6() {
@@ -564,6 +565,7 @@ import json
 print(json.dumps({"boards": [
     {"team": "academy", "warnings": ["no-seats-future-code"]},
     {"team": "command", "warnings": "no-dispatchable"},
+    {"team": "dns", "warnings": {}},
     "not-a-board",
 ]}))
 STUB
@@ -572,8 +574,9 @@ STUB
     if [[ "$DOUT" == *"Team 'academy' has unrecognised terminal routing warning(s): no-seats-future-code"* ]] \
        && [[ "$DOUT" == *"Team 'command' has no dispatchable terminal"* ]] \
        && [[ "$DOUT" == *"Malformed board entry in terminal_roles.py check output"* ]] \
+       && [[ "$DOUT" == *"Team 'dns' has unrecognised terminal routing warning(s): {}"* ]] \
        && [[ "$DOUT" != *"Terminal routing configured on all"* ]] \
-       && [ "$(failed_count)" = "0" ] && [ "$(warn_count)" = "3" ]; then
+       && [ "$(failed_count)" = "0" ] && [ "$(warn_count)" = "4" ]; then
         return 0
     fi
     D6_WHY="$DOUT"
