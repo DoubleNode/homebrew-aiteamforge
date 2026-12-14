@@ -68,10 +68,12 @@
 #   LaunchDaemon com.doublenode.ci-runner.<host>.macos     keeps it running
 #   LaunchDaemon com.doublenode.ci-runner.<host>.reporter  telemetry push every
 #                60 s (XACA-1387-004; see "REPORTER" below)
-#   LaunchDaemon com.doublenode.ci-runner.<host>.recycle   (XACA-1708-005) every 6 h runs
-#                `ci-host.sh recycle --host <host> --if-idle --min-uptime 86400` as root: restarts
-#                the idle Lima VM so host RAM/swap it never gives back is reclaimed. Skipped under
-#                --no-linux; --no-recycle-schedule removes it. See "RECYCLE SCHEDULE" below.
+#   LaunchDaemon com.doublenode.ci-runner.<host>.recycle   (XACA-1708-005) every 1 h runs
+#                `ci-host.sh recycle --host <host> --if-idle --min-uptime 86400 --pressure-min-uptime 3600`
+#                as root: restarts the idle Lima VM so host RAM/swap it never gives back is reclaimed
+#                (after 24 h, or after 1 h while the host is under memory pressure, XACA-2079). Skipped
+#                under --no-linux; --no-recycle-schedule removes it; --refresh-recycle-only re-stages
+#                only it after an upgrade. See "RECYCLE SCHEDULE" below.
 #   (.<host> is omitted from the daemon labels under --legacy-names.)
 #
 # Daemons (System domain, UserName=ci-runner) rather than LaunchAgents: an
@@ -183,8 +185,10 @@ REPORTER_INTERVAL=60
 
 # Recycle schedule (XACA-1708-005). Default ON for any host with a Linux lane.
 RECYCLE_SCHEDULE=1
-RECYCLE_EVERY_HOURS=6          # --recycle-every-hours N  -> StartInterval N*3600
+RECYCLE_EVERY_HOURS=1          # --recycle-every-hours N  -> StartInterval N*3600 (XACA-2079: was 6)
 RECYCLE_MIN_UPTIME_HOURS=24    # --recycle-min-uptime-hours N -> ci-host.sh --min-uptime N*3600
+RECYCLE_PRESSURE_MIN_UPTIME_HOURS=1  # --recycle-pressure-min-uptime-hours N -> ci-host.sh --pressure-min-uptime N*3600 (XACA-2079)
+REFRESH_RECYCLE_ONLY=0         # --refresh-recycle-only: re-stage the recycle runtime + daemon, nothing else (XACA-2079)
 LABEL_RECYCLE=""               # derived
 PLIST_RECYCLE=""
 # Root-owned runtime copy of ci-host.sh + its lib + provision-host.sh (ci-host derives the host's names by
@@ -247,7 +251,7 @@ MAC_JIT_DEST="${LIBEXEC_DIR}/ci-runner-jit-macos.sh"
 MAC_JOB_STARTED_DEST="${LIBEXEC_DIR}/ci-runner-job-started.sh"
 
 # ── Args ──────────────────────────────────────────────────────────────────
-MODE="provision"      # provision | dry-run | status | baseline-only
+MODE="provision"      # provision | dry-run | status | baseline-only  (--refresh-recycle-only narrows provision/dry-run)
 TOKEN_FILE=""
 VM_NAME_OVERRIDE=""
 
@@ -295,8 +299,15 @@ Fleet CI Pool agent (XACA-1442, opt-in; nothing is installed without --with-agen
 
 Recycle schedule (XACA-1708-005; default ON when the host has a Linux lane):
   --no-recycle-schedule          install no recycle daemon, and REMOVE one a previous provision installed
-  --recycle-every-hours <N>      run interval, hours (default 6)
+  --recycle-every-hours <N>      run interval, hours (default 1; a tick that recycles nothing is a cheap NOOP)
   --recycle-min-uptime-hours <N> only recycle a VM up at least this long (default 24)
+  --recycle-pressure-min-uptime-hours <N>
+                                 ...or this long while the host is under memory pressure (default 1;
+                                 must not exceed --recycle-min-uptime-hours) (XACA-2079)
+  --refresh-recycle-only         re-stage ONLY the recycle runtime copy (ci-host.sh + lib) and its daemon
+                                 on an already-provisioned host (e.g. after `brew upgrade`); nothing else
+                                 is touched. Combine with --dry-run to preview. Run with the SAME --host
+                                 (and --legacy-names) the host was provisioned with; refused otherwise.
 
 Development aid (runs as the CURRENT user, no daemons, no registration):
        bash provision-host.sh --host <name> --baseline-only --vm-name <vm>
@@ -342,6 +353,8 @@ while [ $# -gt 0 ]; do
     --no-recycle-schedule) RECYCLE_SCHEDULE=0; shift ;;
     --recycle-every-hours) [ $# -ge 2 ] || { usage >&2; exit 2; }; need_uint "$1" "$2"; RECYCLE_EVERY_HOURS="$((10#$2))"; shift 2 ;;
     --recycle-min-uptime-hours) [ $# -ge 2 ] || { usage >&2; exit 2; }; need_uint "$1" "$2"; RECYCLE_MIN_UPTIME_HOURS="$((10#$2))"; shift 2 ;;
+    --recycle-pressure-min-uptime-hours) [ $# -ge 2 ] || { usage >&2; exit 2; }; need_uint "$1" "$2"; RECYCLE_PRESSURE_MIN_UPTIME_HOURS="$((10#$2))"; shift 2 ;;
+    --refresh-recycle-only) REFRESH_RECYCLE_ONLY=1; shift ;;
     --agent-key-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; [ -n "$2" ] || { echo "provision-host.sh: --agent-key-file needs a path, got ''" >&2; exit 2; }; AGENT_KEY_FILE="$2"; shift 2 ;;
     --telemetry-key-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; [ -n "$2" ] || { echo "provision-host.sh: --telemetry-key-file needs a path, got ''" >&2; exit 2; }; TELEMETRY_KEY_FILE="$2"; shift 2 ;;
     --server-url) [ $# -ge 2 ] || { usage >&2; exit 2; }; [ -n "$2" ] || { echo "provision-host.sh: --server-url needs a URL, got ''" >&2; exit 2; }; SERVER_URL="$2"; shift 2 ;;
@@ -397,6 +410,26 @@ esac
 if [ "$LEGACY_NAMES" = "1" ] && [ "$NAME_KEY" != "m1mini" ]; then
   echo "provision-host.sh: --legacy-names is only valid with --host m1mini or romulus, got '${HOST}'" >&2
   exit 2
+fi
+
+# XACA-2079: the pressure floor is an EARLIER recycle under memory pressure; above the normal floor it
+# could never fire (the normal path recycles first), so it is a usage error, not a silent no-op.
+if [ "$RECYCLE_PRESSURE_MIN_UPTIME_HOURS" -gt "$RECYCLE_MIN_UPTIME_HOURS" ]; then
+  echo "provision-host.sh: --recycle-pressure-min-uptime-hours (${RECYCLE_PRESSURE_MIN_UPTIME_HOURS}) must not exceed --recycle-min-uptime-hours (${RECYCLE_MIN_UPTIME_HOURS})" >&2
+  exit 2
+fi
+# XACA-2079: --refresh-recycle-only touches the recycle daemon and its runtime copy and NOTHING else, so a
+# flag that only means something to another stage (or deletes a key/token file on exit) is refused rather
+# than silently ignored. VM-size / --linux-count / --no-macos are accepted: the provision-m1mini.sh wrapper
+# always passes them, and they do not affect the recycle daemon.
+if [ "$REFRESH_RECYCLE_ONLY" = "1" ]; then
+  case "$MODE" in status|baseline-only) echo "provision-host.sh: --refresh-recycle-only cannot be combined with --status or --baseline-only" >&2; exit 2 ;; esac
+  [ "$NO_LINUX" = "0" ] || { echo "provision-host.sh: --refresh-recycle-only with --no-linux: a host without a VM has no recycle daemon" >&2; exit 2; }
+  if [ -n "$TOKEN_FILE" ] || [ -n "$AGENT_KEY_FILE" ] || [ -n "$TELEMETRY_KEY_FILE" ] || [ "$WITH_AGENT" = "1" ] \
+     || [ -n "$SERVER_URL" ] || [ -n "$JIT_SLOTS" ]; then
+    echo "provision-host.sh: --refresh-recycle-only takes no --token-file/--agent-key-file/--telemetry-key-file/--with-agent/--server-url/--jit-slots (it changes only the recycle daemon)" >&2
+    exit 2
+  fi
 fi
 
 # ── Agent / --no-register flag validation (XACA-1442), all rc 2 ──────────
@@ -865,6 +898,30 @@ EOF
 # runs; a BUSY (rc 13) tick simply tries again next interval. Absent while the host has no Linux lane.
 # The recycle's busy check is LOCAL (Runner.Worker + pool agent slots.json): root has no gh login and the
 # daemon carries no GitHub token or GH_CONFIG_DIR.
+#
+# XACA-2079: memory-pressure recycle. A 6 GiB VM fills its page cache in ~6 h, macOS memory pressure reaches
+# level 2 and the pool marks the host ineligible long before the 24 h --min-uptime floor. So the daemon also
+# passes --pressure-min-uptime (default 1 h): an idle host under pressure recycles once the VM is up that
+# long. The interval dropped from 6 h to 1 h so the pressure check runs hourly; a tick with no pressure and
+# a young VM is a read-only NOOP, and the 1 h floor bounds it to at most one recycle per hour (no thrash).
+#
+# DEPLOY PATH (XACA-2079-003). The daemon runs the root-owned COPY in ${RECYCLE_RUNTIME_DIR}, staged at
+# provision time, so `brew upgrade` alone changes nothing on a host. After an upgrade that touches the
+# recycle (ci-host.sh, lib/ci-host-lib.sh or this plist), re-stage it with --refresh-recycle-only: it
+# re-copies the runtime (cmp-guarded), rewrites the plist and reloads ONLY the recycle label when it
+# changed. No VM, runner, reporter or agent is touched, no manifest is written (the rest of the host is
+# not converged, so `aiteamforge ci` must keep reporting it as behind), and it refuses while a recycle is
+# running or while launchd has the label disabled. It needs the host's ORIGINAL naming flags (refused when
+# the VM daemon plist those names imply is absent, so a mistyped --host cannot install a second daemon).
+# Use the --host spelling the host was provisioned with, so the plist's --host argument does not change:
+#   K="$(brew --prefix aiteamforge)/libexec/share/scripts/ci-runner"
+#   Romulus (M1Mini, legacy unsuffixed labels, com.doublenode.ci-runner.recycle):
+#     sudo bash "$K/provision-host.sh" --host m1mini --legacy-names --refresh-recycle-only
+#   Vulcan (M4Mini, com.doublenode.ci-runner.m4mini.recycle):
+#     sudo bash "$K/provision-host.sh" --host m4mini --refresh-recycle-only
+#   (--host romulus / --host vulcan address the same daemons; romulus implies --legacy-names.)
+# Preview first by swapping `sudo bash` for `bash` and adding --dry-run. A host enabled through
+# `aiteamforge ci enable` (state file) gets the same change from `aiteamforge ci refresh` (full re-provision).
 recycle_enabled() { [ "$RECYCLE_SCHEDULE" = "1" ] && [ "$NO_LINUX" = "0" ]; }
 
 plist_recycle() {
@@ -883,6 +940,7 @@ plist_recycle() {
     <string>--host</string><string>${HOST}</string>
     <string>--if-idle</string>
     <string>--min-uptime</string><string>$((RECYCLE_MIN_UPTIME_HOURS * 3600))</string>
+    <string>--pressure-min-uptime</string><string>$((RECYCLE_PRESSURE_MIN_UPTIME_HOURS * 3600))</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -1650,6 +1708,23 @@ payload_preflight() {
   [ -z "$missing" ] || die "client payload missing:${missing} (payload dir: ${_PH_CLIENT}). The shipped bundle carries a client/ dir beside this script; run: aiteamforge upgrade. Nothing was changed."
 }
 
+# The recycle part of --dry-run; also the whole preview of --refresh-recycle-only --dry-run.
+plan_recycle() {
+  if recycle_enabled; then
+    local rlint
+    plan "recycle (XACA-1708-005): install ci-host.sh + provision-host.sh + lib/ci-host-lib.sh -> ${RECYCLE_RUNTIME_DIR}/ (root:wheel 755; sources $([ -f "${_PH_DIR}/ci-host.sh" ] && [ -f "${_PH_DIR}/lib/ci-host-lib.sh" ] && echo present || echo 'MISSING: a real run would REFUSE'))"
+    plan "  would: write ${PLIST_RECYCLE} ($([ -f "$PLIST_RECYCLE" ] && echo exists || echo absent)); daemon $(daemon_state "$LABEL_RECYCLE"); root, StartInterval $((RECYCLE_EVERY_HOURS * 3600)) (every ${RECYCLE_EVERY_HOURS} h), RunAtLoad false, runs: ci-host.sh recycle --host ${HOST} --if-idle --min-uptime $((RECYCLE_MIN_UPTIME_HOURS * 3600)) --pressure-min-uptime $((RECYCLE_PRESSURE_MIN_UPTIME_HOURS * 3600)); logs ${RECYCLE_LOG_DIR}"
+    rlint=$(mktemp /tmp/ci-runner-dryrun.XXXXXX)
+    plist_recycle >"$rlint"
+    if plutil -lint "$rlint" >/dev/null; then plan "plist_recycle: generated plist passes plutil -lint"; else plan "plist_recycle: plist LINT FAILED"; fi
+    rm -f "$rlint"
+  elif [ "$NO_LINUX" = "1" ]; then
+    plan "recycle: SKIPPED (--no-linux): no VM to recycle"
+  else
+    plan "recycle: DISABLED (--no-recycle-schedule): would remove ${PLIST_RECYCLE} ($([ -f "$PLIST_RECYCLE" ] && echo 'exists, would be booted out and deleted' || echo 'absent, nothing to do'))"
+  fi
+}
+
 do_dry_run() {
   local st i linux_names="" linux_idx=""
   i=1
@@ -1728,19 +1803,7 @@ do_dry_run() {
     if plutil -lint "$alint" >/dev/null; then plan "plist_agent: generated plist passes plutil -lint"; else plan "plist_agent: plist LINT FAILED"; fi
     rm -f "$alint"
   fi
-  if recycle_enabled; then
-    local rlint
-    plan "recycle (XACA-1708-005): install ci-host.sh + provision-host.sh + lib/ci-host-lib.sh -> ${RECYCLE_RUNTIME_DIR}/ (root:wheel 755; sources $([ -f "${_PH_DIR}/ci-host.sh" ] && [ -f "${_PH_DIR}/lib/ci-host-lib.sh" ] && echo present || echo 'MISSING: a real run would REFUSE'))"
-    plan "  would: write ${PLIST_RECYCLE} ($([ -f "$PLIST_RECYCLE" ] && echo exists || echo absent)); daemon $(daemon_state "$LABEL_RECYCLE"); root, StartInterval $((RECYCLE_EVERY_HOURS * 3600)) (every ${RECYCLE_EVERY_HOURS} h), RunAtLoad false, runs: ci-host.sh recycle --host ${HOST} --if-idle --min-uptime $((RECYCLE_MIN_UPTIME_HOURS * 3600)); logs ${RECYCLE_LOG_DIR}"
-    rlint=$(mktemp /tmp/ci-runner-dryrun.XXXXXX)
-    plist_recycle >"$rlint"
-    if plutil -lint "$rlint" >/dev/null; then plan "plist_recycle: generated plist passes plutil -lint"; else plan "plist_recycle: plist LINT FAILED"; fi
-    rm -f "$rlint"
-  elif [ "$NO_LINUX" = "1" ]; then
-    plan "recycle: SKIPPED (--no-linux): no VM to recycle"
-  else
-    plan "recycle: DISABLED (--no-recycle-schedule): would remove ${PLIST_RECYCLE} ($([ -f "$PLIST_RECYCLE" ] && echo 'exists, would be booted out and deleted' || echo 'absent, nothing to do'))"
-  fi
+  plan_recycle
   plan "finish: print status; delete ${TOKEN_FILE:-<token file>}"
 }
 
@@ -1804,10 +1867,51 @@ write_provision_manifest() {
   log "recorded provision version $(awk -F= '$1=="provision_version"{print $2;exit}' "$(ci_provision_manifest_path "$NAME_KEY")") in $(ci_provision_manifest_path "$NAME_KEY")"
 }
 
+# ── --refresh-recycle-only (XACA-2079-003) ────────────────────────────────
+# See DEPLOY PATH in "RECYCLE SCHEDULE". Converges the recycle daemon and nothing else.
+# 0 when launchd has the recycle label DISABLED (`launchctl disable`; survives reboots, and bootstrap then
+# fails). Captured, not piped into grep -q, so pipefail/SIGPIPE cannot flip the answer.
+recycle_label_disabled() {
+  local out
+  out="$(launchctl print-disabled system 2>/dev/null || true)"
+  case "$out" in *"\"${LABEL_RECYCLE}\" => disabled"*|*"\"${LABEL_RECYCLE}\" => true"*) return 0 ;; esac
+  return 1
+}
+
+do_refresh_recycle() {
+  local vm_plist_state="present" dis_note=""
+  [ -f "$PLIST_VM" ] || vm_plist_state="ABSENT"
+  if recycle_enabled && recycle_label_disabled; then
+    dis_note="${LABEL_RECYCLE} is DISABLED in launchd (someone ran launchctl disable). Re-enable it deliberately first: sudo launchctl enable system/${LABEL_RECYCLE}"
+  fi
+  if [ "$MODE" = "dry-run" ]; then
+    plan "refresh-recycle-only: host ${HOST} (naming key ${NAME_KEY}); VM daemon plist ${PLIST_VM}: ${vm_plist_state}$([ "$vm_plist_state" = present ] || echo ' -> a real run would REFUSE (wrong --host / --legacy-names for this host?)')"
+    plan "refresh-recycle-only: recycle daemon ${LABEL_RECYCLE} is $(daemon_state "$LABEL_RECYCLE")$([ "$(daemon_state "$LABEL_RECYCLE")" != running ] || echo ' -> a real run would REFUSE until it finishes')"
+    [ -z "$dis_note" ] || plan "refresh-recycle-only: a real run would REFUSE: ${dis_note}"
+    plan_recycle
+    plan "refresh-recycle-only: nothing else (VM, runners, reporter, agent, provision manifest) would be touched"
+    return 0
+  fi
+  [ "$(uname -s)" = "Darwin" ] || die "macOS only"
+  [ "$(id -u)" -eq 0 ] || die "run under sudo"
+  [ -f "$PLIST_VM" ] || die "--refresh-recycle-only: ${PLIST_VM} not found, so this host was not provisioned as --host ${HOST}$([ "$LEGACY_NAMES" = 1 ] && echo ' --legacy-names'). Re-run with the flags it was provisioned with. Nothing was changed."
+  [ -z "$dis_note" ] || die "--refresh-recycle-only: ${dis_note}, then re-run. Nothing was changed."
+  # A changed plist boots the daemon out; doing that mid-recycle would kill ci-host.sh between stop and start.
+  if [ "$(daemon_state "$LABEL_RECYCLE")" = "running" ]; then
+    echo "provision-host.sh: ${LABEL_RECYCLE} is running a recycle right now. Nothing was changed; retry in a few minutes." >&2
+    exit 3
+  fi
+  cd /
+  stage_recycle   # the ONLY stage this mode runs (the main flow's call is below)
+  log "refresh-recycle-only: ${LABEL_RECYCLE} $(daemon_state "$LABEL_RECYCLE"); nothing else was touched (no provision manifest written)"
+}
+
 # ── Main ──────────────────────────────────────────────────────────────────
 # Test seam: `PROVISION_SOURCE_ONLY=1 source provision-host.sh --host <h>`
 # defines the functions/constants without running anything.
 if [ "${PROVISION_SOURCE_ONLY:-}" = "1" ]; then return 0 2>/dev/null || exit 0; fi
+
+if [ "$REFRESH_RECYCLE_ONLY" = "1" ]; then do_refresh_recycle; exit 0; fi
 
 case "$MODE" in
   status)  do_status; exit $? ;;

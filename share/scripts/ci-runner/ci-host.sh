@@ -8,7 +8,7 @@
 #   ci-host.sh pause  --host H [--reason TEXT] [--drain-timeout SECS] [--redirect-to HOST] [--force] [--dry-run]
 #   ci-host.sh resume --host H [--online-timeout SECS] [--dry-run]
 #   ci-host.sh status --host H [--json]
-#   ci-host.sh recycle --host H [--if-idle] [--min-uptime SECS] [--online-timeout SECS] [--recover] [--dry-run]
+#   ci-host.sh recycle --host H [--if-idle] [--min-uptime SECS [--pressure-min-uptime SECS] [--pressure-mem-free-pct PCT]] [--online-timeout SECS] [--recover] [--dry-run]
 #
 # The last stdout line is always:  RESULT: <NAME> host=<h> rc=<n> detail=<...>
 # (with `status --json` the RESULT line goes to stderr so stdout stays pure JSON).
@@ -24,7 +24,7 @@ Usage:
   ci-host.sh pause  --host H [--reason TEXT] [--drain-timeout SECS] [--redirect-to HOST] [--force] [--dry-run]
   ci-host.sh resume --host H [--online-timeout SECS] [--dry-run]
   ci-host.sh status --host H [--json]
-  ci-host.sh recycle --host H [--if-idle] [--min-uptime SECS] [--online-timeout SECS] [--recover] [--dry-run]
+  ci-host.sh recycle --host H [--if-idle] [--min-uptime SECS [--pressure-min-uptime SECS] [--pressure-mem-free-pct PCT]] [--online-timeout SECS] [--recover] [--dry-run]
 
 H is romulus or vulcan (any case). The old names m1mini (= romulus) and m4mini (= vulcan)
 are accepted aliases until XACA-1936 closes the rename window; either spelling finds the same
@@ -37,6 +37,16 @@ running (checked LOCALLY: Runner.Worker in the VM / on the macOS lane, pool agen
 unreadable state refuses. It writes <state-dir>/<host>.recycle.json for the whole stop+start window.
   --if-idle      a busy host is a silent NOOP (rc 0) instead of BUSY (rc 13): for schedules
   --min-uptime N NOOP (rc 0) unless the guest has been up at least N seconds; unreadable uptime refuses
+  --pressure-min-uptime N  (XACA-2079, needs --min-uptime; default 3600) when the guest is below --min-uptime
+                 but the HOST is under memory pressure (sysctl kern.memorystatus_vm_pressure_level >= 2, OR
+                 memory_pressure free% < --pressure-mem-free-pct), the uptime floor drops to N. Same thresholds
+                 as the CI pool's mem-pressure / mem-free-low refusals. Unreadable pressure data never counts
+                 as pressure (plain --min-uptime rule). Every other gate (idle, --if-idle, pause, sentinel) still applies.
+  --pressure-mem-free-pct P (needs --min-uptime; default 35 = pool DEFAULT_THRESHOLDS.memFreePct, env
+                 CIH_PRESSURE_MEM_FREE_PCT) free-memory percentage below which the host counts as under pressure.
+  RESULT detail names the uptime rule: `rule=min-uptime ...`, `rule=pressure level=L free=F% floor=Ns ...`,
+  `rule=none` (no --min-uptime). A NOOP skipped below the pressure floor WHILE under pressure has a detail
+  starting `NOOP_MIN_UPTIME_UNDER_PRESSURE` (still RESULT NOOP, rc 0) so a reporter can surface it.
   --recover      finish an interrupted/failed recycle (start the VM, wait online, retire the sentinel)
 --drain-timeout must be at least two poll intervals (30 s at the default 15 s poll); smaller is a usage error (rc 2).
 
