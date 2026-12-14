@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1993 surface stalled CI (queued check) in kb-pr-monitor, run monitor and coordinator
+- Tap files updated in this publish: `fleet-monitor/server/lib/ci-dispatch-alerts.js`,`fleet-monitor/server/lib/ci-dispatcher.js` `fleet-monitor/server/lib/ci-stall-coordinator.js`,`fleet-monitor/server/lib/ci-stall-router.js` `fleet-monitor/server/lib/msg-relay-routes.js`,`fleet-monitor/server/lib/vault-crypto.js` `fleet-monitor/server/package.json`,`fleet-monitor/server/server.js` (+10 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1610 tap delete path - owned-prefix prune and tap-src/RETIRED (XACA-0850 PR-03a)
 - XACA-0850: XACA-1610 tap delete path - owned-prefix prune and tap-src/RETIRED (XACA-0850 PR-03a)
 - Tap files updated in this publish: `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.

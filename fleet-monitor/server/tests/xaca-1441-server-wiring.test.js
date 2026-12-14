@@ -146,7 +146,8 @@ describe('server.js call sites (structural)', () => {
         assert.equal((src.match(/require\('\.\/lib\/ci-dispatcher'\)/g) || []).length, 1);
         const calls = src.match(/wireCiPool\(app,/g) || [];
         assert.equal(calls.length, 1);
-        assert.match(src, /const ciPool = wireCiPool\(app, \{ dataDir: path\.join\(__dirname, 'data'\) \}\);/);
+        // XACA-1993-003: the pool also gets the CI-stall coordinator messenger (kb-msg to the active run coordinator).
+        assert.match(src, /const ciPool = wireCiPool\(app, \{ dataDir: path\.join\(__dirname, 'data'\), coordinatorMessenger: ciStallCoordinator \}\);/);
         assert.ok(src.indexOf('wireCiPool(app,') < src.indexOf('registerCiRunnersRoutes(app,'));
         assert.match(src, /registerCiRunnersRoutes\(app, \{ poolStore: ciPool\.store, fallbackReader: ciPool\.fallbackReader \}\)/);
     });

@@ -49,6 +49,11 @@
  *     or reopened is ignored (identity doubles as a generation counter).
  * Other types keep the per-type+ref 15 minute dedupe of raise().
  *
+ * STALL ROUTING (XACA-1993). raiseIncident() accepts an optional `facts` object (host, labels, depth,
+ * oldestWaitSec, reason), stored on the incident and refreshed on every later call while it is open, plus
+ * `openedAt`. lib/ci-stall-router.js reads openIncidents() once per dispatcher tick and sends the onset /
+ * 1 h / 3 h messages to the run coordinator and the lead. This module's own paging is unchanged.
+ *
  * Alert text must never carry secrets: callers pass reasons/counters only; text is
  * control-stripped and length-capped here as a last line of defence.
  */
@@ -65,6 +70,26 @@ const SEVERITIES = Object.freeze(['info', 'warning', 'high', 'critical']);
 function clean(v, max) {
     // eslint-disable-next-line no-control-regex
     return String(v === undefined || v === null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+
+/**
+ * XACA-1993: structured facts an incident carries for the stall router (lib/ci-stall-router.js), which turns
+ * them into a kb-msg to the active run coordinator and the lead's repeat pages. Optional: an incident raised
+ * without facts behaves exactly as before. Bounded, control-stripped scalars only; anything else -> null.
+ * repos (PR #1503 review): the stalled jobs' "owner/repo" list, comma-joined, so a reader can tell whose CI it is.
+ * @returns {{host: string, labels: string, depth: number|null, oldestWaitSec: number|null, reason: string, repos: string}|null}
+ */
+function cleanFacts(f) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+    const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+    return {
+        host: clean(f.host, 128),
+        labels: clean(f.labels, 200),
+        depth: num(f.depth),
+        oldestWaitSec: num(f.oldestWaitSec),
+        reason: clean(f.reason, 480),
+        repos: clean(f.repos, 300),
+    };
 }
 
 /** Default resolver: a global, then an optional lib/fleet-notices module. Returns a function or null. */
@@ -180,13 +205,15 @@ function createAlerts(opts) {
         const ref = clean((payload || {}).ref, MAX_REF);
         const k = `${t}|${ref}`;
         const open = incidents.get(k);
+        const facts = cleanFacts((payload || {}).facts);
         if (open) {
             open.clearSince = null;
+            if (facts) open.facts = facts;   // XACA-1993: the stall router reads the CURRENT depth / wait / reason
             // Paged: silent. Unpaged: retry on the dedupe cadence until a page is delivered.
             if (open.paged || now() - open.lastAttemptAt < dedupeMs) return { raised: false, deduped: true };
             return page(open, payload, { retried: true });
         }
-        const inc = { type: t, ref, clearSince: null, paged: false, lastAttemptAt: now() };
+        const inc = { type: t, ref, clearSince: null, paged: false, lastAttemptAt: now(), openedAt: now(), facts };
         const res = page(inc, payload, {});
         if (res.raised) incidents.set(k, inc);
         return Object.assign({ opened: !!res.raised }, res);
@@ -257,8 +284,8 @@ function createAlerts(opts) {
         return recovered;
     }
 
-    /** Open incidents, copies (for status/diagnostics). */
-    const openIncidents = () => [...incidents.values()].map((i) => Object.assign({}, i));
+    /** Open incidents, copies (for status/diagnostics and the XACA-1993 stall router). */
+    const openIncidents = () => [...incidents.values()].map((i) => Object.assign({}, i, { facts: i.facts ? Object.assign({}, i.facts) : null }));
 
     /** Newest first, copies. */
     const list = () => ring.slice().reverse().map((e) => Object.assign({}, e));
@@ -266,4 +293,4 @@ function createAlerts(opts) {
     return { raise, raiseIncident, sweepIncidents, closeIncidents, openIncidents, list, RING_SIZE: ringSize };
 }
 
-module.exports = { createAlerts, DEDUPE_MS, CLEAR_MS, RECOVERY_TYPE, RING_SIZE, SEVERITIES };
+module.exports = { createAlerts, cleanFacts, DEDUPE_MS, CLEAR_MS, RECOVERY_TYPE, RING_SIZE, SEVERITIES };

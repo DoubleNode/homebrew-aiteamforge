@@ -9,6 +9,7 @@
 # Usage: scripts/kb-pr-monitor --pr <N> --item <ITEM-ID> [--repo <owner>/<repo>]
 #                              [--poll-seconds 60] [--max-hours 48]
 #                              [--merge-method squash|merge|rebase]
+#                              [--ci-queue-stall-minutes 20]
 #                              [--once] [--no-merge] [--help]
 #
 # Exit codes (the verdict contract):
@@ -132,6 +133,34 @@
 #                        reruns twice; a new head gets a fresh budget. Any
 #                        OWN_FAIL/BILLING red on the PR blocks (22) BEFORE any
 #                        rerun is spent.
+#   25  CI_QUEUED_STALL  (XACA-1993) a check on HEAD has sat QUEUED (never
+#                        started: state QUEUED/PENDING/WAITING/REQUESTED) for at
+#                        least --ci-queue-stall-minutes / KBPM_CI_QUEUE_STALL_MINUTES
+#                        (default 20; 0 disables). A RUNNING (IN_PROGRESS) check
+#                        is never a stall, and a red check still wins (22/24).
+#                        Read during the review wait AND at Gate 3.5, so a
+#                        starved CI pool surfaces within minutes instead of
+#                        re-polling silently for hours (2026-11-25 PR #1419,
+#                        4.5h; 2026-11-27 PR #1441, 2h+). The wait is the
+#                        check-run's enqueue time (`startedAt` of a QUEUED check
+#                        run), else the first poll that saw it queued (durable
+#                        under $KBPM_STATE_DIR/ci-queue). detail=
+#                        `queued=<check>(<min>m,required=yes|no|unknown)[;...]
+#                        pool=<host:reason,...|unavailable> threshold=<N>m`.
+#                        required= comes from the base branch's ruleset
+#                        contexts; pool= from GET <fleet>/api/ci-pool (job id
+#                        joined to queue[].refusals, else machine eligibility),
+#                        informational only: an unreadable pool never hides the
+#                        stall. A JSON record is written to
+#                        $KBPM_STATE_DIR/ci-queue-stall/<owner>__<repo>-pr-<N>.json
+#                        (repo-scoped, carries `head`) for the run monitor and
+#                        statusline, and removed once no check is stalled.
+#                        First-seen files older than 7 days are pruned. The
+#                        worker ESCALATES (never retries, never --admin): the
+#                        coordinator/lead frees the host, waits (re-run with a
+#                        HIGHER --ci-queue-stall-minutes, e.g. 180, so a longer
+#                        stall still surfaces), or approves a merge without a
+#                        NON-required check.
 #   30  PR_CLOSED       PR state CLOSED or MERGED externally
 #   31  TIMEOUT          exceeded --max-hours
 #    2  USAGE_ERROR      usage error / missing dependency / unresolvable env
@@ -243,6 +272,8 @@
 #                  Gate 3.5 code) + early STALE_APPROVAL when no gate launch
 #                  is recorded on HEAD + the stale line names a review on
 #                  HEAD that predates the cutoff
+#   XACA-1993      CI_QUEUED_STALL (25): a check queued past the threshold
+#                  is a named verdict with wait, required-ness and pool reason
 # ============================================================================
 
 PR_NUM=""
@@ -381,6 +412,7 @@ verdict() {
         STALE_APPROVAL)   _v_code=13 ;;
         ROUND_LIMIT)      _v_code=23 ;;
         CI_FLAKE_REPEAT)  _v_code=24 ;;
+        CI_QUEUED_STALL)  _v_code=25 ;;
         CONFLICT)         _v_code=20 ;;
         UX_REOPEN)        _v_code=21 ;;
         BLOCKED)          _v_code=22 ;;
@@ -388,6 +420,17 @@ verdict() {
         TIMEOUT)          _v_code=31 ;;
         HELP)             _v_code=0 ;;
         *)                _v_name="USAGE_ERROR"; _v_code=2 ;;
+    esac
+    # XACA-1993: a stall record lives only while CI_QUEUED_STALL is the
+    # answer. Any other verdict (merged, closed, red, respawn, ...) ends it,
+    # so the statusline never keeps counting for a PR nobody monitors.
+    case "$_v_name" in
+        CI_QUEUED_STALL|HELP|USAGE_ERROR) : ;;
+        *) case "${PR_NUM:-}" in
+               ''|*[!0-9]*) : ;;
+               *) command -v _kbpm_ci_queue_stall_clear >/dev/null 2>&1 && [ -n "${REPO:-}" ] \
+                      && _kbpm_ci_queue_stall_clear ;;
+           esac ;;
     esac
     printf 'VERDICT: %s pr=%s item=%s detail=%s\n' \
         "$_v_name" "${PR_NUM:-none}" "${ITEM_ID:-none}" "$_v_detail"
@@ -1042,6 +1085,8 @@ while [ $# -gt 0 ]; do
         --poll-seconds=*) POLL_SECONDS="${1#*=}"; shift ;;
         --max-hours)      _need_val "$1" $#; MAX_HOURS="$2"; shift 2 ;;
         --max-hours=*)    MAX_HOURS="${1#*=}"; shift ;;
+        --ci-queue-stall-minutes)   _need_val "$1" $#; KBPM_CI_QUEUE_STALL_MINUTES="$2"; shift 2 ;;
+        --ci-queue-stall-minutes=*) KBPM_CI_QUEUE_STALL_MINUTES="${1#*=}"; shift ;;
         --merge-method)   _need_val "$1" $#; MERGE_METHOD="$2"; MERGE_METHOD_EXPLICIT="true"; shift 2 ;;
         --merge-method=*) MERGE_METHOD="${1#*=}"; MERGE_METHOD_EXPLICIT="true"; shift ;;
         --once)           ONCE="true"; shift ;;
@@ -1111,6 +1156,13 @@ esac
 case "$PR_NUM" in ''|*[!0-9]*) verdict USAGE_ERROR "--pr must be a number, got '$PR_NUM'" ;; esac
 case "$POLL_SECONDS" in ''|*[!0-9]*) verdict USAGE_ERROR "--poll-seconds must be a number" ;; esac
 case "$MAX_HOURS" in ''|*[!0-9]*) verdict USAGE_ERROR "--max-hours must be a number" ;; esac
+# XACA-1993: minutes a check may sit QUEUED before CI_QUEUED_STALL (25). 0
+# disables the arm (a lead-approved "wait it out"). Whole minutes only.
+KBPM_CI_QUEUE_STALL_MINUTES="${KBPM_CI_QUEUE_STALL_MINUTES:-20}"
+case "$KBPM_CI_QUEUE_STALL_MINUTES" in
+    ''|*[!0-9]*) verdict USAGE_ERROR "--ci-queue-stall-minutes / KBPM_CI_QUEUE_STALL_MINUTES must be a whole number of minutes (0 disables), got '$KBPM_CI_QUEUE_STALL_MINUTES'" ;;
+esac
+KBPM_CI_QUEUE_STALL_MINUTES=$((10#$KBPM_CI_QUEUE_STALL_MINUTES))
 # XACA-1876: the stale-approval window (see _kbpm_stale_arm). A positive whole
 # number of minutes; 0 would emit STALE_APPROVAL on first sight of every push.
 KBPM_STALE_APPROVAL_MINUTES="${KBPM_STALE_APPROVAL_MINUTES:-60}"
@@ -1686,9 +1738,11 @@ KBPM_STALE_SCAN_EOF
 _kbpm_ci_parse_rows() {
         # A here-doc, NOT a pipe: a `while` on the right of a pipe runs in a
         # subshell and these accumulators would not survive the loop.
-        while IFS='|' read -r C_NAME C_BUCKET C_LINK; do
+        while IFS='|' read -r C_NAME C_BUCKET C_LINK C_STATE C_STARTED; do
             [ -n "$C_NAME" ] || continue
             CLASSIFIED_CHECKS=$((CLASSIFIED_CHECKS + 1))
+            ALL_CHECK_NAMES="${ALL_CHECK_NAMES}${C_NAME}
+"
             # Record the two tap buckets for their bypass-aware arms, but do
             # NOT `continue` past the classifier (PR #855 blocking finding): an
             # earlier version did, so a `pending`/unreadable bucket on them
@@ -1719,7 +1773,15 @@ _kbpm_ci_parse_rows() {
                 # Includes the two tap checks: a PENDING or unreadable tap gate
                 # re-polls like any other. A bypass answers "this failure is
                 # intentional", not "this check has not finished".
-                *) PENDING_CHECKS="${PENDING_CHECKS}${PENDING_CHECKS:+, }$C_NAME (${C_BUCKET:-<unreadable>})" ;;
+                *) PENDING_CHECKS="${PENDING_CHECKS}${PENDING_CHECKS:+, }$C_NAME (${C_BUCKET:-<unreadable>})"
+                   # XACA-1993: never-started rows feed the CI_QUEUED_STALL arm.
+                   # IN_PROGRESS (running) and a row with no state (legacy
+                   # 3-field shape) are never a stall.
+                   case "$C_STATE" in
+                       QUEUED|PENDING|WAITING|REQUESTED)
+                           QUEUED_CHECK_ROWS="${QUEUED_CHECK_ROWS}${C_NAME}|${C_STARTED}|${C_LINK}
+" ;;
+                   esac ;;
             esac
         done <<CHECKS_EOF
 $CHECKS_OUT
@@ -1921,6 +1983,217 @@ CLASS_CACHE_EOF
     return 0
 }
 
+# ── XACA-1993: CI_QUEUED_STALL (25) ─────────────────────────────────────────
+# A check that never starts is not "CI still running". 2026-11-25 (PR #1419)
+# the only macOS host was ineligible (mem-pressure) and a NON-required check
+# sat queued 4.5h while this monitor re-polled silently in its PENDING_CHECKS
+# branch; 2026-11-27 (PR #1441) the same for 2h+ with both gates approved.
+# QUEUED_CHECK_ROWS ("name|startedAt|link", filled by _kbpm_ci_parse_rows)
+# carries only never-started rows: a RUNNING (IN_PROGRESS) check is never here.
+
+# _kbpm_iso_epoch <iso8601> — epoch seconds, or nothing when unparseable or
+# implausible (gh's zero time 0001-01-01 would otherwise read as a 2000-year
+# wait). jq's fromdateiso8601 is portable across BSD/GNU date.
+_kbpm_iso_epoch() {
+    case "$1" in ''|null) return 0 ;; esac
+    _ie=$(jq -rn --arg t "$1" '$t | sub("\\.[0-9]+"; "") | sub("Z$"; "") + "Z" | fromdateiso8601' 2>/dev/null)
+    case "$_ie" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$_ie" -gt 1000000000 ] && printf '%s\n' "$_ie"
+    return 0
+}
+
+# _kbpm_ci_queue_first_seen <head> <check-name> <now> — the epoch this head's
+# check was FIRST seen queued, durable under $KBPM_STATE_DIR/ci-queue so a
+# restarted monitor keeps the clock. Prints <now> (and records it) on first
+# sight; an unwritable state dir degrades to <now> (startedAt still applies).
+_kbpm_ci_queue_first_seen() {
+    case "$1" in ""|*[!0-9a-fA-F]*) printf '%s\n' "$3"; return 0 ;; esac
+    _qf_key=$(printf '%s' "$2" | cksum | awk '{print $1}')
+    _qf_file="$KBPM_STATE_DIR/ci-queue/$1-$_qf_key"
+    _qf_val=""
+    [ -f "$_qf_file" ] && _qf_val=$(head -n 1 "$_qf_file" 2>/dev/null)
+    case "$_qf_val" in
+        ''|*[!0-9]*)
+            mkdir -p "$KBPM_STATE_DIR/ci-queue" 2>/dev/null \
+                && printf '%s\n' "$3" > "$_qf_file" 2>/dev/null
+            printf '%s\n' "$3" ;;
+        *)  printf '%s\n' "$_qf_val" ;;
+    esac
+}
+
+# _kbpm_ci_required_contexts — the base branch's required status-check
+# contexts from its rulesets, one per line. rc 1 = unreadable (required=unknown).
+# PR #1503 test gate (V4): the UNION of ruleset contexts and CLASSIC branch
+# protection contexts (.contexts[] and .checks[].context). Only GitHub's two
+# "nothing configured" 404s ("Branch not protected" / "Required status checks
+# not enabled") are an empty set: a bare 404 is also what a token that cannot
+# read protection gets, so it and any other failure are rc 1 (required=unknown).
+_kbpm_ci_required_contexts() {
+    [ -n "$PR_BASE" ] || return 1
+    _rc_rules=$(gh api --paginate "repos/$REPO/rules/branches/$PR_BASE" \
+        --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context' 2>/dev/null) \
+        || return 1
+    _rc_prot=$(gh api "repos/$REPO/branches/$PR_BASE/protection/required_status_checks" \
+        --jq '(.contexts // [])[], ((.checks // [])[] | .context)' 2>&1); _rc_prot_rc=$?
+    if [ "$_rc_prot_rc" -ne 0 ]; then
+        printf '%s' "$_rc_prot" | grep -Eq 'Branch not protected|Required status checks not enabled' || return 1
+        _rc_prot=""
+    fi
+    printf '%s\n%s\n' "$_rc_rules" "$_rc_prot" | awk 'NF && !seen[$0]++'
+}
+
+# _kbpm_ci_required_of <check-name> <required-contexts> — yes | no | unknown.
+# yes = the name IS a required context. no ONLY when every required context
+# already has a check row on HEAD: a required context with no row yet may be an
+# aggregate gated (`needs:`) on this very job (V5: `shell-suite` appears only
+# after its queued shards finish), so that case is unknown, never no.
+_kbpm_ci_required_of() {
+    if printf '%s\n' "$2" | grep -Fqx -- "$1"; then printf 'yes\n'; return 0; fi
+    _ro_missing=$(printf '%s\n' "$2" | while IFS= read -r _ro_c; do
+        [ -n "$_ro_c" ] || continue
+        printf '%s' "$ALL_CHECK_NAMES" | grep -Fqx -- "$_ro_c" || printf '%s\n' "$_ro_c"
+    done)
+    if [ -n "$_ro_missing" ]; then printf 'unknown\n'; else printf 'no\n'; fi
+}
+
+# _kbpm_ci_pool_json — the Fleet CI pool read model (GET <fleet>/api/ci-pool,
+# unauthenticated). KBPM_CI_POOL_JSON (a file) is the test seam;
+# KBPM_CI_POOL_URL (base URL, or "off") overrides discovery, then
+# FLEET_MONITOR_URL, then fleet-config.json (.fleetMonitorUrl, then
+# .centralServer.apiEndpoint — the release_notify_hub.resolve_fm_url order).
+# Only those two URL keys are read: the config also holds the fleet token.
+_kbpm_ci_pool_json() {
+    if [ -n "${KBPM_CI_POOL_JSON:-}" ]; then cat "$KBPM_CI_POOL_JSON" 2>/dev/null; return; fi
+    _pu="${KBPM_CI_POOL_URL:-${FLEET_MONITOR_URL:-}}"
+    if [ -z "$_pu" ]; then
+        for _pc in "$HOME/.aiteamforge/fleet-config.json" "$HOME/.dev-team/fleet-config.json"; do
+            [ -f "$_pc" ] || continue
+            _pu=$(jq -r '.fleetMonitorUrl // .centralServer.apiEndpoint? // empty' "$_pc" 2>/dev/null)
+            [ -n "$_pu" ] && break
+        done
+    fi
+    case "$_pu" in ''|off|none) return 1 ;; esac
+    _pu="${_pu%/}"; _pu="${_pu%/api/status}"; _pu="${_pu%/api}"
+    case "$_pu" in https://*|http://localhost*|http://127.0.0.1*) : ;; *) return 1 ;; esac
+    curl -sf -m 10 "$_pu/api/ci-pool" 2>/dev/null
+}
+
+# _kbpm_ci_pool_reason <job-ids-json-array> — "host:reason+reason,..." from
+# the pool queue entries for these jobs (refusals), else every ineligible
+# host's eligibility reasons, else "none-reported"; "unavailable" when the
+# pool cannot be read. Informational: never a decision input.
+_kbpm_ci_pool_reason() {
+    _pj=$(_kbpm_ci_pool_json) || { printf 'unavailable\n'; return 0; }
+    # Per job, never a blanket host list (PR #1503 test gate): the job's own
+    # refusals; else the host it was placed on; else, ONLY when the pool says no
+    # machine is eligible for it, the ineligible hosts; else queued-eligible.
+    # A job the pool does not track (GitHub-hosted, or not seen yet) is
+    # not-in-pool-queue; with no job id at all, job-id-unknown.
+    _pr=$(printf '%s' "$_pj" | jq -r --argjson ids "$1" '
+        ([ (.machines // {}) | to_entries[] | select(.value.eligibility.eligible == false)
+           | "\(.key):\((.value.eligibility.reasons // []) | join("+"))" ]) as $m
+        | (.queue // []) as $queue
+        | ([ $ids[] as $j | ([ $queue[] | select((.jobId | tostring) == $j) ] | first) as $q
+            | if $q == null then "not-in-pool-queue"
+              elif (($q.refusals // {}) | length) > 0 then
+                  ($q.refusals | to_entries[] | "\(.key):\(.value | if type == "array" then join("+") else tostring end)")
+              elif (($q.machine // "") | tostring) != "" then "\($q.machine):placed-not-started"
+              elif $q.noEligibleMachine == true then (if ($m | length) > 0 then $m[] else "no-eligible-machine" end)
+              else "queued-eligible(runners-busy-or-not-picking-up)" end ] | unique) as $per
+        | (if ($ids | length) == 0 then "job-id-unknown" else ($per | join(",")) end)
+          + (if (.noCapacity.active // false) then " no_capacity=active" else "" end)' 2>/dev/null)
+    [ -n "$_pr" ] || _pr="unavailable"
+    printf '%s\n' "$_pr"
+}
+
+# _kbpm_ci_queue_stall_record — this PR's stall-record path, scoped by repo so
+# two repos with the same PR number never share a record:
+# $KBPM_STATE_DIR/ci-queue-stall/<owner>__<repo>-pr-<N>.json (the run monitor
+# and the statusline build the same name).
+_kbpm_ci_queue_stall_record() {
+    _qr_slug=$(printf '%s' "${REPO:-unknown-repo}" | sed 's#/#__#g; s/[^A-Za-z0-9._-]/_/g')
+    printf '%s\n' "$KBPM_STATE_DIR/ci-queue-stall/$_qr_slug-pr-$PR_NUM.json"
+}
+
+# _kbpm_ci_queue_prune — first-seen files are one per (head, queued check) and
+# nothing else deletes them: drop any older than 7 days. Best effort, silent.
+_kbpm_ci_queue_prune() {
+    [ -d "$KBPM_STATE_DIR/ci-queue" ] || return 0
+    find "$KBPM_STATE_DIR/ci-queue" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
+    return 0
+}
+
+# _kbpm_ci_queue_stall_clear — drop this PR's stall record (no stall now).
+_kbpm_ci_queue_stall_clear() {
+    command rm -f "$(_kbpm_ci_queue_stall_record)" 2>/dev/null
+    return 0
+}
+
+# _kbpm_ci_queue_stall_check — CI_QUEUED_STALL (exits) when any never-started
+# check on HEAD has waited >= KBPM_CI_QUEUE_STALL_MINUTES; otherwise clears
+# this PR's stall record and returns 0. Callers run it only after red rows
+# were adjudicated, so a red check always wins.
+_kbpm_ci_queue_stall_check() {
+    # once per monitor process (this runs every poll): prune stale first-seen files
+    if [ -z "${_KBPM_CI_QUEUE_PRUNED:-}" ]; then _KBPM_CI_QUEUE_PRUNED=1; _kbpm_ci_queue_prune; fi
+    if [ "$KBPM_CI_QUEUE_STALL_MINUTES" -le 0 ] || [ -z "$QUEUED_CHECK_ROWS" ]; then
+        _kbpm_ci_queue_stall_clear; return 0
+    fi
+    _qs_now=$(_kbpm_now); _qs_lim=$((KBPM_CI_QUEUE_STALL_MINUTES * 60))
+    _qs_hits=""
+    while IFS='|' read -r Q_NAME Q_STARTED Q_LINK; do
+        [ -n "$Q_NAME" ] || continue
+        _qs_since=$(_kbpm_ci_queue_first_seen "$HEAD_SHA" "$Q_NAME" "$_qs_now")
+        _qs_ep=$(_kbpm_iso_epoch "$Q_STARTED")
+        if [ -n "$_qs_ep" ] && [ "$_qs_ep" -le "$_qs_now" ] && [ "$_qs_ep" -lt "$_qs_since" ]; then
+            _qs_since="$_qs_ep"
+        fi
+        [ $((_qs_now - _qs_since)) -ge "$_qs_lim" ] || continue
+        _qs_hits="${_qs_hits}${Q_NAME}|${_qs_since}|${Q_LINK}
+"
+    done <<QS_EOF
+$QUEUED_CHECK_ROWS
+QS_EOF
+    if [ -z "$_qs_hits" ]; then _kbpm_ci_queue_stall_clear; return 0; fi
+
+    _qs_req=$(_kbpm_ci_required_contexts); _qs_req_rc=$?
+    _qs_ids="[]"; _qs_detail=""; _qs_checks="[]"
+    while IFS='|' read -r Q_NAME Q_SINCE Q_LINK; do
+        [ -n "$Q_NAME" ] || continue
+        _qs_min=$(( (_qs_now - Q_SINCE) / 60 ))
+        if [ "$_qs_req_rc" -ne 0 ]; then _qs_r="unknown"
+        else _qs_r=$(_kbpm_ci_required_of "$Q_NAME" "$_qs_req"); fi
+        _qs_detail="${_qs_detail}${_qs_detail:+;}${Q_NAME}(${_qs_min}m,required=${_qs_r})"
+        _qs_job=$(printf '%s' "$Q_LINK" | sed -n 's#.*/job/\([0-9][0-9]*\).*#\1#p')
+        [ -n "$_qs_job" ] && _qs_ids=$(printf '%s' "$_qs_ids" | jq -c --arg j "$_qs_job" '. + [$j]')
+        _qs_checks=$(printf '%s' "$_qs_checks" | jq -c --arg n "$Q_NAME" --argjson s "$Q_SINCE" \
+            --argjson w "$_qs_min" --arg r "$_qs_r" \
+            '. + [{name: $n, queuedSince: ($s | todateiso8601), waitMin: $w, required: $r}]')
+    done <<QS_EOF
+$_qs_hits
+QS_EOF
+    _qs_pool=$(_kbpm_ci_pool_reason "$_qs_ids")
+
+    _qs_rec=$(_kbpm_ci_queue_stall_record)
+    if mkdir -p "$KBPM_STATE_DIR/ci-queue-stall" 2>/dev/null; then
+        if jq -n --argjson pr "$PR_NUM" --arg item "$ITEM_ID" --arg repo "$REPO" --arg head "$HEAD_SHA" \
+            --argjson now "$_qs_now" --argjson th "$KBPM_CI_QUEUE_STALL_MINUTES" \
+            --argjson checks "$_qs_checks" --arg pool "$_qs_pool" \
+            '{pr: $pr, item: $item, repo: $repo, head: $head, detectedAt: ($now | todateiso8601),
+              thresholdMin: $th, checks: $checks, pool: $pool}' > "$_qs_rec.tmp.$$" 2>/dev/null; then
+            mv "$_qs_rec.tmp.$$" "$_qs_rec" 2>/dev/null
+        fi
+        [ -f "$_qs_rec.tmp.$$" ] && command rm "$_qs_rec.tmp.$$" 2>/dev/null
+    fi
+
+    printf '%s\n' "x CI check(s) QUEUED and never started on PR #$PR_NUM at $HEAD_SHA for >= ${KBPM_CI_QUEUE_STALL_MINUTES}m: $_qs_detail"
+    printf '%s\n' "  CI pool: $_qs_pool"
+    printf '%s\n' "  This is not 'CI still running': no runner has picked the job up. Escalate to the coordinator"
+    printf '%s\n' "  with this VERDICT line (docs/orchestration-stall-runbook.md, 'CI check never starts'). Do not"
+    printf '%s\n' "  retry and never --admin past it; merging without a NON-required check needs lead approval; a required check can never be skipped."
+    verdict CI_QUEUED_STALL "queued=$_qs_detail pool=$_qs_pool threshold=${KBPM_CI_QUEUE_STALL_MINUTES}m"
+}
+
 # _kbpm_ci_early — XACA-1996: read CI on HEAD while a gate is still waiting.
 # Before this, the review wait re-polled until BOTH bots approved HEAD and only
 # then reached Gate 3.5, so a red check after a fix push went unreported for
@@ -1931,10 +2204,10 @@ CLASS_CACHE_EOF
 # ordinary wait, and Gate 3.5 keeps its own budgets and fail-closed terminals
 # for those shapes once the gates are satisfied. Returns 0 to fall through.
 _kbpm_ci_early() {
-    CHECKS_OUT=$(gh pr checks "$PR_NUM" --repo "$REPO" --json name,bucket,link --jq '.[] | "\(.name)|\(.bucket)|\(.link // "")"' 2>/dev/null)
+    CHECKS_OUT=$(gh pr checks "$PR_NUM" --repo "$REPO" --json name,bucket,link,state,startedAt --jq '.[] | "\(.name)|\(.bucket)|\(.link // "")|\(.state // "")|\(.startedAt // "")"' 2>/dev/null)
     _ce_rc=$?   # capture-first
     [ "$_ce_rc" -eq 0 ] || return 0
-    CLASSIFIED_CHECKS=0; SYNC_TAP_BUCKET=""; CHANGELOG_BUCKET=""; PENDING_CHECKS=""; RED_CHECK_ROWS=""
+    CLASSIFIED_CHECKS=0; SYNC_TAP_BUCKET=""; CHANGELOG_BUCKET=""; PENDING_CHECKS=""; RED_CHECK_ROWS=""; QUEUED_CHECK_ROWS=""; ALL_CHECK_NAMES=""
     _kbpm_ci_parse_rows
     _ce_tap=""
     case "$SYNC_TAP_BUCKET" in fail|cancel) _ce_tap="yes" ;; esac
@@ -1944,6 +2217,8 @@ _kbpm_ci_early() {
         # count left over from an earlier rerun-wait must not carry into the
         # next one and hit the 10-poll BLOCKED cap early.
         CI_RERUN_WAIT_POLLS=0
+        # XACA-1993: nothing red, so a check that never started is the news.
+        _kbpm_ci_queue_stall_check
         return 0
     fi
     # XACA-1996-011: a red tap arm whose bypass was already confirmed on this
@@ -2613,10 +2888,10 @@ while true; do
     # XACA-1883: `link` (third field) carries /actions/runs/<run>/job/<job>,
     # which the red-check classifier needs. A row without it still parses
     # (empty third field) and simply classifies OWN_FAIL — fail closed.
-    CHECKS_OUT=$(gh pr checks "$PR_NUM" --repo "$REPO" --json name,bucket,link --jq '.[] | "\(.name)|\(.bucket)|\(.link // "")"' 2>&1)
+    CHECKS_OUT=$(gh pr checks "$PR_NUM" --repo "$REPO" --json name,bucket,link,state,startedAt --jq '.[] | "\(.name)|\(.bucket)|\(.link // "")|\(.state // "")|\(.startedAt // "")"' 2>&1)
     CHECKS_RC=$?
     SYNC_TAP_BUCKET=""; CHANGELOG_BUCKET=""; UNSAFE_CHECKS=""; PENDING_CHECKS=""
-    RED_CHECK_ROWS=""
+    RED_CHECK_ROWS=""; QUEUED_CHECK_ROWS=""; ALL_CHECK_NAMES=""
     if [ "$CHECKS_RC" -ne 0 ]; then
         if printf '%s\n' "$CHECKS_OUT" | grep -qi "no checks reported"; then
             # XACA-1159-034: "no checks reported" is AMBIGUOUS — (a) no CI is
@@ -2784,6 +3059,9 @@ while true; do
         repoll_or_block "$POLL_SECONDS" "$_KBPM_CI_REPOLL_MSG"
         continue
     fi
+    # XACA-1993: red rows were adjudicated above; a check queued past the
+    # threshold now exits CI_QUEUED_STALL instead of re-polling silently.
+    _kbpm_ci_queue_stall_check
     if [ -n "$PENDING_CHECKS" ]; then
         printf '%s\n' "CI still running/unresolved on PR #$PR_NUM: $PENDING_CHECKS — re-polling rather than merging on an unfinished build."
         repoll_or_block "$POLL_SECONDS" "CI checks unresolved: $PENDING_CHECKS"

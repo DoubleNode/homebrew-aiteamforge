@@ -123,6 +123,58 @@ function validateEnvelope(body) {
     return errors;
 }
 
+/**
+ * Append an already-VALIDATED sealed envelope to the store. Shared by POST /api/msg and
+ * enqueueSealedEnvelope() below, so both paths keep the same idempotency and queue cap.
+ * @returns {{id: string, stored?: true, duplicate?: true, queueFull?: true}}
+ */
+function storeEnvelope(body) {
+    const { id, to_team, to_terminal, machine, from, ciphertext, thread_id, created_at } = body;
+    const store = readStore();
+
+    // Idempotent: same (machine, id) is a no-op re-post.
+    if (store.messages.find(m => m.machine === machine && m.id === id)) {
+        return { id, duplicate: true };
+    }
+    if (store.messages.filter(m => m.machine === machine).length >= MAX_QUEUE_PER_MACHINE) {
+        return { id, queueFull: true };
+    }
+    store.messages.push({
+        id,
+        to_team,
+        to_terminal: to_terminal != null ? to_terminal : null,
+        machine,
+        from: from || null,
+        ciphertext,                       // OPAQUE — stored, never opened here
+        thread_id: thread_id || null,
+        created_at: created_at || new Date().toISOString(),
+        stored_at:  new Date().toISOString(),
+    });
+    writeStore(store);
+    console.log(`[MSG] Relayed sealed envelope for machine '${machine}' (to_team=${to_team})`);
+    return { id, stored: true };
+}
+
+/**
+ * In-process enqueue for a server-side SENDER (XACA-1993: lib/ci-stall-coordinator.js tells the active
+ * run coordinator about a CI stall). The caller seals to the recipient machine's PUBLIC key exactly as
+ * msg-client.js does; this module still never opens anything. Same validation as POST /api/msg.
+ * Never throws: {ok:false, error} on a validation failure, a full queue or a store error.
+ * @returns {Promise<{ok: boolean, id?: string, duplicate?: boolean, error?: string}>}
+ */
+async function enqueueSealedEnvelope(envelope) {
+    try {
+        await ensureReady();
+        const errors = validateEnvelope(envelope);
+        if (errors.length > 0) return { ok: false, error: 'invalid-envelope' };
+        const out = storeEnvelope(envelope);
+        if (out.queueFull) return { ok: false, error: 'queue-full' };
+        return { ok: true, id: out.id, duplicate: !!out.duplicate };
+    } catch (e) {
+        return { ok: false, error: `store-failed (${(e && e.name) || 'Error'})` };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Route registration
 // ---------------------------------------------------------------------------
@@ -150,39 +202,17 @@ function registerMsgRelayRoutes(app) {
                 return res.status(400).json({ error: 'Validation failed', details: errors });
             }
 
-            const { id, to_team, to_terminal, machine, from, ciphertext, thread_id, created_at } = req.body;
-
-            const store = readStore();
-
-            // Idempotent: same (machine, id) is a no-op re-post.
-            const dup = store.messages.find(m => m.machine === machine && m.id === id);
-            if (dup) {
-                return res.status(200).json({ stored: true, duplicate: true, id });
+            const out = storeEnvelope(req.body);
+            if (out.duplicate) {
+                return res.status(200).json({ stored: true, duplicate: true, id: out.id });
             }
-
-            const queued = store.messages.filter(m => m.machine === machine).length;
-            if (queued >= MAX_QUEUE_PER_MACHINE) {
+            if (out.queueFull) {
                 return res.status(429).json({
-                    error: `Relay queue for machine '${machine}' is full (${MAX_QUEUE_PER_MACHINE})`,
+                    error: `Relay queue for machine '${req.body.machine}' is full (${MAX_QUEUE_PER_MACHINE})`,
                     code:  'queue_full',
                 });
             }
-
-            store.messages.push({
-                id,
-                to_team,
-                to_terminal: to_terminal != null ? to_terminal : null,
-                machine,
-                from: from || null,
-                ciphertext,                       // OPAQUE — stored, never opened here
-                thread_id: thread_id || null,
-                created_at: created_at || new Date().toISOString(),
-                stored_at:  new Date().toISOString(),
-            });
-            writeStore(store);
-
-            console.log(`[MSG] Relayed sealed envelope for machine '${machine}' (to_team=${to_team})`);
-            return res.status(201).json({ stored: true, id });
+            return res.status(201).json({ stored: true, id: out.id });
         } catch (error) {
             console.error('Error storing relay message:', error);
             return res.status(500).json({ error: 'Internal server error' });
@@ -249,6 +279,7 @@ module.exports = {
     // exported for tests
     MSG_FILE,
     validateEnvelope,
+    enqueueSealedEnvelope,
     readStore,
     writeStore,
 };

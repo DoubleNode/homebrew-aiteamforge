@@ -56,8 +56,10 @@ async function generateKeypair() {
 
 /**
  * Seal a plaintext message to a recipient's X25519 public key.
- * Produces an anonymous sealed box — the server never calls this; this is for
- * client-side tooling and tests only.
+ * Produces an anonymous sealed box. Client-side tooling and tests use it; the one
+ * server-side caller is the XACA-1993 CI-stall kb-msg (lib/ci-stall-coordinator.js),
+ * which seals TO a machine's registered public key. Sealing needs only the public
+ * key, so the server still cannot open anything (sealOpen below stays client-only).
  *
  * @param {string} plaintext          UTF-8 string to seal.
  * @param {string} recipientPublicKeyB64  base64 ORIGINAL of the 32-byte X25519 public key.

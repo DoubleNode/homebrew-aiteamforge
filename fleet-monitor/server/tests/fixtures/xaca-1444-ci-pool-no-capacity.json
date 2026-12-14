@@ -222,7 +222,7 @@
       "type": "ci-queue-age",
       "severity": "high",
       "title": "CI jobs queued 32 min on arm64,fleet-pool,m1mini,macos,self-hosted",
-      "body": "44 job(s) queued on arm64,fleet-pool,m1mini,macos,self-hosted (host m1mini); oldest has waited 1919s (threshold 900s). Runners may be busy, mis-labelled or offline; check the CI/CD tab.",
+      "body": "44 job(s) queued on arm64,fleet-pool,m1mini,macos,self-hosted (host m1mini); oldest has waited 1919s (threshold 900s). Reason: m1mini:paused|m4mini:paused,label-mismatch,no-idle-slot|m2mini:not-enabled,label-mismatch,no-report. Runners may be busy, mis-labelled or offline; check the CI/CD tab.",
       "ref": "queue:arm64,fleet-pool,m1mini,macos,self-hosted",
       "via": "log"
     }

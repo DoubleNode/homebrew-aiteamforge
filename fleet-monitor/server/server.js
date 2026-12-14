@@ -3598,7 +3598,22 @@ registerTokenReportsRoutes(app, {
 // ciPool.save() is flushed by the periodic save + shutdown hooks below.
 // Built BEFORE the CI runner routes (XACA-1422): their push gate verifies per-host telemetry
 // keys against this pool's store.
-const ciPool = wireCiPool(app, { dataDir: path.join(__dirname, 'data') });
+// XACA-1993-003: CI stalls (ci-queue-age / ci-no-capacity incidents) are also sent to the ACTIVE RUN
+// COORDINATOR as a kb-msg, built from what this server already holds: pushed boards (who coordinates an open
+// run), registered teams (which vault machine slugs that team runs on), the vault machine registry (their public
+// keys) and the kb-msg relay store (Tier-2 transport). Sealed here to the recipient's PUBLIC key, exactly as
+// msg-client.js does; nothing is ever opened server-side.
+const { createCoordinatorMessenger } = require('./lib/ci-stall-coordinator');
+const { seal: vaultSeal } = require('./lib/vault-crypto');
+const { enqueueSealedEnvelope } = require('./lib/msg-relay-routes');
+const ciStallCoordinator = createCoordinatorMessenger({
+    listBoards: () => pushedBoards.values(),
+    getTeam: (team) => registeredTeams.get(team),
+    findPublicKey: (slug) => { const m = vaultStore.findMachine(slug); return m ? m.public_key : null; },
+    seal: vaultSeal,
+    enqueue: enqueueSealedEnvelope,
+});
+const ciPool = wireCiPool(app, { dataDir: path.join(__dirname, 'data'), coordinatorMessenger: ciStallCoordinator });
 
 // XACA-1387-003: self-hosted CI runner telemetry. Store flushed by the periodic save + shutdown
 // hooks below (same pattern as pushed boards). XACA-1422: POST /api/ci-runners-push is gated by

@@ -218,6 +218,7 @@ function dormantReason(env) {
  * @param {string}   [deps.shadowLogPath] decision-record file (env FLEET_CI_SHADOW_LOG wins); none = no records written
  * @param {number}   [deps.shadowLogMaxBytes] rotation cap for the decision log (env FLEET_CI_SHADOW_LOG_MAX_BYTES wins; default 5 MiB)
  * @param {Function} [deps.routeCoverage] (types) => {configured, missing} | null; default: lib/fleet-notices fleetRouteCoverage
+ * @param {object}   [deps.stallRouter]  XACA-1993: {evaluate(openIncidents)} (lib/ci-stall-router), called once per decide()
  * @param {Function} [deps.now]
  * @param {Function} [deps.setTimer]   (fn, ms) => handle
  * @param {Function} [deps.clearTimer]
@@ -235,6 +236,7 @@ function createDispatcher(deps) {
     const plc = d.placement || placement;
     const audit = d.audit || null;
     const reports = d.reports || new Map();
+    const stallRouter = d.stallRouter && typeof d.stallRouter.evaluate === 'function' ? d.stallRouter : null;
     const now = typeof d.now === 'function' ? d.now : Date.now;
     const setTimer = d.setTimer || ((fn, ms) => { const h = setTimeout(fn, ms); if (h && h.unref) h.unref(); return h; });
     const clearTimer = d.clearTimer || clearTimeout;
@@ -796,6 +798,7 @@ function createDispatcher(deps) {
         const noCapActive = new Set();   // XACA-1763-004: class refs with an alertable no-capacity job this tick
         const noCapUnobserved = new Set();   // XACA-1763-014: classes of jobs excluded because their pinned host is not live
         const noCapObserved = new Set();     // classes with at least one job evaluated in live mode this tick: those go through sweep/hysteresis, never a silent close
+        const noCapFacts = new Map();        // XACA-1993: class -> {labels, hosts, depth, oldestMs, refusals} for the stall router
         for (const t of jobs) {
             const setKey = plc.labelSetKey(t.rec.labels);
             const isCovered = coveredKeys.has(t.rec.key);
@@ -834,11 +837,27 @@ function createDispatcher(deps) {
                 // XACA-1763-004: an INCIDENT per job class, not a 15-min repeating page: one page when the
                 // class first has a job with no eligible machine, silence while it stays so, one recovery.
                 noCapActive.add(`class:${cls}`);
+                // XACA-1993: aggregate the class's stalled jobs (depth, oldest wait, merged refusals) so the stall
+                // router's message describes the whole stall; the LAST raiseIncident of the tick carries the total.
+                const agg = noCapFacts.get(cls) || { labels: setKey || '', hosts: new Set(), repos: new Set(), depth: 0, oldestMs: 0, refusals: {} };
+                agg.depth++;
+                agg.repos.add(`${t.rec.owner}/${t.rec.repo}`);
+                agg.oldestMs = Math.max(agg.oldestMs, waited);
+                const pin = pinnedMachineOf(t.rec, machines);
+                if (pin) agg.hosts.add(pin);
+                mergeRefusals(agg.refusals, t.refusals);
+                noCapFacts.set(cls, agg);
                 const res = alerts.raiseIncident('ci-no-capacity', {
                     severity: 'high',
                     title: `No CI pool capacity for ${cls} jobs (${t.rec.owner}/${t.rec.repo})`,
                     body: `Job "${clean(t.rec.name).slice(0, 80)}" has waited ${Math.round(waited / 1000)}s with no eligible machine. ${reasonsText(evals)}`,
                     ref: `class:${cls}`,
+                    facts: {
+                        host: agg.hosts.size ? [...agg.hosts].join(',') : 'any pool host',
+                        labels: agg.labels, depth: agg.depth, oldestWaitSec: Math.floor(agg.oldestMs / 1000),
+                        reason: refusalsAuditText(agg.refusals) || 'no machine registered',
+                        repos: [...agg.repos].sort().join(','),
+                    },
                 });
                 if (res.raised) {
                     writeAudit('alert', { repo: `${t.rec.owner}/${t.rec.repo}`, jobId: t.rec.jobId, runAttempt: t.rec.runAttempt, jobName: t.rec.name, jobClass: cls, waitedMs: waited, reason: 'ci-no-capacity', refusals: refusalsAuditText(t.refusals) });
@@ -850,7 +869,7 @@ function createDispatcher(deps) {
         // only fires when NO machine is eligible; on 2026-10-07 44 jobs sat ~32 min on `fleet-pool,m1mini`
         // while one JIT runner was busy and two persistent runners idled, so "capacity" existed and
         // nothing fired. Fires in shadow too: queue wait is a fact about GitHub, not about our mints.
-        raiseQueueAgeAlerts(nowMs);
+        raiseQueueAgeAlerts(nowMs, (setKey, host) => queueStallReason(setKey, host, machines, adjusted, pcfg));
         // XACA-1763-004: classes no longer stalled start (and, after the clear-hysteresis, finish) their recovery.
         // XACA-1763-014: a clear sweep means "observed healthy", which only holds in live mode. In shadow
         // (global) the no-capacity condition is not evaluated at all, and a class whose job is excluded
@@ -866,6 +885,9 @@ function createDispatcher(deps) {
             title: `CI pool capacity restored for ${r.replace(/^class:/, '')} jobs`,
             body: `No job of class ${r.replace(/^class:/, '')} has been without an eligible machine for ${Math.round(INCIDENT_CLEAR_MS / 1000)}s. The no-capacity incident is closed.`,
         }))) say('log', `no-capacity incident cleared for ${ref}`);
+        // XACA-1993: tell the run coordinator (kb-msg) and the lead (repeat pages) about every open stall: onset,
+        // 1 h, 3 h. After both sweeps, so a closed incident is already gone. Never throws into the tick.
+        if (stallRouter) { try { stallRouter.evaluate(alerts.openIncidents()); } catch (e) { say('warn', `stall router failed (${(e && e.name) || 'Error'})`); } }
 
         const supply = plc.computeSupply(demand, outstanding);
         // XACA-1479-006 SURGE. For a label set holding a priority job P, target = P's 1-based position in
@@ -957,14 +979,47 @@ function createDispatcher(deps) {
     }
     /** Label-set keys currently over threshold, so a clear is logged once on the way out. */
     const queueAlerting = new Set();
-    function raiseQueueAgeAlerts(nowMs) {
+    /**
+     * XACA-1993: WHY a label set is stalled, for the stall router. Refusals recorded on its tracked jobs win
+     * ("m1mini:mem-pressure"); with none (every host eligible, e.g. runners busy or not picking up), the named
+     * host's own evaluation for the set's oldest job. Never throws.
+     */
+    function queueStallReason(setKey, host, machines, reportsView, pcfg) {
+        try {
+            const merged = {};
+            let oldest = null;
+            for (const t of tracked.values()) {
+                if (plc.labelSetKey(t.rec.labels) !== setKey) continue;
+                if (!oldest || t.rec.firstSeenAt < oldest.firstSeenAt) oldest = t.rec;
+                mergeRefusals(merged, t.refusals);
+            }
+            const text = refusalsAuditText(merged);
+            if (text) return text;
+            if (oldest && host) {
+                const e = plc.evaluateMachines(machines, reportsView, oldest, pcfg).find((x) => x.id === host);
+                if (e) return e.eligible ? `${host}:eligible (runners busy, not picking up, or offline)` : `${host}:${e.reasons.join(',')}`;
+            }
+            return 'no refusal recorded (runners busy, mis-labelled or offline)';
+        } catch (_) { return 'unknown'; }
+    }
+    /** PR #1503 review: the "owner/repo" list of the tracked jobs queued on a label set (sorted, comma-joined). */
+    function reposOfSet(setKey) {
+        try {
+            const out = new Set();
+            for (const t of tracked.values()) if (plc.labelSetKey(t.rec.labels) === setKey) out.add(`${t.rec.owner}/${t.rec.repo}`);
+            return [...out].sort().join(',');
+        } catch (_) { return ''; }
+    }
+    function raiseQueueAgeAlerts(nowMs, reasonOf) {
         const over = new Map(queueAgeView(nowMs).filter((g) => g.overThreshold).map((g) => [g.labels, g]));
         for (const [setKey, g] of over) {
+            const reason = typeof reasonOf === 'function' ? reasonOf(setKey, g.host) : 'unknown';
             const res = alerts.raiseIncident('ci-queue-age', {
                 severity: 'high',
                 title: `CI jobs queued ${Math.round(g.oldestWaitSec / 60)} min on ${g.labels}`,
-                body: `${g.depth} job(s) queued on ${g.labels}${g.host ? ` (host ${g.host})` : ''}; oldest has waited ${g.oldestWaitSec}s (threshold ${Math.round(queueAgeThresholdMs() / 1000)}s). Runners may be busy, mis-labelled or offline; check the CI/CD tab.`,
+                body: `${g.depth} job(s) queued on ${g.labels}${g.host ? ` (host ${g.host})` : ''}; oldest has waited ${g.oldestWaitSec}s (threshold ${Math.round(queueAgeThresholdMs() / 1000)}s). Reason: ${reason}. Runners may be busy, mis-labelled or offline; check the CI/CD tab.`,
                 ref: `queue:${setKey}`,
+                facts: { host: g.host || 'unpinned', labels: g.labels, depth: g.depth, oldestWaitSec: g.oldestWaitSec, reason, repos: reposOfSet(setKey) },
             });
             if (res.raised) writeAudit('alert', { machine: g.host, waitedMs: g.oldestWaitSec * 1000, reason: 'ci-queue-age' });
             queueAlerting.add(setKey);
@@ -1216,7 +1271,9 @@ function createDispatcher(deps) {
  * @param {object}   [opts.logger]
  * @param {Function} [opts.fetch]   GitHub transport (tests)
  * @param {Function} [opts.now]
- * @returns {{store, assignments, dispatcher, audit, alerts, reports, fallbackReader, save: Function, start: Function, stop: Function}}
+ * @param {object}   [opts.coordinatorMessenger] XACA-1993: {send(msg)} (lib/ci-stall-coordinator); absent = no kb-msg sink
+ * @param {Function} [opts.emitLeadNotice]  XACA-1993: (notice) => Promise; default lib/fleet-notices emitFleetNotice
+ * @returns {{store, assignments, dispatcher, audit, alerts, reports, fallbackReader, stallRouter, save: Function, start: Function, stop: Function}}
  */
 function wireCiPool(app, opts) {
     const o = opts || {};
@@ -1237,6 +1294,7 @@ function wireCiPool(app, opts) {
     const audit = createAudit({ path: path.join(o.dataDir, 'ci-dispatch-audit.jsonl'), keep: 2 });
     const alerts = createAlerts({ now: o.now, logger, clearMs: INCIDENT_CLEAR_MS });
     const reports = new Map();
+    const stallRouter = createStallSinks(o, logger);
 
     let dispatcher = null;
     const github = createGithubClient({
@@ -1250,7 +1308,7 @@ function wireCiPool(app, opts) {
     // XACA-1445-011: decision records default to <dataDir>/ci-shadow-decisions.jsonl (env FLEET_CI_SHADOW_LOG wins).
     dispatcher = createDispatcher({
         shadowLogPath: path.join(o.dataDir, 'ci-shadow-decisions.jsonl'),
-        env, store, assignments, alerts, audit, github, reports, now: o.now, logger,
+        env, store, assignments, alerts, audit, github, reports, now: o.now, logger, stallRouter,
         createWatcher: ({ allowlist, getAllowlist, onJob, log }) => {
             // XACA-1479-005: branch -> open-PR ci-priority label, cached, failing toward NORMAL.
             const priority = createPriorityResolver({ github, audit, log, now: o.now });
@@ -1271,7 +1329,7 @@ function wireCiPool(app, opts) {
     });
 
     return {
-        store, assignments, dispatcher, audit, alerts, reports, fallbackReader,
+        store, assignments, dispatcher, audit, alerts, reports, fallbackReader, stallRouter,
         save: () => store.save(),
         // The reader starts BEFORE dispatcher.start(), which returns early when the dispatcher is dormant.
         start: () => {
@@ -1283,6 +1341,40 @@ function wireCiPool(app, opts) {
             return dispatcher.stop();
         },
     };
+}
+
+/**
+ * XACA-1993-003: the stall router and its two sinks.
+ *   coordinator - every stage (onset, 1 h, 3 h) as a kb-msg to the active run coordinator(s).
+ *   lead        - the 1 h and 3 h repeats through the fleet notice route (the same route that already pages the
+ *                 lead at onset, via ci-dispatch-alerts). The repeat keeps the incident's notice type (so the
+ *                 operator's existing fleet route for ci-queue-age / ci-no-capacity carries it) and a ref
+ *                 suffixed with the stage, so each repeat has its own receipt and is not deduped.
+ */
+function createStallSinks(o, logger) {
+    const { createStallRouter } = require('./ci-stall-router');
+    const emitLead = typeof o.emitLeadNotice === 'function' ? o.emitLeadNotice
+        : (n) => require('./fleet-notices').emitFleetNotice(n);
+    const sinks = [{
+        name: 'lead',
+        stages: [1, 2],
+        send: (m) => emitLead({ type: m.type, severity: 'high', title: m.title, body: m.text, ref: `${m.ref}#${m.stage}` }),
+    }];
+    if (o.coordinatorMessenger && typeof o.coordinatorMessenger.send === 'function') {
+        sinks.push({ name: 'coordinator', send: (m) => o.coordinatorMessenger.send(m) });
+    }
+    return createStallRouter({ now: o.now, logger, sinks });
+}
+
+/** XACA-1993: merge one {host: reasons[]} map into another (unique reasons per host). */
+function mergeRefusals(into, from) {
+    if (!from || typeof from !== 'object') return into;
+    for (const [h, rs] of Object.entries(from)) {
+        if (!Array.isArray(rs)) continue;
+        const list = into[h] || (into[h] = []);
+        for (const r of rs) if (!list.includes(r)) list.push(r);
+    }
+    return into;
 }
 
 /** XACA-1704-014: refusals as ONE scalar for the audit log (it is scalar-only, 512-char values):

@@ -285,6 +285,37 @@ case "$work_mode" in
     DEBUG)  work_mode_indicator="🐛 DEBUG" ;;
 esac
 
+# XACA-1993: the queue age of a CI check that never started on the working item's PR, from kb-pr-monitor's stall record
+# ($KBPM_STATE_DIR/ci-queue-stall/<owner>__<repo>-pr-<N>.json, removed once the check starts). Prints e.g.
+# `⚠ CI queued 41m` / `⚠ CI queued 5h01m` (the coordinator messages' h/m form), or nothing. A record names the head it was written for; it is shown only while that head is the
+# workspace's HEAD or its upstream, so a record left from an older push never shows a stale age. The wait is the one
+# kb-pr-monitor measured (detectedAt - oldest queuedSince), never `now - queuedSince`: the record is only rewritten when
+# kb-pr-monitor re-runs, so a check that started since must not read as an ever-growing stall. An undated record shows
+# nothing (PR #1503 review).
+# Cheap when there is no stall: one directory test; jq and git run only on records that mention the item.
+_sl_ci_queue_age() {
+    local item="$1" wsdir="$2" sdir f age heads
+    sdir="${KBPM_STATE_DIR:-$HOME/.aiteamforge/run/kb-pr-monitor}/ci-queue-stall"
+    [ -n "$item" ] && [ -d "$sdir" ] || return 0
+    for f in $(grep -l -F -- "\"$item\"" "$sdir"/*pr-*.json 2>/dev/null); do
+        [ -n "$heads" ] || heads=" $(git -C "${wsdir:-.}" rev-parse -q --verify HEAD 2>/dev/null) $(git -C "${wsdir:-.}" rev-parse -q --verify '@{u}' 2>/dev/null) "
+        age=$(jq -r --arg i "$item" --arg heads "$heads" 'select(.item == $i)
+              | (.head // "") as $h | select(($h | type) == "string" and ($h | length) > 0 and ($heads | contains(" " + $h + " ")))
+              | (.detectedAt // "") as $d | select(($d | type) == "string" and ($d | length) > 0)
+              | ($d | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $det
+              | [.checks[]?.queuedSince | strings | sub("\\.[0-9]+Z$"; "Z")
+              | fromdateiso8601] | if length > 0 then (([$det - min, 0] | max) / 60 | floor) else empty end' "$f" 2>/dev/null)
+        case "$age" in ''|*[!0-9]*) continue ;; esac
+        if [ "$age" -ge 60 ]; then
+            printf '⚠ CI queued %dh%02dm' $((age / 60)) $((age % 60))
+        else
+            printf '⚠ CI queued %sm' "$age"
+        fi
+        return 0
+    done
+}
+ci_queue_indicator=$(_sl_ci_queue_age "$working_item" "$dir")
+
 # Parse context window data for percentage calculation
 context_size=$(echo "$input" | jq -r '.context_window.context_window_size // 200000')
 usage=$(echo "$input" | jq '.context_window.current_usage // null')
@@ -602,6 +633,8 @@ if [ -n "$working_item" ]; then
     else
         working_item_segment="─[📌 ${working_item}]"
     fi
+    # XACA-1993: a stalled CI queue on this item's PR shows inside the same segment
+    [ -n "$ci_queue_indicator" ] && working_item_segment="${working_item_segment%]} "$'\033'"[38;5;214m${ci_queue_indicator}"$'\033'"[38;5;51m]"
 fi
 
 # Use $'...' syntax for proper escape sequence handling

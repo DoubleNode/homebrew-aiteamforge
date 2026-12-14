@@ -5,7 +5,7 @@ Stdlib only, py3.9-safe. kanban-hooks/*.py is mirrored to the tap by sync-tap.sh
 SYNOPSIS
   kb-release-orchestrate watch  <REL-ID> [--run RUN] [--once] [--interval S=30] [--timeout S=3600] [--repeat-after S=1800]
                                 [--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--hung-seconds N] [--busy-max-seconds N]
-                                [--board FILE]
+                                [--ci-queue-stall-minutes N] [--board FILE]
                                 [--kanban-dir DIR] [--repo owner/repo]
   kb-release-orchestrate status <REL-ID> [--json] [--run RUN] [--tokens] [same input flags]   (READ-ONLY, never writes)
   kb-release-orchestrate resume <REL-ID> [--coordinator team:terminal] [--json] [--dry-run] [same input flags]   (XACA-1547)
@@ -79,6 +79,18 @@ EXIT CODES / VERDICTS (stdout's LAST line is ALWAYS `VERDICT: <NAME> run=<RUN|->
                         The mute is BOUNDED: only while that shell is younger than thresholds.busy_max_seconds (default
                         3600; KB_ORCH_BUSY_MAX_SECONDS / busyMaxSeconds / --busy-max-seconds). Past it (a poll loop, a
                         tail -f, a forgotten server) ITEM_STALLED fires again, its detail quoting the overdue command.
+  21  ITEM_CI_STALLED    (XACA-1993) an in-flight item's OPEN PR has a check that never started (state QUEUED / PENDING /
+                        WAITING / REQUESTED; IN_PROGRESS is running, never a stall) for at least --ci-queue-stall-minutes /
+                        KBPM_CI_QUEUE_STALL_MINUTES (default 20, 0 disables; the same knob as kb-pr-monitor's CI_QUEUED_STALL
+                        exit 25). The wait is now - the check's startedAt (a queued check-run's startedAt is its enqueue time).
+                        Sources: `gh pr checks <N> --json name,state,startedAt,link` (re-read at most every 120 s per PR head),
+                        else kb-pr-monitor's record $KBPM_STATE_DIR/ci-queue-stall/<owner>__<repo>-pr-<N>.json for the SAME head. required=
+                        from `gh api repos/<o>/<r>/rules/branches/<base>` (else the record, else unknown); pool= from GET
+                        <fleet>/api/ci-pool (KBPM_CI_POOL_JSON / KBPM_CI_POOL_URL / release_notify_hub.resolve_fm_url), the
+                        check link's /job/<id> joined to queue[].refusals, else machines.<id>.eligibility.reasons, else the
+                        record's pool, else `unavailable`. Detail: `<ITEM>: pr=<N> head=<sha8> queued=<name>(<min>m,required=
+                        <yes|no|unknown>)[;...] pool=<reason> threshold=<N>m; ...`. Every read failure is a warning, never a
+                        crash. watch only (Ctx(ci_stall=True), which the CLI sets); status / resume never read checks.
   31  TIMEOUT           watch: --timeout elapsed with nothing actionable
    0  WAVE0_DONE        (XACA-1873, a Wave 0 run only) every planning lane is terminal (DONE / INCOMPLETE / FAILED /
                         CANCELLED); the run is closed with close_run outcome=wave0. Shares 0 with ALL_DONE: read the NAME.
@@ -100,8 +112,8 @@ RESUME (XACA-1547; a coordinator that starts on a release with an active run cal
    2  USAGE             as for watch; a corrupt ledger is USAGE (fail closed), never a partial resume
 
 PRIORITY when several hold (highest first): QUESTION_PENDING(11) > ITEM_AT_PROMPT(19) > ITEM_CRASHED(13) > ITEM_FAILED(14)
-  > DISPATCH_FAILED(15) > ITEM_HUNG_BACKGROUND(20) > ITEM_STALLED(12) > GATE_STALE(18) > MODEL_MISMATCH(17) > TOKEN_BUDGET(16)
-  > SLOT_FREE(10) > ALL_DONE(0). Ties within a
+  > DISPATCH_FAILED(15) > ITEM_HUNG_BACKGROUND(20) > ITEM_STALLED(12) > GATE_STALE(18) > ITEM_CI_STALLED(21)
+  > MODEL_MISMATCH(17) > TOKEN_BUDGET(16) > SLOT_FREE(10) > ALL_DONE(0). Ties within a
   verdict: lowest wave, then item id. (An open dialog is a question asked on screen, so it sits right below QUESTION_PENDING;
   a hung command is a stall with a known cause, so it sits right above ITEM_STALLED.
   A question beats a crash because the answer is collected on resume; SLOT_FREE is lowest
@@ -121,7 +133,9 @@ DISPATCH_FAILED the dispatch event's ts + reason; ITEM_STALLED the lastActivity 
 `pane=<id>|dialog=<first dialog line>` (the next dialog fires at once); ITEM_HUNG_BACKGROUND `pid=<N>|cmd=<cmd>`; SLOT_FREE the
 free-lane set + eligible ids; MODEL_MISMATCH `expected=<id>|observed=<bad ids>` (stable per item and cause: new token counts never
 change it); TOKEN_BUDGET `item|limit=<N>` or `run|limit=<N>` (stable per scope and limit: raising the budget and blowing the new
-one is a NEW condition, merely growing past the same limit is not). In `watch` WITHOUT --once, a condition is suppressed while the latest verdict event WITH THE SAME
+one is a NEW condition, merely growing past the same limit is not); ITEM_CI_STALLED `pr=<N>|head=<full sha>|checks=<name>@<enqueue
+ts>,...` (XACA-1993: delivered ONCE per signature for the whole run, under --once too and never re-fired by --repeat-after;
+a re-run check gets a new enqueue time, so a stall that clears and comes back re-arms). In `watch` WITHOUT --once, a condition is suppressed while the latest verdict event WITH THE SAME
 SIGNATURE is younger than --repeat-after seconds (default 1800); then it fires again (debounced, never lost). Keyed on the
 signature, not the item's latest verdict: one item can hold two live conditions at once (DISPATCH_FAILED + the SLOT_FREE it is
 first-eligible for), and per-item keying made the pair alternate forever (PR #1343 QA). A changed signature fires at once; an
@@ -222,12 +236,23 @@ EXIT = {
     "ALL_DONE": 0, "HELP": 0, "STATUS": 0, "RESUMED": 0, "USAGE": 2, "PENDING": 3, "NO_ACTIVE_RUN": 4,
     "SLOT_FREE": 10, "QUESTION_PENDING": 11, "ITEM_STALLED": 12, "ITEM_CRASHED": 13, "ITEM_FAILED": 14,
     "DISPATCH_FAILED": 15, "TOKEN_BUDGET": 16, "MODEL_MISMATCH": 17, "GATE_STALE": 18, "ITEM_AT_PROMPT": 19,
-    "ITEM_HUNG_BACKGROUND": 20, "TIMEOUT": 31, "WAVE0_DONE": 0,
+    "ITEM_HUNG_BACKGROUND": 20, "ITEM_CI_STALLED": 21, "TIMEOUT": 31, "WAVE0_DONE": 0,
     # XACA-1991 park / add (lead edits of a live run; never emitted by watch)
     "PARKED": 0, "ADD_PLAN": 0, "ADDED": 0, "REFUSED": 5, "PLAN_HASH_MISMATCH": 6,
 }
 PRIORITY = ("QUESTION_PENDING", "ITEM_AT_PROMPT", "ITEM_CRASHED", "ITEM_FAILED", "DISPATCH_FAILED", "ITEM_HUNG_BACKGROUND",
-            "ITEM_STALLED", "GATE_STALE", "MODEL_MISMATCH", "TOKEN_BUDGET", "SLOT_FREE", "ALL_DONE", "WAVE0_DONE")
+            "ITEM_STALLED", "GATE_STALE", "ITEM_CI_STALLED", "MODEL_MISMATCH", "TOKEN_BUDGET", "SLOT_FREE", "ALL_DONE",
+            "WAVE0_DONE")
+# XACA-1993: delivered ONCE per signature for the life of the run (never re-fired by --repeat-after, never re-reported by
+# --once). Its signature carries each stalled check's enqueue time, so a re-run / a new push / a new check is a new stall.
+ONCE_PER_STALL_VERDICTS = ("ITEM_CI_STALLED",)
+# XACA-1993 (kb-pr-monitor CI_QUEUED_STALL contract): a check in one of these states has never started. IN_PROGRESS is
+# running, never a stall.
+CI_QUEUED_STATES = ("QUEUED", "PENDING", "WAITING", "REQUESTED")
+DEFAULT_CI_STALL_MINUTES = 20
+DEFAULT_CI_CHECKS_INTERVAL = 120     # seconds between two `gh pr checks` reads of one PR head (in-process throttle)
+CI_REQUIRED_TTL = 600                # seconds a branch's required-check contexts are reused
+_JOB_RE = re.compile(r"/job/([0-9]+)")
 # XACA-1880-003: the two gate bots, by EXACT login (both are user.type "Bot": a type filter would let one gate's review
 # satisfy the other). (role, login, relaunch command)
 GATE_BOTS = (("tester", "ds9-tester-bot[bot]", "kb-run-test"), ("reviewer", "ai-security-review-bot[bot]", "kb-run-review"))
@@ -321,7 +346,7 @@ def real_gh(env=None):
 
     def fn(repo, branch):
         rc, out, err = _run(base + ["pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-                                    "--json", "number,state,mergedAt,isDraft,headRefOid"], timeout=60)
+                                    "--json", "number,state,mergedAt,isDraft,headRefOid,baseRefName"], timeout=60)
         if rc != 0:
             raise RuntimeError("gh pr list rc=%d: %s" % (rc, one_line(err)[:200]))
         try:
@@ -371,6 +396,144 @@ def real_commit_time(env=None):
             raise RuntimeError("gh api commit rc=%d: %s" % (rc, one_line(err)[:200]))
         return out.strip()
     return fn
+
+
+def real_ci_checks(env=None):
+    """XACA-1993 -> callable(repo, pr) -> list of {name, state, startedAt, link}; raises RuntimeError on any failure.
+    `gh pr checks` may exit 8 while checks are pending (1 when one failed); gh 2.106.1 exits 0 with --json --jq, and both
+    are accepted when
+    stdout is a JSON list; anything else is a failed read."""
+    base = shlex.split((env or os.environ).get("KB_ORCH_GH") or "gh")
+
+    def fn(repo, pr):
+        if not isinstance(pr, int) or isinstance(pr, bool):
+            raise RuntimeError("PR number must be an int, got %r" % (pr,))
+        rc, out, err = _run(base + ["pr", "checks", str(pr), "--repo", repo, "--json", "name,state,startedAt,link"],
+                            timeout=60)
+        try:
+            rows = json.loads(out) if out.strip() else None
+        except ValueError:
+            rows = None
+        if rc not in (0, 1, 8) or not isinstance(rows, list):
+            raise RuntimeError("gh pr checks rc=%d: %s" % (rc, one_line(err)[:200]))
+        return [r for r in rows if isinstance(r, dict)]
+    return fn
+
+
+def real_ci_required(env=None):
+    """XACA-1993 -> callable(repo, base) -> set of the base branch's required status-check contexts: rulesets UNION
+    classic branch protection (.contexts[] and .checks[].context), the same read as kb-pr-monitor
+    _kbpm_ci_required_contexts. Only GitHub's "Branch not protected" / "Required status checks not enabled" 404s are an
+    empty set; a bare 404 (also what a token without protection access gets) and any other failure of either read raise
+    RuntimeError (required=unknown)."""
+    base_cmd = shlex.split((env or os.environ).get("KB_ORCH_GH") or "gh")
+    jq = '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context'
+    pjq = '(.contexts // [])[], ((.checks // [])[] | .context)'
+
+    def fn(repo, branch):
+        if not isinstance(branch, str) or not re.match(r"^[A-Za-z0-9._/-]+$", branch):
+            raise RuntimeError("not a branch name: %r" % (branch,))
+        rc, out, err = _run(base_cmd + ["api", "--paginate", "repos/%s/rules/branches/%s" % (repo, branch), "--jq", jq],
+                            timeout=60)
+        if rc != 0:
+            raise RuntimeError("gh api rules rc=%d: %s" % (rc, one_line(err)[:200]))
+        ctxs = {line.strip() for line in out.splitlines() if line.strip()}
+        rc, pout, perr = _run(base_cmd + ["api", "repos/%s/branches/%s/protection/required_status_checks" % (repo, branch),
+                                          "--jq", pjq], timeout=60)
+        if rc != 0:
+            said = (perr or "") + (pout or "")
+            if "Branch not protected" not in said and "Required status checks not enabled" not in said:
+                raise RuntimeError("gh api protection rc=%d: %s" % (rc, one_line(perr)[:200]))
+            pout = ""
+        return ctxs | {line.strip() for line in pout.splitlines() if line.strip()}
+    return fn
+
+
+def required_of(name, required, present):
+    """XACA-1993 -> "yes" | "no" | "unknown" for one stalled check, kb-pr-monitor _kbpm_ci_required_of semantics.
+    yes = a required context. no ONLY when every required context already has a check row on the head (present): a
+    required context with no row yet may be an aggregate gated (`needs:`) on this very job, so that is unknown."""
+    if required is None:
+        return "unknown"
+    if name in required:
+        return "yes"
+    return "unknown" if any(c not in present for c in required) else "no"
+
+
+def ci_pool_url(env):
+    """XACA-1993: the Fleet Monitor base URL for GET /api/ci-pool, or None. KBPM_CI_POOL_URL (`off`/`none` = no pool) wins
+    (kb-pr-monitor's override), then release_notify_hub.resolve_fm_url (env, then fleet-config.json URL keys ONLY; the
+    config also holds the fleet token, which is never read here). Never raises."""
+    raw = (env.get("KBPM_CI_POOL_URL") or "").strip()
+    if raw.lower() in ("off", "none"):
+        return None
+    try:
+        import release_notify_hub as rnh
+        url = rnh.validate_hub_url(rnh._base_url(raw)) if raw else rnh.resolve_fm_url(env)
+    except Exception:  # noqa: BLE001 -- HubSkip (no/bad url) or an unimportable helper: no pool
+        return None
+    url = (url or "").rstrip("/")
+    for suffix in ("/api/status", "/api"):
+        if url.endswith(suffix):
+            url = url[:-len(suffix)]
+    return url or None
+
+
+def real_ci_pool(env=None):
+    """XACA-1993 -> callable() -> the parsed GET <fleet>/api/ci-pool object (unauthenticated, GET only); raises
+    RuntimeError on any failure. KBPM_CI_POOL_JSON (a file, kb-pr-monitor's test seam) replaces the request."""
+    e = env if env is not None else os.environ
+
+    def fn():
+        path = e.get("KBPM_CI_POOL_JSON")
+        try:
+            if path:
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            else:
+                url = ci_pool_url(e)
+                if not url:
+                    raise RuntimeError("no fleet monitor url")
+                import urllib.request
+                req = urllib.request.Request(url + "/api/ci-pool", method="GET",
+                                             headers={"Accept": "application/json", "User-Agent": "kb-release-orchestrate"})
+                with urllib.request.urlopen(req, timeout=10) as resp:      # noqa: S310 -- https / loopback only
+                    data = json.loads(resp.read().decode("utf-8", "replace"))
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- OSError / URLError / ValueError: the pool is unreadable
+            raise RuntimeError("ci-pool unreadable: %s" % one_line(exc)[:200])
+        if not isinstance(data, dict):
+            raise RuntimeError("ci-pool returned %s, expected an object" % type(data).__name__)
+        return data
+    return fn
+
+
+def ci_stall_dir(env):
+    """XACA-1993: kb-pr-monitor's stall-record dir ($KBPM_STATE_DIR/ci-queue-stall, its default state dir included)."""
+    base = env.get("KBPM_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".aiteamforge", "run", "kb-pr-monitor")
+    return os.path.join(base, "ci-queue-stall")
+
+
+_STALL_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def stall_record_name(repo, pr):
+    """XACA-1993: kb-pr-monitor's repo-scoped record name, built exactly as _kbpm_ci_queue_stall_record does:
+    "<owner>__<repo>-pr-<N>.json" ('/' -> '__', anything else outside [A-Za-z0-9._-] -> '_')."""
+    slug = _STALL_SLUG_RE.sub("_", (repo or "unknown-repo").replace("/", "__"))
+    return "%s-pr-%d.json" % (slug, pr)
+
+
+def read_stall_record(env, repo, pr):
+    """XACA-1993 -> kb-pr-monitor's stall record for <repo> PR <pr> (dict) or None (absent / unreadable / malformed).
+    Never raises."""
+    try:
+        with open(os.path.join(ci_stall_dir(env), stall_record_name(repo, pr)), "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return None
+    return rec if isinstance(rec, dict) and isinstance(rec.get("checks"), list) else None
 
 
 def real_msg(environ=None):
@@ -455,7 +618,9 @@ class Ctx(object):
                  repeat_after=DEFAULT_REPEAT_AFTER, interval=DEFAULT_INTERVAL, timeout=DEFAULT_TIMEOUT,
                  tmux=None, gh=None, clock=None, sleep=None, env=None, repo_root=None, stderr=None, out=None,
                  tokens_interval=None, projects_dir=None, worktrees_root=None, msg=None, token_cache=None, inbox=None,
-                 reviews=None, commit_time=None, tmux_kill=None, tmux_capture=None, ps=None, pane_probe=False):
+                 reviews=None, commit_time=None, tmux_kill=None, tmux_capture=None, ps=None, pane_probe=False,
+                 ci_stall=False, ci_checks=None, ci_required=None, ci_pool=None, ci_stall_minutes=None,
+                 ci_checks_interval=DEFAULT_CI_CHECKS_INTERVAL):
         self.release_id = release_id
         self.run = run
         self.board = board
@@ -479,6 +644,16 @@ class Ctx(object):
         # XACA-1880-003: callable(repo, pr) -> review rows / callable(repo, sha) -> committer date (GATE_STALE); tests inject fakes.
         self.reviews = reviews or real_reviews(self.env)
         self.commit_time = commit_time or real_commit_time(self.env)
+        # XACA-1993: ITEM_CI_STALLED. ci_stall False (programmatic callers / pre-1993 tests) disables it, like pane_probe;
+        # the CLI's `watch` enables it. ci_stall_minutes None = KBPM_CI_QUEUE_STALL_MINUTES, else the default.
+        self.ci_stall = ci_stall
+        self.ci_checks = ci_checks or real_ci_checks(self.env)
+        self.ci_required = ci_required or real_ci_required(self.env)
+        self.ci_pool = ci_pool or real_ci_pool(self.env)
+        self.ci_stall_minutes = ci_stall_minutes
+        self.ci_checks_interval = ci_checks_interval
+        self._ci_cache = {}           # (repo, pr) -> (fetched_at, head, rows): the in-process `gh pr checks` throttle
+        self._ci_req_cache = {}       # (repo, base) -> (fetched_at, contexts)
         # XACA-1808: None disables token telemetry (programmatic callers / pre-1808 tests); the CLI passes the interval.
         self.tokens_interval = tokens_interval
         self.projects_dir = otok.projects_dir_from(projects_dir, self.env)
@@ -903,6 +1078,227 @@ def gate_conditions(g, th, add):
                     min(a for _l, _o, a, _r in fired), "; ".join(r for _l, _o, _a, r in fired)))
 
 
+# ------------------------------------------------------------------ CI queue stall (XACA-1993)
+def ci_stall_minutes(ctx):
+    """--ci-queue-stall-minutes > KBPM_CI_QUEUE_STALL_MINUTES > 20. Whole minutes; 0 disables. A malformed value is a
+    warning and the DEFAULT (detection stays on), never a crash and never a silent disable."""
+    for label, raw in (("--ci-queue-stall-minutes", ctx.ci_stall_minutes),
+                       ("KBPM_CI_QUEUE_STALL_MINUTES", ctx.env.get("KBPM_CI_QUEUE_STALL_MINUTES"))):
+        if raw is None:
+            continue
+        s = str(raw).strip()
+        if s.isdigit():
+            return int(s)
+        ctx.warn("%s must be a whole number of minutes (0 disables), got %r; using %d" % (
+            label, raw, DEFAULT_CI_STALL_MINUTES))
+        return DEFAULT_CI_STALL_MINUTES
+    return DEFAULT_CI_STALL_MINUTES
+
+
+def ci_pool_reason(pool, job_ids):
+    """Pure, kb-pr-monitor _kbpm_ci_pool_reason semantics. PER JOB, never a blanket host list: the job's own refusals
+    ("host:reason+reason"); else "<machine>:placed-not-started"; else, only when the pool marks noEligibleMachine, every
+    ineligible machine's reasons; else "queued-eligible(runners-busy-or-not-picking-up)". A job the pool does not track
+    -> "not-in-pool-queue"; no job ids -> "job-id-unknown". Parts are unique and sorted, comma-joined;
+    " no_capacity=active" is appended while the pool reports no capacity. A malformed pool -> "unavailable"."""
+    if not isinstance(pool, dict):
+        return "unavailable"
+    machines = pool.get("machines") if isinstance(pool.get("machines"), dict) else {}
+    bad = []
+    for mid, m in machines.items():
+        el = m.get("eligibility") if isinstance(m, dict) else None
+        if isinstance(el, dict) and el.get("eligible") is False:
+            bad.append("%s:%s" % (mid, "+".join(str(r) for r in el.get("reasons") or [])))
+    queue = [q for q in (pool.get("queue") or []) if isinstance(q, dict)]
+    parts = set()
+    for j in [str(x) for x in job_ids]:
+        q = next((e for e in queue if str(e.get("jobId")) == j), None)
+        if q is None:
+            parts.add("not-in-pool-queue")
+        elif isinstance(q.get("refusals"), dict) and q["refusals"]:
+            for host, why in q["refusals"].items():
+                parts.add("%s:%s" % (host, "+".join(str(w) for w in why) if isinstance(why, list) else str(why)))
+        elif str(q.get("machine") or ""):
+            parts.add("%s:placed-not-started" % q["machine"])
+        elif q.get("noEligibleMachine") is True:
+            parts.update(bad or ["no-eligible-machine"])
+        else:
+            parts.add("queued-eligible(runners-busy-or-not-picking-up)")
+    out = ",".join(sorted(parts)) if job_ids else "job-id-unknown"
+    nc = pool.get("noCapacity")
+    if isinstance(nc, dict) and nc.get("active"):
+        out += " no_capacity=active"
+    return out
+
+
+def _ci_rows(ctx, repo, num, head, now):
+    """`gh pr checks` rows for PR <num> at <head>, re-read at most every ctx.ci_checks_interval seconds per PR head. A
+    failed read is a warning and None (never cached, never a crash)."""
+    key = (repo, num)
+    hit = ctx._ci_cache.get(key)
+    if hit and hit[1] == head and 0 <= (now - hit[0]).total_seconds() < (ctx.ci_checks_interval or 0):
+        return hit[2]
+    try:
+        rows = list(ctx.ci_checks(repo, num) or [])
+    except Exception as exc:  # noqa: BLE001 -- an unreadable check list is not evidence of a stall
+        ctx.warn("cannot read the checks of PR #%s (%s); ITEM_CI_STALLED uses the kb-pr-monitor record only" % (
+            num, one_line(exc)[:200]))
+        return None
+    ctx._ci_cache[key] = (now, head, rows)
+    return rows
+
+
+def _ci_required_set(ctx, repo, base, now):
+    """The base branch's required contexts (cached CI_REQUIRED_TTL s), or None when unknown. Never raises."""
+    if not base:
+        return None
+    key = (repo, base)
+    hit = ctx._ci_req_cache.get(key)
+    if hit and 0 <= (now - hit[0]).total_seconds() < CI_REQUIRED_TTL:
+        return hit[1]
+    try:
+        ctxs = set(ctx.ci_required(repo, base) or ())
+    except Exception as exc:  # noqa: BLE001
+        ctx.warn("cannot read the required checks of %s@%s (%s); required=unknown" % (repo, base, one_line(exc)[:200]))
+        return None
+    ctx._ci_req_cache[key] = (now, ctxs)
+    return ctxs
+
+
+def gather_ci(ctx, g, states):
+    """XACA-1993 -> g["ci"] = {item: {pr, head, threshold, checks: [{name, since, min, required, link}], pool}} for in-flight
+    items whose OPEN PR has a check queued (never started) for >= the threshold. Watch polls only, and only with
+    ctx.ci_stall. Sources: the live `gh pr checks` read (throttled; startedAt of a queued check-run is its enqueue time),
+    else the worker's kb-pr-monitor stall record for the SAME head (its monitor may be elsewhere in its loop, or gh may be
+    unreadable here). required= from the base branch's rulesets, else the record, else unknown. pool= from GET
+    /api/ci-pool (one read per poll, only when something is stalled), else the record's pool, else `unavailable`. Every
+    failure is a warning, never a crash."""
+    out = {}
+    g["ci"] = out
+    if not getattr(ctx, "ci_stall", False):
+        return out
+    limit = ci_stall_minutes(ctx)
+    repo, now = g.get("repo"), g["now"]
+    if limit <= 0 or not repo:
+        return out
+    pool, pool_read = None, False
+    for iid, pr in sorted((g.get("prs") or {}).items()):
+        if (states.get(iid) or {}).get("state") in NOT_IN_FLIGHT + (None,):
+            continue
+        if not isinstance(pr, dict) or pr.get("error") or str(pr.get("state") or "").upper() != "OPEN":
+            continue
+        head, num = pr.get("headRefOid"), pr.get("number")
+        if not isinstance(head, str) or not _SHA_RE.match(head) or not isinstance(num, int) or isinstance(num, bool):
+            continue
+        rec = read_stall_record(ctx.env, repo, num)
+        if rec is not None and (rec.get("head") != head or (rec.get("repo") and rec.get("repo") != repo)):
+            rec = None                                            # a record for an older head / another repo is not evidence
+        rec_checks = {c.get("name"): c for c in (rec or {}).get("checks") or [] if isinstance(c, dict)}
+        rows = _ci_rows(ctx, repo, num, head, now)
+        cands = []
+        if rows is not None:
+            for r in rows:
+                if isinstance(r, dict) and str(r.get("state") or "").upper() in CI_QUEUED_STATES and isinstance(r.get("name"), str):
+                    cands.append((r["name"], ostate.parse_ts(r.get("startedAt")), r.get("link") or "", now))
+        else:
+            # gh unavailable: the record is evidence only as of its detectedAt (it is rewritten only when kb-pr-monitor
+            # re-runs, so a check that started since must not read as an ever-growing wait; PR #1503 review). An
+            # undated record proves nothing here.
+            rec_at = ostate.parse_ts((rec or {}).get("detectedAt")) if isinstance((rec or {}).get("detectedAt"), str) else None
+            for name, c in rec_checks.items():
+                if isinstance(name, str) and rec_at is not None:
+                    cands.append((name, ostate.parse_ts(c.get("queuedSince")), "", rec_at))
+        stalled = []
+        for name, since, link, asof in cands:
+            if since is None:
+                continue                                          # no enqueue time: the wait is unknowable here
+            wait = int((asof - since).total_seconds())
+            if wait >= limit * 60:
+                stalled.append({"name": name, "since": ro._ts(since), "min": wait // 60, "link": link})
+        if not stalled:
+            continue
+        req = _ci_required_set(ctx, repo, pr.get("baseRefName"), now)
+        present = {r.get("name") for r in rows if isinstance(r, dict)} if rows is not None else None
+        for c in stalled:
+            if req is not None and present is not None:
+                c["required"] = required_of(c["name"], req, present)
+            elif req is not None and c["name"] in req:
+                c["required"] = "yes"
+            else:
+                r = (rec_checks.get(c["name"]) or {}).get("required")
+                c["required"] = r if r in ("yes", "no") else "unknown"
+        if not pool_read:
+            pool_read = True
+            try:
+                pool = ctx.ci_pool()
+            except Exception as exc:  # noqa: BLE001 -- the pool reason is informational; the queue wait is the evidence
+                ctx.warn("cannot read the CI pool (%s); pool=unavailable" % one_line(exc)[:200])
+                pool = None
+        jobs = [m.group(1) for m in (_JOB_RE.search(c["link"] or "") for c in stalled) if m]
+        reason = ci_pool_reason(pool, jobs) if pool is not None else None
+        if reason in (None, "unavailable") and isinstance((rec or {}).get("pool"), str) and rec["pool"].strip():
+            reason = one_line(rec["pool"])
+        out[iid] = {"pr": num, "head": head, "threshold": limit, "checks": stalled, "pool": reason or "unavailable"}
+    return out
+
+
+def _queue_age(minutes):
+    """XACA-1993: the statusline's queue-age format: "<N>m" under an hour, else "<H>h<MM>m"."""
+    return "%dm" % minutes if minutes < 60 else "%dh%02dm" % (minutes // 60, minutes % 60)
+
+
+def status_ci_queued(env, repo, pr, now):
+    """XACA-1993 (PR #1503 UX gate): -> {"min", "required", "pool"} from kb-pr-monitor's stall record for an OPEN PR,
+    or None. READ-ONLY and offline (no gh call): the record must name the PR's current head (and repo when it records
+    one), so a stale record never labels a newer push. required = yes if any stalled check is required, else unknown
+    if any is unknown, else no; min = the oldest check's wait AT detectedAt (not now: the record is only rewritten when
+    kb-pr-monitor re-runs, so a check that started since must not read as an ever-growing stall); ago = minutes since
+    detectedAt, shown so the reader can judge freshness. A record without detectedAt is not dated, so it is not shown."""
+    if not isinstance(pr, dict) or pr.get("error") or str(pr.get("state") or "").upper() != "OPEN":
+        return None
+    head, num = pr.get("headRefOid"), pr.get("number")
+    if not isinstance(head, str) or not head or not isinstance(num, int) or isinstance(num, bool):
+        return None
+    rec = read_stall_record(env, repo, num)
+    if rec is None or rec.get("head") != head or (rec.get("repo") and rec.get("repo") != repo):
+        return None
+    detected = ostate.parse_ts(rec.get("detectedAt")) if isinstance(rec.get("detectedAt"), str) else None
+    if detected is None:
+        return None
+    waits, reqs = [], set()
+    for c in rec.get("checks") or []:
+        since = ostate.parse_ts(c.get("queuedSince")) if isinstance(c, dict) else None
+        if since is None:
+            continue
+        waits.append(max(0, int((detected - since).total_seconds()) // 60))
+        reqs.add(c.get("required") if c.get("required") in ("yes", "no") else "unknown")
+    if not waits:
+        return None
+    req = "yes" if "yes" in reqs else "unknown" if "unknown" in reqs else "no"
+    pool = one_line(rec["pool"]) if isinstance(rec.get("pool"), str) and rec["pool"].strip() else "unavailable"
+    return {"min": max(waits), "required": req, "pool": pool, "ago": max(0, int((now - detected).total_seconds()) // 60)}
+
+
+def ci_detail(row):
+    """The kb-pr-monitor CI_QUEUED_STALL detail, byte-for-byte its shape:
+    `queued=<name>(<min>m,required=<yes|no|unknown>)[;...] pool=<reason> threshold=<N>m`."""
+    return "queued=%s pool=%s threshold=%dm" % (
+        ";".join("%s(%dm,required=%s)" % (c["name"], c["min"], c["required"]) for c in row["checks"]),
+        row["pool"], row["threshold"])
+
+
+def ci_conditions(g, add):
+    """XACA-1993, pure given g["ci"]: one ITEM_CI_STALLED per item. Signature = pr + head + the stalled check set, each
+    check keyed with its enqueue time: a lasting stall keeps one signature (delivered once, ONCE_PER_STALL_VERDICTS); a
+    re-run check, a new push or a newly stalled check is a new stall and fires again."""
+    for iid, row in sorted((g.get("ci") or {}).items()):
+        checks = ",".join(sorted("%s@%s" % (c["name"], c["since"]) for c in row["checks"]))
+        add("ITEM_CI_STALLED", iid, "pr=%s|head=%s|checks=%s" % (row["pr"], row["head"], checks),
+            "%s: pr=%s head=%s %s; a CI check never started: free the host or ask the lead "
+            "(docs/orchestration-stall-runbook.md, 'CI check never starts')" % (
+                iid, row["pr"], row["head"][:8], ci_detail(row)))
+
+
 # ------------------------------------------------------------------ pane / process probe (XACA-1990)
 def parse_etime(text):
     """ps etime `[[dd-]hh:]mm:ss` -> seconds, or None when unparseable."""
@@ -1256,6 +1652,7 @@ def build_conditions(orch, states, g, events, th):
                 iid, rec["id"][:8], rec.get("thread_id"), "%ds" % age if age is not None else "unknown",
                 " attribution=ambiguous" if wm["ambiguous"] else "", one_line(rec.get("body") or "")[:120]))
     gate_conditions(g, th, add)          # XACA-1880-003: needs g["gates"] (gather_gates); absent = nothing to judge
+    ci_conditions(g, add)                # XACA-1993: needs g["ci"] (gather_ci); absent = nothing to judge
     return conds
 
 
@@ -1707,6 +2104,7 @@ def _poll(ctx, once, read_only):
         states = {i: dict(r, state=ow0.base_state(r["state"])) for i, r in lane_states.items()}
     else:
         gather_gates(ctx, g, states)     # XACA-1880-003: watch polls only (status / resume never pay the reviews calls)
+        gather_ci(ctx, g, states)        # XACA-1993: only when ctx.ci_stall (the CLI's watch)
         # XACA-1990: only when ctx.pane_probe. A transition INTO STALLED is still probed: that is the very poll whose
         # ITEM_STALLED a busy background command must mute.
         gather_probe(ctx, g, states, {iid for iid, _o, new in changes if new != "STALLED"})
@@ -1751,9 +2149,17 @@ def _poll(ctx, once, read_only):
     extra = {"states": lane_states, "slot": slot_res, "changes": changes}
     # XACA-1808-014: --once never suppresses EXCEPT the two warn-only verdicts, which are delivered once per signature per
     # repeat window even under --once (a permanent MODEL_MISMATCH would otherwise outrank SLOT_FREE forever).
-    live = [c for c in conds if c["verdict"] in ("ALL_DONE", "WAVE0_DONE")
-            or (once and c["verdict"] not in TELEMETRY_VERDICTS)
-            or not suppressed(c, events, g["now"], ctx.repeat_after)]
+    # XACA-1993: ITEM_CI_STALLED is delivered ONCE per signature (= per stall) for the run, --once included: a stall that
+    # lasts hours must not re-fire every repeat window or starve SLOT_FREE under --once.
+    emitted = {e.get("signature") for e in events if e.get("kind") == ro.KIND_VERDICT}
+
+    def _live(c):
+        if c["verdict"] in ("ALL_DONE", "WAVE0_DONE"):
+            return True
+        if c["verdict"] in ONCE_PER_STALL_VERDICTS:
+            return c["signature"] not in emitted
+        return (once and c["verdict"] not in TELEMETRY_VERDICTS) or not suppressed(c, events, g["now"], ctx.repeat_after)
+    live = [c for c in conds if _live(c)]
     top = pick(live)
     if top is None:
         counts = {}
@@ -1952,7 +2358,8 @@ def status(ctx, with_tokens=False):
         items[iid] = {"wave": waves.get(iid), "terminal": g["terminals"].get(iid), "summaryState": srow.get("state"),
                       "derivedState": states[iid]["state"], "detail": states[iid]["detail"], "since": srow.get("since"),
                       "pr": pr, "pane": g["panes"].get(iid), "added": srow.get("added") is True,
-                      "late": srow.get("late") is True}
+                      "late": srow.get("late") is True,
+                      "ciQueued": status_ci_queued(ctx.env, g.get("repo"), pr, g["now"])}
     view = {"run": run, "release": ctx.release_id, "phase": orch.get("phase"), "startedAt": orch.get("startedAt"),
             "closedAt": orch.get("closedAt"),
             "coordinator": orch.get("coordinator"), "maxParallel": orch.get("maxParallel"), "waves": orch.get("waves"),
@@ -1982,6 +2389,10 @@ def format_status(view):
     for iid, v in view["items"].items():
         pr = v["pr"]
         prs = "-" if not pr else ("error: %s" % pr["error"] if "error" in pr else "#%s %s" % (pr.get("number"), pr.get("state")))
+        cq = v.get("ciQueued")
+        if cq:
+            prs += "  \u26a0 CI queued %s (required=%s, %s; recorded %s ago)" % (
+                _queue_age(cq["min"]), cq["required"], cq["pool"], _queue_age(cq["ago"]))
         L.append("  %s  terminal=%s  summary=%s  derived=%s  since=%s  pr=%s%s" % (
             iid, v["terminal"], v["summaryState"], v["derivedState"], v["since"], prs,
             "  LATE (dispatched after the plan, no wave)" if v.get("late") else
@@ -2261,6 +2672,7 @@ def build_parser():
         p.add_argument("--gate-stale-seconds")
         p.add_argument("--hung-seconds")
         p.add_argument("--busy-max-seconds")
+        p.add_argument("--ci-queue-stall-minutes")
         p.add_argument("--board")
         p.add_argument("--kanban-dir")
         p.add_argument("--repo")
@@ -2314,7 +2726,7 @@ def build_parser():
 
 
 USAGE_TEXT = ("usage: kb-release-orchestrate watch <REL-ID> [--run RUN] [--once] [--interval S] [--timeout S] [--repeat-after S] "
-              "[--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--hung-seconds N] [--busy-max-seconds N] [--board FILE] [--kanban-dir DIR] [--repo owner/repo]\n"
+              "[--stall-seconds N] [--dispatch-seconds N] [--gate-stale-seconds N] [--hung-seconds N] [--busy-max-seconds N] [--ci-queue-stall-minutes N] [--board FILE] [--kanban-dir DIR] [--repo owner/repo]\n"
               "       kb-release-orchestrate status <REL-ID> [--json] [--tokens] [--run RUN] [same input flags]\n"
               "       kb-release-orchestrate resume <REL-ID> [--coordinator team:terminal] [--json] [--dry-run] [same input flags]\n"
               "         (resume exit: 0 RESUMED, 4 NO_ACTIVE_RUN, 2 usage / corrupt ledger)\n"
@@ -2393,7 +2805,12 @@ def main(argv=None, **overrides):
         if args.cmd == "watch":
             kw.update(interval=_num("--interval", args.interval), timeout=_num("--timeout", args.timeout),
                       repeat_after=_num("--repeat-after", args.repeat_after),
-                      tokens_interval=_num("--tokens-interval", args.tokens_interval), pane_probe=True)
+                      tokens_interval=_num("--tokens-interval", args.tokens_interval), pane_probe=True, ci_stall=True)
+            if args.ci_queue_stall_minutes is not None:
+                if not str(args.ci_queue_stall_minutes).strip().isdigit():
+                    raise UsageError("--ci-queue-stall-minutes must be a whole number of minutes (0 disables), got %r"
+                                     % args.ci_queue_stall_minutes)
+                kw["ci_stall_minutes"] = int(args.ci_queue_stall_minutes)
         kw.update(projects_dir=args.projects_dir, worktrees_root=args.worktrees_root)
         kw.update({k: v for k, v in overrides.items() if k != "out"})
         ctx = Ctx(args.release, out=out, **kw)
