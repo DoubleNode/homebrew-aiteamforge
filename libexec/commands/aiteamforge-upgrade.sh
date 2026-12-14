@@ -7488,6 +7488,93 @@ update_env_loader() {
   return 0
 }
 
+# XACA-1865-008: back-fill default terminal routing roles + the coordinator
+# seat onto every registered board that has NONE. Boards created before
+# XACA-1865 (by the tap installer, kb-init-team or kb-freelance) carry no
+# board.terminals.<t>.roles, so the release orchestrator has no worker seats on
+# them (fleet audit 2026-11-17). Defaults come from the AGENT_ROLES_<t> /
+# AGENT_COORDINATOR keys in share/teams/<team>.conf.
+#
+# ALL policy lives in terminal_roles.py (`backfill`): a board where ANY
+# terminal already has a roles or coordinatorOnly key is left untouched (even
+# a partial map is the operator's), keys are only ever ADDED, and each board is
+# one flocked read-modify-write on <board>.lock. Never re-implement that here.
+#
+# WHICH terminal_roles.py: the Cellar copy (${FRAMEWORK_DIR}/share/kanban-hooks)
+# first, then the working-dir copy update_kanban_hooks rsyncs from it. The Cellar
+# copy is the same release as the ${FRAMEWORK_DIR}/share/teams templates it
+# parses (a template key added in this release is understood by the parser
+# shipped with it), and under --dry-run update_kanban_hooks has NOT synced the
+# working-dir copy, so it may be absent or a release behind. The working-dir
+# copy is only a fallback for a non-brew/dev layout without a share/ copy.
+#
+# Boards: ${AITEAMFORGE_CONFIG:-~/.aiteamforge/team-paths.json} `.teams.<id>
+# .kanban_dir`/<id>-board.json, the same registry file every other step in
+# this script reads (the CLI's --team-paths enumerates it; board-less teams are
+# skipped there).
+#
+# Fail-soft: the upgrade runs `set -eo pipefail`, unattended, nightly. A
+# missing python3 / terminal_roles.py / registry, or a non-zero exit (a bad
+# board or template) is a warning and `return 0`; terminal_roles.py itself
+# keeps going past a bad board, so one unreadable board never blocks the rest.
+update_terminal_role_defaults() {
+  print_section "Seeding Terminal Routing Roles"
+
+  local teams_dir="${FRAMEWORK_DIR}/share/teams"
+  local roles_py="" _cand
+  for _cand in "${FRAMEWORK_DIR}/share/kanban-hooks/terminal_roles.py" \
+               "${WORKING_DIR}/kanban-hooks/terminal_roles.py"; do
+    if [ -f "$_cand" ]; then
+      roles_py="$_cand"
+      break
+    fi
+  done
+  if [ -z "$roles_py" ]; then
+    print_warning "terminal_roles.py not found (framework or working dir) — terminal routing roles not back-filled (XACA-1865)"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    print_warning "python3 not available — terminal routing roles not back-filled (XACA-1865)"
+    return 0
+  fi
+  if [ ! -d "$teams_dir" ]; then
+    print_warning "Team templates not found at ${teams_dir} — terminal routing roles not back-filled (XACA-1865)"
+    return 0
+  fi
+
+  local reg="${AITEAMFORGE_CONFIG:-${HOME}/.aiteamforge/team-paths.json}"
+  if [ ! -f "$reg" ]; then
+    print_info "No team registry at ${reg} — no boards to back-fill"
+    return 0
+  fi
+
+  local dry_flag=""
+  if [ "$DRY_RUN" = true ]; then
+    dry_flag="--dry-run"
+  fi
+
+  local out="" rc=0 line
+  # shellcheck disable=SC2086  # dry_flag is empty or one fixed word
+  out="$(python3 "$roles_py" backfill --teams-dir "$teams_dir" --team-paths "$reg" $dry_flag 2>&1)" || rc=$?
+
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      "seeded "*) print_success "$line" ;;
+      "would seed "*) echo "Would: ${line#would }" ;;
+      "error "*) print_warning "$line" ;;
+      *) print_info "$line" ;;
+    esac
+  done <<TREOF
+$out
+TREOF
+
+  if [ "$rc" -ne 0 ]; then
+    print_warning "Terminal role back-fill finished with errors (terminal_roles.py rc=${rc}); boards it could read were still processed. Check with: aiteamforge doctor --check terminal-routing"
+  fi
+  return 0
+}
+
 # Show changelog
 show_changelog() {
   print_section "What's New"
@@ -7538,6 +7625,12 @@ update_generated_agent_scripts
 # own header comment for the full rationale (why it does not call
 # atf_team_provisioned(), why it doesn't render connect scripts itself).
 update_mandatory_teams
+# XACA-1865-008: back-fill default terminal routing roles onto role-less boards.
+# Must run AFTER update_kanban_hooks (the working-dir terminal_roles.py fallback
+# is synced there) and AFTER update_mandatory_teams (a team it backfills gets its
+# board and team-paths.json entry there, and should be seeded in this SAME pass).
+# See update_terminal_role_defaults' own header comment.
+update_terminal_role_defaults
 update_connect_scripts
 update_runtime_helpers
 update_msg_client_deps

@@ -80,6 +80,14 @@ fi
 
 # XACA-1624-003: managed-policy status — the SAME lib the other doctor and `aiteamforge upgrade`
 # source, so none of them can disagree. Defensive like the libs above: absent => WARN, never PASS.
+# XACA-1865-009: terminal routing verdicts (one renderer shared with
+# libexec/commands/aiteamforge-doctor.sh).
+_TERMINAL_ROUTING_LIB_OK=false
+if [ -f "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" && _TERMINAL_ROUTING_LIB_OK=true
+fi
+
 _MANAGED_POLICY_LIB_OK=false
 if [ -f "$AITEAMFORGE_HOME/libexec/lib/managed-policy-status.sh" ]; then
   # shellcheck source=/dev/null
@@ -123,6 +131,7 @@ Components:
   permissions     Check file permissions
   install         Validate post-install structure (teams, scripts, LCARS, venv)
   mandatory-teams Missing/unprovisioned mandatory team fleet install (XACA-1070)
+  terminal-routing  Boards with no dispatchable / no coordinator-capable terminal (XACA-1865)
   vault-readiness node + libsodium-wrappers + vault-fetch smoke for routed teams (XACA-1225-021)
   plugin-binaries LSP binaries for enabled Claude Code plugins + claude version floor (XACA-1599-007; in the default run since PR-B)
   managed-policy  Claude Code L1 managed policy installed and current (XACA-1624)
@@ -1155,6 +1164,50 @@ EOF
   echo ""
 }
 
+# XACA-1865-009: can the release orchestrator route work on this machine's
+# boards? Renders aitf_terminal_routing_report (libexec/lib/terminal-routing.sh);
+# see that lib's header. WARN per board with no dispatchable / no
+# coordinator-capable terminal (team names only), one PASS row when all boards
+# are fine, WARN when terminal_roles.py is not on this box yet.
+# terminal_roles.py: the framework (Cellar) copy first, then the working-dir copy.
+# Mirrored in libexec/commands/aiteamforge-doctor.sh (XACA-0807).
+check_terminal_routing() {
+  echo -e "${CYAN}Checking terminal routing (release orchestrator seats)...${NC}"
+  echo ""
+
+  if [ "$_TERMINAL_ROUTING_LIB_OK" != true ] || ! command -v aitf_terminal_routing_report >/dev/null 2>&1; then
+    check_result warn "terminal-routing.sh not available — could not check terminal routing" \
+      "Expected: ${AITEAMFORGE_HOME}/libexec/lib/terminal-routing.sh (XACA-1865)"
+    echo ""
+    return 0
+  fi
+
+  local roles_py report _sev _msg _detail
+  roles_py="$(aitf_terminal_roles_script \
+    "${AITEAMFORGE_HOME}/share/kanban-hooks/terminal_roles.py" \
+    "${AITEAMFORGE_DIR}/kanban-hooks/terminal_roles.py")"
+  report="$(aitf_terminal_routing_report "$roles_py" "${AITEAMFORGE_CONFIG:-${HOME}/.aiteamforge/team-paths.json}")" || true
+  while IFS="$(printf '\t')" read -r _sev _msg _detail; do
+    case "$_sev" in
+      pass|warn|fail)
+        check_result "$_sev" "$_msg"
+        # This doctor's check_result has no detail column; the fix hint is the
+        # point of a WARN row, so print it.
+        if [ "$_sev" != pass ] && [ -n "$_detail" ]; then
+          echo "    $_detail"
+        fi
+        ;;
+      info) echo -e "  ${BLUE}i${NC} $_msg" ;;
+      *) : ;;
+    esac
+  done <<TREOF
+$report
+TREOF
+
+  echo ""
+  return 0
+}
+
 # XACA-1225-021: vault credential-tier readiness. Renders
 # aitf_vault_readiness_report (libexec/lib/vault-readiness.sh); see that lib's
 # header for the checks and severity rule. Mirrored in
@@ -1337,6 +1390,9 @@ case "$CHECK_COMPONENT" in
   mandatory-teams)
     check_mandatory_teams
     ;;
+  terminal-routing)
+    check_terminal_routing
+    ;;
   vault-readiness)
     check_vault_readiness
     ;;
@@ -1355,6 +1411,7 @@ case "$CHECK_COMPONENT" in
     check_permissions
     check_install
     check_mandatory_teams
+    check_terminal_routing
     check_vault_readiness
     check_plugin_binaries
     check_managed_policy

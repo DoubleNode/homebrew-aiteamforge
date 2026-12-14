@@ -49,6 +49,11 @@ source "${LIBEXEC_DIR}/lib/launchagents.sh"
 # shellcheck source=../lib/mandatory-teams.sh
 [ -f "${LIBEXEC_DIR}/lib/mandatory-teams.sh" ] && source "${LIBEXEC_DIR}/lib/mandatory-teams.sh" 2>/dev/null || true
 
+# XACA-1865-009: terminal routing verdicts (one renderer shared with
+# bin/aiteamforge-doctor.sh). Defensive: absent => check_terminal_routing WARNs.
+# shellcheck source=/dev/null
+[ -f "${LIBEXEC_DIR}/lib/terminal-routing.sh" ] && source "${LIBEXEC_DIR}/lib/terminal-routing.sh" 2>/dev/null || true
+
 # XACA-1624-003: managed-policy status — the SAME lib bin/aiteamforge-doctor.sh and
 # `aiteamforge upgrade` source. Defensive: absent => WARN "cannot determine", never PASS.
 _MANAGED_POLICY_LIB_OK=false
@@ -101,6 +106,7 @@ Components:
   managed-policy  Claude Code L1 managed policy installed and current (XACA-1624)
   config          Configuration files and validity
   board           Kanban board resolution + template/stub-collision detection (XACA-0655)
+  terminal-routing  Boards with no dispatchable / no coordinator-capable terminal (XACA-1865)
   connect         Cockpit connect scripts vs installed team instances (XACA-0845)
   services        Running services + LCARS server durability (XACA-0655)
   lcars-port-drift  LCARS server bound to a non-canonical port (XACA-0706/0613)
@@ -1964,6 +1970,50 @@ $_mand_teams
 EOF
 }
 
+# XACA-1865-009: can the release orchestrator route work on this machine's
+# boards? Renders aitf_terminal_routing_report (lib/terminal-routing.sh), which
+# renders terminal_roles.py `check --json` — see that lib's header. WARN (never
+# FAIL) per board with no dispatchable terminal and per board with no
+# coordinator-capable terminal, team names only; one PASS row when every board
+# is fine; WARN when terminal_roles.py has not been shipped to this box yet.
+# terminal_roles.py: the framework (Cellar) copy first — same release as this
+# doctor — then the working-dir copy `aiteamforge upgrade` syncs.
+# Mirrored in bin/aiteamforge-doctor.sh (XACA-0807).
+check_terminal_routing() {
+  print_section "Checking Terminal Routing (release orchestrator seats)"
+
+  if ! command -v aitf_terminal_routing_report >/dev/null 2>&1; then
+    check_result warn "terminal-routing.sh not available — could not check terminal routing" \
+      "Expected: ${LIBEXEC_DIR}/lib/terminal-routing.sh (XACA-1865)"
+    return 0
+  fi
+
+  local framework_dir working_dir roles_py report _sev _msg _detail
+  framework_dir="$(get_framework_dir 2>/dev/null)" || framework_dir=""
+  working_dir="$(get_working_dir 2>/dev/null)" || working_dir=""
+  roles_py="$(aitf_terminal_roles_script \
+    "${framework_dir:+${framework_dir}/share/kanban-hooks/terminal_roles.py}" \
+    "${working_dir:+${working_dir}/kanban-hooks/terminal_roles.py}")"
+  report="$(aitf_terminal_routing_report "$roles_py" "${AITEAMFORGE_CONFIG:-${HOME}/.aiteamforge/team-paths.json}")" || true
+  while IFS="$(printf '\t')" read -r _sev _msg _detail; do
+    case "$_sev" in
+      pass|warn|fail)
+        check_result "$_sev" "$_msg" "$_detail"
+        # The fix hint is the point of a WARN row; check_result only prints the
+        # detail under --verbose, so print it here otherwise.
+        if [ "$_sev" != pass ] && [ "$VERBOSE" != true ] && [ -n "$_detail" ]; then
+          echo "    $_detail"
+        fi
+        ;;
+      info) print_info "  $_msg" ;;
+      *) : ;;
+    esac
+  done <<TREOF
+$report
+TREOF
+  return 0
+}
+
 # Check: Services
 check_services() {
   print_section "Checking Services"
@@ -2686,6 +2736,9 @@ case "$CHECK_COMPONENT" in
   board)
     check_board_resolution
     ;;
+  terminal-routing)
+    check_terminal_routing
+    ;;
   connect)
     check_connect_scripts
     ;;
@@ -2729,6 +2782,7 @@ case "$CHECK_COMPONENT" in
     check_managed_policy
     check_config
     check_board_resolution
+    check_terminal_routing
     check_connect_scripts
     check_mandatory_teams
     check_services

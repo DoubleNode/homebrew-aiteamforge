@@ -265,8 +265,14 @@ populate_board_terminals() {
 
     # Patch the board file: merge new terminals into existing terminals object.
     # Existing entries are preserved; new entries are added; conflicting keys
-    # are overwritten only if the existing developer field is "Unknown" or empty
+    # are refreshed only if the existing developer field is "Unknown" or empty
     # (i.e. we don't overwrite manual customizations).
+    # XACA-1865-007: that refresh is a MERGE (existing entry + new persona
+    # fields, jq object addition), never a replace. The old
+    # `.[$entry.key] = $entry.value` threw away every other key on the entry, so
+    # a terminal that had routing roles (roles / coordinatorOnly, set by
+    # kb-terminals or terminal_roles.py) or any other key lost them the next
+    # time the installer ran over an "Unknown"-developer row.
     local tmp_file
     tmp_file="$(mktemp /tmp/_kb_terminals_$$.json)"
     local patch_success=false
@@ -280,7 +286,7 @@ populate_board_terminals() {
               or (.[$entry.key].developer == "Unknown")
               or (.[$entry.key].developer == "")
             then
-              .[$entry.key] = $entry.value
+              .[$entry.key] = ((.[$entry.key] // {}) + $entry.value)
             else
               .
             end
@@ -294,10 +300,61 @@ populate_board_terminals() {
         local agent_count
         agent_count="$(echo "$agents_raw" | grep -c '[^[:space:]]' || true)"
         success "Registered ${agent_count} terminal(s) in kanban board for team: $team"
+        _seed_board_terminal_roles "$team" "$board_file"
     else
         warning "Failed to patch terminals in board file: $board_file"
         rm -f "$tmp_file"
     fi
+}
+
+# XACA-1865-007: seed default routing roles + the coordinator seat on a board
+# whose terminals were just registered, from the AGENT_ROLES_<t> /
+# AGENT_COORDINATOR keys in share/teams/<team>.conf. Without roles the release
+# orchestrator has no worker seats on the board (fleet audit 2026-11-17).
+#
+# All policy lives in share/kanban-hooks/terminal_roles.py (ONE place, shared
+# with the upgrade back-fill, kb-init-team and kb-freelance): it leaves a board
+# alone when ANY terminal already has a roles/coordinatorOnly key, only ever
+# ADDS keys, and does one flocked write on <board>.lock. Do not re-implement any
+# of that here.
+#
+# --team is the board's OWN team id (.team: TEAM_ID from the template, or
+# "<team>-<project>" on the registry-fallback path), falling back to the
+# template id this was called with. terminal_roles.py matches a template by
+# exact id or "<template>-" prefix, so both resolve to the same conf.
+#
+# Fail-soft by contract: this script runs under `set -euo pipefail` and a board
+# without roles is still a working board, so a missing python3, a missing
+# terminal_roles.py (a tap older than XACA-1865) or a non-zero exit is a
+# warning and `return 0`, never an abort.
+_seed_board_terminal_roles() {
+    local team="$1"
+    local board_file="$2"
+    local roles_py="$INSTALL_ROOT/share/kanban-hooks/terminal_roles.py"
+    local teams_dir="$INSTALL_ROOT/share/teams"
+
+    if [ ! -f "$roles_py" ]; then
+        warning "terminal_roles.py not found — terminal routing roles not seeded for $team (aiteamforge upgrade back-fills them)"
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        warning "python3 not available — terminal routing roles not seeded for $team"
+        return 0
+    fi
+
+    local board_team=""
+    board_team="$(jq -r '.team // empty' "$board_file" 2>/dev/null)" || board_team=""
+    [ -n "$board_team" ] || board_team="$team"
+
+    local seed_out="" seed_rc=0
+    seed_out="$(python3 "$roles_py" seed --board "$board_file" --team "$board_team" \
+        --teams-dir "$teams_dir" 2>&1)" || seed_rc=$?
+    if [ "$seed_rc" -eq 0 ]; then
+        if [ -n "$seed_out" ]; then info "$seed_out"; fi
+    else
+        warning "Terminal routing roles not seeded for $team (terminal_roles.py rc=${seed_rc}): ${seed_out}"
+    fi
+    return 0
 }
 
 # Initialize empty kanban board for a team
@@ -3290,6 +3347,7 @@ uninstall_kanban_system() {
 export -f install_kanban_system
 export -f uninstall_kanban_system
 export -f populate_board_terminals
+export -f _seed_board_terminal_roles
 export -f install_knowledge_tree
 export -f migrate_legacy_repo_knowledge
 export -f install_knowledge_repo
