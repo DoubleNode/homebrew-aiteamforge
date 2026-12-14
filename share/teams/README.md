@@ -17,6 +17,32 @@ Each `.conf` file defines a team's properties:
 
 **Format:** Shell-sourceable key-value pairs
 
+#### Terminal routing defaults (XACA-1865)
+
+Two optional keys give a team's boards working release-orchestrator seats
+(`kanban-hooks/orchestrator_routing.py` only routes to a terminal with
+non-empty `roles`; coordinator mode needs a terminal that is never routed to):
+
+```bash
+AGENT_COORDINATOR="chancellor"        # seeded coordinatorOnly:true, roles:[]
+AGENT_ROLES_engineering="code,ui"     # roles: any of code, test, docs, ui
+```
+
+- `<terminal>` must be a `TEAM_AGENTS` entry; the coordinator never has
+  `AGENT_ROLES_`. A malformed key fails the seeder loudly, never silently.
+- `kanban-hooks/terminal_roles.py` is the single reader. It seeds new boards
+  (`kb-init-team`, `kb-freelance`, the installer) and `aiteamforge upgrade`
+  back-fills existing ones, **only** when no terminal on the board has a
+  `roles` or `coordinatorOnly` key yet. A value someone set is never
+  overwritten, not even on the board's other terminals.
+- A board is matched to the template whose `TEAM_ID` is its team id or the
+  id's prefix before a `-` (`freelance-acme-ios` -> `freelance.conf`), else to
+  the one template whose `TEAM_AGENTS` set equals the board's terminals (a
+  `kb-init-team --series LD` board gets `dns.conf`'s map).
+- A template without these keys (`command.conf`) ships role-less on purpose;
+  `aiteamforge doctor` then WARNs about the board.
+- Change a live board with `kb-terminals set <terminal> --roles a,b`, not here.
+
 **Current Teams:**
 (XACA-2015 retired the ios / android / firebase / mainevent team definitions; their crews are theme packs, selectable with `kb-init-team --series TNG|TOS|DS9|VOY`. Their ids, codes and LCARS port bands stay reserved.)
 

@@ -1681,6 +1681,41 @@ with lock:
 PYEOF
 }
 
+# ── XACA-1865: seed default routing roles + coordinator into a NEW board ─────
+# Delegates to kanban-hooks/terminal_roles.py (the one place that owns the
+# template map and the no-overwrite rules). The template dir is the first of:
+# dev-team tap-src/share/teams, a share/-layout sibling teams/, the brew
+# Cellar share/teams. NEVER fatal: a board with no roles is still a valid
+# board (aiteamforge doctor WARNs about it), so any failure here is a warning.
+_seed_terminal_roles() {
+    local board_file="$1" team_id="$2" tr_py teams_dir="" cand bp
+    tr_py="${DEV_TEAM_ROOT}/kanban-hooks/terminal_roles.py"
+    if [[ ! -f "$tr_py" ]]; then
+        _warn "terminal roles not seeded: ${tr_py} not found (set them with kb-terminals set)"
+        return 0
+    fi
+    bp="$(brew --prefix aiteamforge 2>/dev/null || true)"
+    for cand in "${KB_TEAMS_CONF_DIR:-}" "${DEV_TEAM_ROOT}/tap-src/share/teams" "${DEV_TEAM_ROOT}/teams" \
+                "${bp:+${bp}/libexec/share/teams}"; do
+        [[ -n "$cand" ]] || continue
+        if compgen -G "${cand}/*.conf" >/dev/null 2>&1; then teams_dir="$cand"; break; fi
+    done
+    if [[ -z "$teams_dir" ]]; then
+        _warn "terminal roles not seeded: no team templates (share/teams/*.conf) found"
+        return 0
+    fi
+    local out
+    if out="$(python3 "$tr_py" seed --board "$board_file" --team "$team_id" --teams-dir "$teams_dir" 2>&1)"; then
+        case "$out" in
+            seeded*) _ok "terminal roles: ${out#seeded }" ;;
+            *) _warn "terminal roles not seeded (${out#skipped }); set them with: kb-terminals set <terminal> --roles code" ;;
+        esac
+    else
+        _warn "terminal roles not seeded: ${out}"
+    fi
+    return 0
+}
+
 # ── Create board JSON ─────────────────────────────────────────────────────────
 #
 # XACA-1163: board.json's `series` field stores the kanban item-ID prefix
@@ -3073,6 +3108,7 @@ sys.exit(0 if any(k.startswith('${TEAM_ID}-') for k in d) else 1)
                 "$( [[ "$TEAM_CODE_IS_REAL" -eq 1 ]] && printf '%s' "$TEAM_CODE" )" \
                 "$THEME_BIND_SERIES"
             _ok "board.json → ${KANBAN_DIR}/${TEAM_ID}-board.json"
+            _seed_terminal_roles "${KANBAN_DIR}/${TEAM_ID}-board.json" "$TEAM_ID"
         fi
     fi
 
