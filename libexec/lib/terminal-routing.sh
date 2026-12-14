@@ -91,8 +91,11 @@ except Exception:
     sys.exit(3)
 ok = 0
 out = []
+KNOWN = ("no-dispatchable", "no-coordinator")
 for b in boards:
     if not isinstance(b, dict):
+        out.append(("warn", "Malformed board entry in terminal_roles.py check output — terminal routing not checked for it",
+                    "Re-run: aiteamforge upgrade (terminal_roles.py and this doctor may be out of step)"))
         continue
     team = str(b.get("team") or "?").replace("\t", " ").replace("\n", " ")
     if "error" in b:
@@ -100,12 +103,18 @@ for b in boards:
                     "Inspect the board JSON (kb-* commands refuse to write an unparseable board)"))
         continue
     w = b.get("warnings") or []
+    if not isinstance(w, list):
+        w = [w]
     if "no-dispatchable" in w:
         out.append(("warn", "Team \x27%s\x27 has no dispatchable terminal — the release orchestrator has no worker seats" % team,
                     "Fix: kb-terminals set <terminal> --roles code --team %s  (or run: aiteamforge upgrade, which back-fills role-less boards)" % team))
     if "no-coordinator" in w:
         out.append(("warn", "Team \x27%s\x27 has no coordinator-capable terminal (none is coordinatorOnly or role-less)" % team,
                     "Fix: kb-terminals set <terminal> --coordinator-only --team %s" % team))
+    unknown = sorted(set(str(c) for c in w) - set(KNOWN))
+    if unknown:
+        out.append(("warn", "Team \x27%s\x27 has unrecognised terminal routing warning(s): %s" % (team, ", ".join(unknown).replace("\t", " ").replace("\n", " ")),
+                    "Re-run: aiteamforge upgrade (terminal_roles.py is newer than this doctor), then: python3 terminal_roles.py check"))
     if not w:
         ok += 1
 if not boards:

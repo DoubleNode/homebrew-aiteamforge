@@ -80,18 +80,18 @@ fi
 
 # XACA-1624-003: managed-policy status — the SAME lib the other doctor and `aiteamforge upgrade`
 # source, so none of them can disagree. Defensive like the libs above: absent => WARN, never PASS.
+_MANAGED_POLICY_LIB_OK=false
+if [ -f "$AITEAMFORGE_HOME/libexec/lib/managed-policy-status.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$AITEAMFORGE_HOME/libexec/lib/managed-policy-status.sh" && _MANAGED_POLICY_LIB_OK=true
+fi
+
 # XACA-1865-009: terminal routing verdicts (one renderer shared with
 # libexec/commands/aiteamforge-doctor.sh).
 _TERMINAL_ROUTING_LIB_OK=false
 if [ -f "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" ]; then
   # shellcheck source=/dev/null
   . "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" && _TERMINAL_ROUTING_LIB_OK=true
-fi
-
-_MANAGED_POLICY_LIB_OK=false
-if [ -f "$AITEAMFORGE_HOME/libexec/lib/managed-policy-status.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$AITEAMFORGE_HOME/libexec/lib/managed-policy-status.sh" && _MANAGED_POLICY_LIB_OK=true
 fi
 
 # Working directory

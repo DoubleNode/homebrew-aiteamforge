@@ -27,10 +27,13 @@
 #   D3  both doctors: every terminal routed -> "no coordinator-capable" WARN
 #   D4  both doctors: terminal_roles.py absent -> WARN "next aiteamforge upgrade", no FAIL
 #   D5  doctor wiring: in the default (all) run, next to check_board_resolution /
-#       check_mandatory_teams, and a --check terminal-routing component
-#   M1-M3 in-suite MUTATION SENTINELS: the I1 / U2 / D3 assertions go RED on a
-#       mutant (merge reverted to replace; --dry-run dropped; no-coordinator row
-#       dropped) - proves those rows discriminate.
+#       check_mandatory_teams, and a --check terminal-routing component; the bin
+#       doctor's routing source block does not split the XACA-1624-003 block (025)
+#   D6  both doctors: unknown warning code / non-list warnings / non-dict board
+#       entry -> one WARN row each, never silently dropped, no PASS row
+#   M1-M4 in-suite MUTATION SENTINELS: the I1 / U2 / D3 / D6 assertions go RED on
+#       a mutant (merge reverted to replace; --dry-run dropped; no-coordinator row
+#       dropped; unknown-code row dropped) - proves those rows discriminate.
 #
 # PREREQUISITES (until the next release sync ships them into this tap):
 #   XACA1865_TERMINAL_ROLES  terminal_roles.py (default share/kanban-hooks/terminal_roles.py)
@@ -551,6 +554,37 @@ for _doc in libexec bin; do
     if assert_d3 "$_doc"; then test_pass; else test_fail "$D3_WHY"; fi
 done
 
+# assert_d6 <doctor>: 0 when a terminal_roles.py emitting an UNKNOWN warning code,
+# a non-list warnings value and a non-dict board entry yields a WARN row for each
+# (never silently dropped) and no PASS row (XACA-1865 PR2 TEST-gate note).
+D6_WHY=""
+assert_d6() {
+    cat > "$SB/fw/share/kanban-hooks/terminal_roles.py" <<'STUB'
+import json
+print(json.dumps({"boards": [
+    {"team": "academy", "warnings": ["no-seats-future-code"]},
+    {"team": "command", "warnings": "no-dispatchable"},
+    "not-a-board",
+]}))
+STUB
+    register academy
+    run_doctor "$1"
+    if [[ "$DOUT" == *"Team 'academy' has unrecognised terminal routing warning(s): no-seats-future-code"* ]] \
+       && [[ "$DOUT" == *"Team 'command' has no dispatchable terminal"* ]] \
+       && [[ "$DOUT" == *"Malformed board entry in terminal_roles.py check output"* ]] \
+       && [[ "$DOUT" != *"Terminal routing configured on all"* ]] \
+       && [ "$(failed_count)" = "0" ] && [ "$(warn_count)" = "3" ]; then
+        return 0
+    fi
+    D6_WHY="$DOUT"
+    return 1
+}
+for _doc in libexec bin; do
+    test_start "D6[$_doc]: unknown warning code / non-list warnings / non-dict entry -> WARN each, never dropped"
+    d_setup
+    if assert_d6 "$_doc"; then test_pass; else test_fail "$D6_WHY"; fi
+done
+
 test_start "D5: wiring - both doctors run check_terminal_routing in the default run and expose --check terminal-routing"
 _ok=true
 _all_block() { awk '/^  all\)$/{f=1} f{print} f&&/;;/{exit}' "$1"; }
@@ -560,7 +594,11 @@ printf '%s\n' "$_lib_all" | grep -A1 '^    check_board_resolution$' | grep -q '^
 printf '%s\n' "$_bin_all" | grep -A1 '^    check_mandatory_teams$' | grep -q '^    check_terminal_routing$' || _ok=false
 grep -q '^  terminal-routing)$' "$LIBEXEC_DOCTOR" || _ok=false
 grep -q '^  terminal-routing)$' "$BIN_DOCTOR" || _ok=false
-if [ "$_ok" = true ]; then test_pass; else test_fail "check_terminal_routing not wired in one of the doctors"; fi
+# XACA-1865-025: the routing source block must not split the XACA-1624-003
+# managed-policy comment from its code (comment's 2nd line -> _MANAGED_POLICY_LIB_OK).
+grep -A1 '^# source, so none of them can disagree. Defensive like the libs above' "$BIN_DOCTOR" \
+    | grep -q '^_MANAGED_POLICY_LIB_OK=false$' || _ok=false
+if [ "$_ok" = true ]; then test_pass; else test_fail "check_terminal_routing not wired in one of the doctors (or XACA-1865-025 placement regressed)"; fi
 
 # ===========================================================================
 # M - in-suite mutation sentinels (each assertion above must go RED on a mutant)
@@ -604,6 +642,21 @@ else
         test_fail "D3 stayed GREEN on the mutant"
     else
         echo "     SENTINEL OK: no-coordinator WARN absent on the mutant"
+        test_pass
+    fi
+fi
+
+test_start "M4 SENTINEL: unknown-code row dropped from terminal-routing.sh -> D6[bin] RED"
+sed 's/    if unknown:/    if False:/' "$ROUTING_LIB" > "$MUT/terminal-routing-m4.sh"
+if cmp -s "$ROUTING_LIB" "$MUT/terminal-routing-m4.sh"; then
+    test_fail "mutation did not apply"
+else
+    new_sandbox
+    use_lib "$MUT/terminal-routing-m4.sh"
+    if assert_d6 bin; then
+        test_fail "D6 stayed GREEN on the mutant"
+    else
+        echo "     SENTINEL OK: unknown-code WARN absent on the mutant"
         test_pass
     fi
 fi
