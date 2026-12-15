@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2079 back-merge hotfix/1.75.7 into develop
+- Tap files updated in this publish: `share/scripts/ci-runner/ci-host.sh`,`share/scripts/ci-runner/lib/ci-host-lib.sh` `share/scripts/ci-runner/provision-host.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2005 kb-release-orchestrate derives --repo from the --kanban-dir checkout, not its install dir
 - Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1865 seed default terminal roles + coordinator from team templates

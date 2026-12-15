@@ -17,7 +17,8 @@
 #
 # Test seams: every external command goes through a CIH_* variable (CIH_GH,
 # CIH_SUDO, CIH_LIMACTL, CIH_LAUNCHCTL, CIH_PYTHON, CIH_SLEEP, CIH_DATE,
-# CIH_INSTALL, CIH_CURL). CIH_STATE_DIR, CIH_REPO, CIH_KNOWN_HOSTS,
+# CIH_INSTALL, CIH_CURL, plus the read-only host probes CIH_SYSCTL and CIH_MEMORY_PRESSURE,
+# which in test mode count as unreadable unless stubbed). CIH_STATE_DIR, CIH_REPO, CIH_KNOWN_HOSTS,
 # CIH_POLL_SECS, CIH_PLIST_ROOT and CIH_PROVISION_SCRIPT are overridable.
 # With CIH_TEST_MODE=1, cih_require_stubbed refuses to run unless the command
 # variables resolve under $CIH_TEST_ROOT (a real gh must never be reached).
@@ -35,6 +36,12 @@
 # recycle needs NO GitHub access (the scheduled run is root's launchd context, which has no gh
 # login): its busy detection is LOCAL (_cih_recycle_idle_check) and its post-start wait is local
 # (_cih_wait_units_active). pause/resume/status keep using GitHub exactly as before.
+#
+# RECYCLE PRESSURE OVERRIDE (XACA-2079-001/004): with --min-uptime, a VM below it is still recycled
+# when the host is under memory pressure (the pool's mem-pressure / mem-free-low gates) and the VM is
+# at least --pressure-min-uptime old (default 3600). Host readings go through CIH_SYSCTL /
+# CIH_MEMORY_PRESSURE (test seams, see _cih_hostprobe). RESULT detail tokens: rule=none |
+# rule=min-uptime | rule=pressure | NOOP_MIN_UPTIME_UNDER_PRESSURE ... rule=pressure-floor.
 
 [ -n "${_CIH_LIB_LOADED:-}" ] && return 0
 _CIH_LIB_LOADED=1
@@ -52,6 +59,11 @@ _CIH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CIH_CURL:=curl}"
 : "${CIH_PGREP:=pgrep}"   # recycle local busy check (macOS Runner.Worker); never needs GitHub
 : "${CIH_PS:=ps}"         # orphaned-sentinel check: is the recorded recycle pid a live ci-host process
+# XACA-2079-001: recycle's memory-pressure override reads the HOST's memory state (read-only).
+# Both are probed through _cih_hostprobe; in CIH_TEST_MODE they must be stubs under $CIH_TEST_ROOT
+# or the reading counts as unreadable (a suite must never depend on the test machine's memory).
+: "${CIH_SYSCTL:=/usr/sbin/sysctl}"                    # kern.memorystatus_vm_pressure_level
+: "${CIH_MEMORY_PRESSURE:=/usr/bin/memory_pressure}"   # "System-wide memory free percentage: N%"
 : "${CIH_AGENT_STATE_DIR:=/usr/local/var/ci-pool-agent}"   # holds the pool agent slots.json
 : "${CIH_PROVISION_SCRIPT:=${_CIH_LIB_DIR}/../provision-host.sh}"
 : "${CIH_STATE_DIR:=/usr/local/etc/ci-runner}"
@@ -78,6 +90,19 @@ _CIH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # XACA-1770: how many times the SCHEDULED recycle (--if-idle) re-runs the recover path for a
 # sentinel left in state=error before it gives up and leaves it for a human (0 = never retry).
 : "${CIH_RECYCLE_AUTO_RETRIES:=2}"
+# XACA-2079-001: recycle memory-pressure override defaults. The two pressure thresholds are the CI
+# pool's own eligibility gates, so the override fires exactly when the pool would refuse the host:
+#   CIH_PRESSURE_LEVEL_MIN    = DEFAULT_THRESHOLDS.memPressureLevel (2)  -> reason 'mem-pressure'
+#   CIH_PRESSURE_MEM_FREE_PCT = DEFAULT_THRESHOLDS.memFreePct      (35)  -> reason 'mem-free-low'
+# both from fleet-monitor/server/lib/ci-pool-store.js (gates in ci-dispatch-placement.js:
+# `memPressureLevel >= th` and `memFreePct < th`). A per-machine threshold override stored on the
+# fleet server is NOT visible here (recycle never talks to the network): pass
+# --pressure-mem-free-pct to match one. The agent (fleet-monitor/client/ci-pool-agent.py) reads the
+# same two sources this library reads: `sysctl -n kern.memorystatus_vm_pressure_level` (valid only
+# 1|2|4) and `/usr/bin/memory_pressure` "System-wide memory free percentage: N%" (0..100).
+: "${CIH_DEFAULT_PRESSURE_MIN_UPTIME:=3600}"
+: "${CIH_PRESSURE_MEM_FREE_PCT:=35}"
+: "${CIH_PRESSURE_LEVEL_MIN:=2}"
 
 # The three routing variables, in marker order.
 _CIH_VARS="CI_LINUX_RUNNER_HEAVY CI_LINUX_RUNNER CI_MACOS_RUNNER"
@@ -810,6 +835,7 @@ _cih_parse_opts() { # CMD args...
   CIH_OPT_ONLINE_TIMEOUT="$CIH_DEFAULT_ONLINE_TIMEOUT"; CIH_OPT_REDIRECT=""
   CIH_OPT_FORCE=0; CIH_OPT_DRYRUN=0; CIH_OPT_JSON=0
   CIH_OPT_MIN_UPTIME=""; CIH_OPT_IFIDLE=0; CIH_OPT_RECOVER=0
+  CIH_OPT_PRESSURE_MIN_UPTIME=""; CIH_OPT_PRESSURE_FREE_PCT=""
   local raw_host=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -818,6 +844,8 @@ _cih_parse_opts() { # CMD args...
       --drain-timeout) [ "$cmd" = pause ] && [ $# -ge 2 ] || { _cih_fail USAGE "--drain-timeout is pause-only and needs a value"; return $?; }; CIH_OPT_DRAIN_TIMEOUT="$2"; shift 2 ;;
       --online-timeout) { [ "$cmd" = resume ] || [ "$cmd" = recycle ]; } && [ $# -ge 2 ] || { _cih_fail USAGE "--online-timeout is resume/recycle-only and needs a value"; return $?; }; CIH_OPT_ONLINE_TIMEOUT="$2"; shift 2 ;;
       --min-uptime) [ "$cmd" = recycle ] && [ $# -ge 2 ] || { _cih_fail USAGE "--min-uptime is recycle-only and needs a value (seconds)"; return $?; }; CIH_OPT_MIN_UPTIME="$2"; shift 2 ;;
+      --pressure-min-uptime) [ "$cmd" = recycle ] && [ $# -ge 2 ] && [ -n "$2" ] || { _cih_fail USAGE "--pressure-min-uptime is recycle-only and needs a non-empty value (seconds)"; return $?; }; CIH_OPT_PRESSURE_MIN_UPTIME="$2"; shift 2 ;;
+      --pressure-mem-free-pct) [ "$cmd" = recycle ] && [ $# -ge 2 ] && [ -n "$2" ] || { _cih_fail USAGE "--pressure-mem-free-pct is recycle-only and needs a non-empty value (0-100)"; return $?; }; CIH_OPT_PRESSURE_FREE_PCT="$2"; shift 2 ;;
       --if-idle) [ "$cmd" = recycle ] || { _cih_fail USAGE "--if-idle is recycle-only"; return $?; }; CIH_OPT_IFIDLE=1; shift ;;
       --recover) [ "$cmd" = recycle ] || { _cih_fail USAGE "--recover is recycle-only"; return $?; }; CIH_OPT_RECOVER=1; shift ;;
       --redirect-to) [ "$cmd" = pause ] && [ $# -ge 2 ] || { _cih_fail USAGE "--redirect-to is pause-only and needs a host"; return $?; }; CIH_OPT_REDIRECT="$2"; shift 2 ;;
@@ -836,8 +864,28 @@ _cih_parse_opts() { # CMD args...
   case "$CIH_OPT_MIN_UPTIME" in
     *[!0-9]*) _cih_fail USAGE "--min-uptime must be a non-negative integer (seconds)"; return $? ;;
   esac
-  if [ "$CIH_OPT_RECOVER" = "1" ] && { [ -n "$CIH_OPT_MIN_UPTIME" ] || [ "$CIH_OPT_IFIDLE" = "1" ]; }; then
-    _cih_fail USAGE "--recover takes no policy flags (--min-uptime/--if-idle)"; return $?
+  if [ "$CIH_OPT_RECOVER" = "1" ] && { [ -n "$CIH_OPT_MIN_UPTIME" ] || [ "$CIH_OPT_IFIDLE" = "1" ] \
+       || [ -n "$CIH_OPT_PRESSURE_MIN_UPTIME" ] || [ -n "$CIH_OPT_PRESSURE_FREE_PCT" ]; }; then
+    _cih_fail USAGE "--recover takes no policy flags (--min-uptime/--if-idle/--pressure-*)"; return $?
+  fi
+  # XACA-2079-001: the pressure override only RELAXES --min-uptime, so its flags need one.
+  if [ -z "$CIH_OPT_MIN_UPTIME" ] && { [ -n "$CIH_OPT_PRESSURE_MIN_UPTIME" ] || [ -n "$CIH_OPT_PRESSURE_FREE_PCT" ]; }; then
+    _cih_fail USAGE "--pressure-min-uptime/--pressure-mem-free-pct only modify --min-uptime; pass --min-uptime too"; return $?
+  fi
+  if [ "$cmd" = recycle ]; then
+    : "${CIH_OPT_PRESSURE_MIN_UPTIME:=$CIH_DEFAULT_PRESSURE_MIN_UPTIME}"
+    : "${CIH_OPT_PRESSURE_FREE_PCT:=$CIH_PRESSURE_MEM_FREE_PCT}"
+    case "$CIH_OPT_PRESSURE_MIN_UPTIME" in
+      ''|*[!0-9]*) _cih_fail USAGE "--pressure-min-uptime (or CIH_DEFAULT_PRESSURE_MIN_UPTIME) must be a non-negative integer (seconds)"; return $? ;;
+    esac
+    case "$CIH_OPT_PRESSURE_FREE_PCT" in
+      ''|*[!0-9]*) _cih_fail USAGE "--pressure-mem-free-pct (or CIH_PRESSURE_MEM_FREE_PCT) must be an integer 0-100"; return $? ;;
+    esac
+    [ "${#CIH_OPT_PRESSURE_FREE_PCT}" -le 3 ] && [ "$CIH_OPT_PRESSURE_FREE_PCT" -le 100 ] || { _cih_fail USAGE "--pressure-mem-free-pct (or CIH_PRESSURE_MEM_FREE_PCT) must be an integer 0-100"; return $?; }
+    case "$CIH_PRESSURE_LEVEL_MIN" in
+      1|2|4) ;;
+      *) _cih_fail USAGE "CIH_PRESSURE_LEVEL_MIN must be 1, 2 or 4 (kern.memorystatus_vm_pressure_level values)"; return $? ;;
+    esac
   fi
   # The drain needs two consecutive clean polls, so a budget shorter than two poll
   # intervals can never succeed except by luck of the loop arithmetic: reject it
@@ -1510,6 +1558,57 @@ _cih_vm_uptime() {
   printf '%s\n' "$out"
 }
 
+# ---------------------------------------------------------------------------
+# XACA-2079-001: memory-pressure override for --min-uptime.
+# ---------------------------------------------------------------------------
+# A guest fills its RAM with page cache within hours, the host reaches pressure level 2 and the
+# pool refuses it (mem-pressure / mem-free-low), yet a schedule with --min-uptime 86400 NOOPs all
+# day. When the VM is below --min-uptime BUT the host is under pressure (level >= CIH_PRESSURE_LEVEL_MIN,
+# OR free% < --pressure-mem-free-pct), the floor drops to --pressure-min-uptime. The override only
+# replaces the uptime number: every other gate (pause marker, sentinel, VM Running, unreadable uptime,
+# idle check, --if-idle, --dry-run, the post-sentinel idle re-check) still runs after it, unchanged.
+# Bad data is fail-safe: a reading that is unreadable or out of range is "unknown", unknown is never
+# "under pressure", so both unknown = the plain --min-uptime rule.
+
+# Run a READ-ONLY host probe; prints its stdout, rc != 0 when it failed. Test mode: only a stub
+# under $CIH_TEST_ROOT runs; anything else is "unreadable" (never the test machine's real memory).
+_cih_hostprobe() { # CMD args...
+  local p
+  if [ "${CIH_TEST_MODE:-}" = "1" ]; then
+    p="$(command -v "$1" 2>/dev/null || true)"
+    case "$p" in "${CIH_TEST_ROOT:-/nonexistent-cih-test-root}"/*) ;; *) return 1 ;; esac
+  fi
+  "$@" 2>/dev/null
+}
+
+# Prints 1|2|4 (kern.memorystatus_vm_pressure_level), rc 1 when unreadable/unknown value.
+_cih_mem_pressure_level() {
+  local v
+  v="$(_cih_hostprobe "$CIH_SYSCTL" -n kern.memorystatus_vm_pressure_level)" || return 1
+  v="$(printf '%s' "$v" | tr -d '[:space:]')"
+  case "$v" in 1|2|4) printf '%s\n' "$v" ;; *) return 1 ;; esac
+}
+
+# Prints the system-wide free-memory percentage 0..100 (memory_pressure, same parse as the
+# pool agent's parse_memory_pressure), rc 1 when unreadable.
+_cih_mem_free_pct() {
+  local out v
+  out="$(_cih_hostprobe "$CIH_MEMORY_PRESSURE")" || return 1
+  v="$(printf '%s\n' "$out" | sed -n 's/.*System-wide memory free percentage:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*%.*/\1/p' | head -n 1)"
+  case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#v}" -le 3 ] && [ "$v" -le 100 ] || return 1
+  printf '%s\n' "$v"
+}
+
+# Sets _CIH_P_LEVEL / _CIH_P_FREE (number or "?") and _CIH_P_HIGH (1 = the pool would refuse the host).
+_cih_recycle_pressure() {
+  _CIH_P_LEVEL="$(_cih_mem_pressure_level)" || _CIH_P_LEVEL="?"
+  _CIH_P_FREE="$(_cih_mem_free_pct)" || _CIH_P_FREE="?"
+  _CIH_P_HIGH=0
+  if [ "$_CIH_P_LEVEL" != "?" ] && [ "$_CIH_P_LEVEL" -ge "$CIH_PRESSURE_LEVEL_MIN" ]; then _CIH_P_HIGH=1; fi
+  if [ "$_CIH_P_FREE" != "?" ] && [ "$_CIH_P_FREE" -lt "$CIH_OPT_PRESSURE_FREE_PCT" ]; then _CIH_P_HIGH=1; fi
+}
+
 # Marks the sentinel as failed (best effort) and records why; never changes the caller's rc.
 _cih_recycle_fail() { # HOST RC STEP
   _CIH_MARKER_KIND=recycle cih_marker_write "$1" state=error >/dev/null 2>&1 || true
@@ -1521,6 +1620,7 @@ cih_cmd_recycle() {
   _cih_setup_cmd recycle "$@" || return $?
   local rc
   _CIH_MARKER_KIND=recycle
+  _CIH_RECYCLE_RULE=""   # XACA-2079-001: which uptime rule let this recycle proceed (RESULT detail)
   _cih_recycle_body; rc=$?
   _CIH_MARKER_KIND=pause; _CIH_RECYCLING=""
   return "$rc"
@@ -1564,24 +1664,40 @@ _cih_recycle_body() {
   vst="$(cih_vm_state)" || return $?
   [ "$vst" = "Running" ] || { _cih_fail REFUSED "VM is '$vst', not Running; recycle only restarts a healthy VM (use status / the runbook for an outage)"; return $?; }
   # 4. Policy: minimum uptime. Unreadable uptime is fail-closed, never "old enough".
+  #    XACA-2079-001: below --min-uptime, host memory pressure lowers the floor to
+  #    --pressure-min-uptime (see _cih_recycle_pressure). Pressure is read ONLY in that case.
+  _CIH_RECYCLE_RULE="rule=none"
   if [ -n "$CIH_OPT_MIN_UPTIME" ]; then
     up="$(_cih_vm_uptime)" || return $?
-    if [ "$up" -lt "$CIH_OPT_MIN_UPTIME" ]; then
-      _cih_ok NOOP "VM uptime ${up}s is below --min-uptime ${CIH_OPT_MIN_UPTIME}s; nothing to do"
-      _cih_log "$CIH_RESULT_DETAIL"; return 0
+    if [ "$up" -ge "$CIH_OPT_MIN_UPTIME" ]; then
+      _CIH_RECYCLE_RULE="rule=min-uptime uptime=${up}s min-uptime=${CIH_OPT_MIN_UPTIME}s"
+    else
+      _cih_recycle_pressure
+      local pinfo="level=${_CIH_P_LEVEL} free=${_CIH_P_FREE}% floor=${CIH_OPT_PRESSURE_MIN_UPTIME}s uptime=${up}s min-uptime=${CIH_OPT_MIN_UPTIME}s"
+      if [ "$_CIH_P_HIGH" != "1" ]; then
+        _cih_ok NOOP "VM uptime ${up}s is below --min-uptime ${CIH_OPT_MIN_UPTIME}s; nothing to do rule=min-uptime level=${_CIH_P_LEVEL} free=${_CIH_P_FREE}%"
+        _cih_log "$CIH_RESULT_DETAIL"; return 0
+      fi
+      if [ "$up" -lt "$CIH_OPT_PRESSURE_MIN_UPTIME" ]; then
+        # XACA-2079-004: the skip the pool UI must be able to see (host refused AND not healing).
+        _cih_ok NOOP "NOOP_MIN_UPTIME_UNDER_PRESSURE VM uptime ${up}s is below --pressure-min-uptime ${CIH_OPT_PRESSURE_MIN_UPTIME}s while the host is under memory pressure; nothing to do rule=pressure-floor ${pinfo}"
+        _cih_log "$CIH_RESULT_DETAIL"; return 0
+      fi
+      _CIH_RECYCLE_RULE="rule=pressure ${pinfo}"
+      _cih_log "VM uptime ${up}s is below --min-uptime ${CIH_OPT_MIN_UPTIME}s but the host is under memory pressure (level ${_CIH_P_LEVEL}, free ${_CIH_P_FREE}%; thresholds level>=${CIH_PRESSURE_LEVEL_MIN} or free<${CIH_OPT_PRESSURE_FREE_PCT}%) and uptime >= --pressure-min-uptime ${CIH_OPT_PRESSURE_MIN_UPTIME}s: recycling if idle"
     fi
   fi
   # 5. Idle, decided LOCALLY (guest/host Runner.Worker + pool agent slots.json). See _cih_recycle_idle_check.
   _cih_recycle_idle_check "$h"; rc=$?
   if [ "$rc" = "13" ]; then
     [ "$CIH_OPT_IFIDLE" = "1" ] || return 13
-    _cih_ok NOOP "host busy; skipped (--if-idle). ${CIH_RESULT_DETAIL}"; return 0
+    _cih_ok NOOP "host busy; skipped (--if-idle). ${CIH_RESULT_DETAIL} ${_CIH_RECYCLE_RULE}"; return 0
   elif [ "$rc" != "0" ]; then
     return "$rc"
   fi
   if [ "$CIH_OPT_DRYRUN" = "1" ]; then
     _cih_log "dry-run: host idle, VM Running, no pause marker, no sentinel. Would write $(cih_sentinel_path "$h"), stop the guest runner units and the VM (plain stop, never -f), start the VM and units, wait for the Linux runners online (${CIH_OPT_ONLINE_TIMEOUT}s), then retire the sentinel. Nothing changed."
-    _cih_ok OK "dry-run"; return 0
+    _cih_ok OK "dry-run ${_CIH_RECYCLE_RULE}"; return 0
   fi
   _CIH_RECYCLING=1
   # Write-ahead sentinel BEFORE the first stop, then re-check idle (closes the window in which
@@ -1621,7 +1737,7 @@ _cih_recycle_finish() { # HOST PHASE
   cih_start_services "$h" || { rc=$?; _cih_recycle_fail "$h" "$rc" start; return "$rc"; }
   _cih_wait_units_active "$h" "$CIH_OPT_ONLINE_TIMEOUT" || { rc=$?; _cih_recycle_fail "$h" "$rc" online; return "$rc"; }
   cih_marker_retire "$h" || { _cih_fail INTERNAL "could not retire the recycle sentinel"; return $?; }
-  _cih_ok OK "recycled"
+  _cih_ok OK "recycled${_CIH_RECYCLE_RULE:+ $_CIH_RECYCLE_RULE}"
   return 0
 }
 
