@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.38] - 2026-12-14
+
 - XACA-2079 back-merge hotfix/1.75.7 into develop
 - Tap files updated in this publish: `share/scripts/ci-runner/ci-host.sh`,`share/scripts/ci-runner/lib/ci-host-lib.sh` `share/scripts/ci-runner/provision-host.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2005 kb-release-orchestrate derives --repo from the --kanban-dir checkout, not its install dir
@@ -39,6 +42,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Tap files updated in this publish: `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2007 narrow [UX] sub-cancel exception to the canonical 'no UX/UI surface' phrase
 - Tap files updated in this publish: `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
+- XACA-1774 keep INSTALLED legacy plugins in the 1227 cleanup (tap-only edit e9ed754577)
+- XACA-1774 pin the resolver's fail-closed jq-error lookup branch (tap-only edit f676b05aa7)
+- XACA-1933 knowledge-sync installer honours dry-run, skips when current (tap-only edit 51b3974392)
 
 ## [0.21.37] - 2026-12-06
 
@@ -8462,7 +8468,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.38...HEAD
+[0.21.38]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...v0.21.38
 [0.21.37]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...v0.21.37
 [0.21.36]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...v0.21.36
 [0.21.35]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.34...v0.21.35
