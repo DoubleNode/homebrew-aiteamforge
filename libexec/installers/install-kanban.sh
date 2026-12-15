@@ -2814,6 +2814,27 @@ install_knowledge_repo() {
 # in a subshell) instead of re-rendering the template a second way — so there
 # is only ONE place that understands {{KNOWLEDGE_SYNC_SCRIPT}} / {{LOG_DIR}} /
 # {{AITEAMFORGE_DIR}} / {{HOME_DIR}}.
+#
+# Render the knowledge-sync plist to stdout (no file is written, so the result
+# can be compared with cmp without writing anything). Usage:
+# _knowledge_sync_render_plist <template> <script_dest>
+_knowledge_sync_render_plist() {
+    sed \
+        -e "s|{{KNOWLEDGE_SYNC_SCRIPT}}|$2|g" \
+        -e "s|{{LOG_DIR}}|$AITEAMFORGE_DIR/logs|g" \
+        -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
+        -e "s|{{HOME_DIR}}|$HOME|g" \
+        "$1"
+}
+
+# True when launchd has the knowledge-sync label loaded. EXACT match on the
+# label column (the last field of `launchctl list`), so a label that merely
+# contains this one (e.g. "…knowledge-sync-old") does not count. Read-only.
+_knowledge_sync_loaded() {
+    launchctl list 2>/dev/null \
+        | awk -v l="com.aiteamforge.knowledge-sync" '$NF == l { f = 1 } END { exit !f }'
+}
+
 install_knowledge_sync_launchagent() {
     local root
     root="$(_knowledge_global_root)"
@@ -2838,21 +2859,65 @@ install_knowledge_sync_launchagent() {
         return 0
     fi
 
+    # XACA-1933: CONTENT-GATED and DRY-RUN-AWARE. Every check below is
+    # read-only (sed to a pipe, cmp, `launchctl list`). The plist is rewritten
+    # and the job reloaded ONLY when the rendered plist differs from the one on
+    # disk or the label is not loaded. Reloading a RunAtLoad job runs it, so an
+    # unconditional reload ran a sync on every upgrade. A script-only change
+    # needs no reload: launchd re-execs the script every StartInterval. Under
+    # DRY_RUN this previews and returns before any write or mutating launchctl
+    # call. `aiteamforge upgrade --dry-run` used to rewrite both files and
+    # reload the job.
+    local plist_current=false script_current=false loaded=false
+    if [ -f "$plist_dest" ] && _knowledge_sync_render_plist "$plist_template" "$script_dest" \
+            | cmp -s - "$plist_dest"; then
+        plist_current=true
+    fi
+    if [ -x "$script_dest" ] && cmp -s "$script_src" "$script_dest"; then
+        script_current=true
+    fi
+    if _knowledge_sync_loaded; then
+        loaded=true
+    fi
+
+    if [ "$plist_current" = true ] && [ "$script_current" = true ] && [ "$loaded" = true ]; then
+        if _knowledge_dry_run; then
+            info "[dry-run] Knowledge-sync LaunchAgent already current — nothing to do"
+        else
+            success "Knowledge-sync LaunchAgent already current (no reload)"
+        fi
+        return 0
+    fi
+
+    if _knowledge_dry_run; then
+        [ "$script_current" = true ] || info "[dry-run] would install $script_src → $script_dest"
+        [ "$plist_current" = true ] || info "[dry-run] would render $plist_dest"
+        if [ "$plist_current" != true ] || [ "$loaded" != true ]; then
+            info "[dry-run] would (re)load LaunchAgent $plist_dest"
+        fi
+        return 0
+    fi
+
     info "Installing knowledge-sync LaunchAgent..."
 
     mkdir -p "$AITEAMFORGE_DIR/scripts"
     mkdir -p "$AITEAMFORGE_DIR/logs"
     mkdir -p "$HOME/Library/LaunchAgents"
 
-    cp "$script_src" "$script_dest"
-    chmod +x "$script_dest"
+    if [ "$script_current" != true ]; then
+        cp "$script_src" "$script_dest"
+        chmod +x "$script_dest"
+    fi
 
-    sed \
-        -e "s|{{KNOWLEDGE_SYNC_SCRIPT}}|$script_dest|g" \
-        -e "s|{{LOG_DIR}}|$AITEAMFORGE_DIR/logs|g" \
-        -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
-        -e "s|{{HOME_DIR}}|$HOME|g" \
-        "$plist_template" > "$plist_dest"
+    if [ "$plist_current" = true ] && [ "$loaded" = true ]; then
+        success "Knowledge-sync script refreshed (LaunchAgent current; no reload)"
+        info "Script:  $script_dest"
+        return 0
+    fi
+
+    if [ "$plist_current" != true ]; then
+        _knowledge_sync_render_plist "$plist_template" "$script_dest" > "$plist_dest"
+    fi
 
     _aitf_launchctl unload "$plist_dest" 2>/dev/null || true
 
@@ -2861,7 +2926,7 @@ install_knowledge_sync_launchagent() {
     # the legacy `launchctl load` exit code, which returns 0 even when the
     # job is rejected.
     _aitf_launchctl load "$plist_dest" 2>/dev/null || true
-    if launchctl list 2>/dev/null | grep -q "com.aiteamforge.knowledge-sync"; then
+    if _knowledge_sync_loaded; then
         success "Knowledge-sync LaunchAgent installed (every 30 minutes)"
         info "Script:  $script_dest"
         info "Log:     $AITEAMFORGE_DIR/logs/knowledge-sync.log"

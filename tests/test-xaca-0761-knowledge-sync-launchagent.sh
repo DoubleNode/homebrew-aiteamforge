@@ -23,7 +23,9 @@
 #      launchagent installer is invoked in isolation.
 #   3. Idempotent re-run: a REAL git clone root, ran through the installer
 #      twice back-to-back — both runs exit 0, both render byte-identical
-#      plists, the script is copied both times, no errors either run.
+#      plists, no errors either run, and the second run reports the agent
+#      "already current" instead of reinstalling it (XACA-1933 content gate;
+#      dry-run and reload behaviour: test-xaca-1933-knowledge-sync-dry-run.sh).
 #   4. Upgrade-path registration guard (XACA-0761-004 lesson, XACA-0751-class
 #      regression): the sibling structural suite
 #      tests/test-knowledge-sync-upgrade-registration.sh exists and passes
@@ -276,8 +278,12 @@ else
     test_fail "Rendered plist changed between runs (not idempotent)"
 fi
 
-test_start "Case 3 — second (idempotent) run: script still present and installed again cleanly"
-if [ -f "$C3_SCRIPT_DEST" ] && echo "$C3_OUT2" | grep -qi "LaunchAgent installed"; then
+# XACA-1933: the installer is content-gated, so a second run over a current
+# agent must recognise it as current and NOT reinstall/reload it (it used to
+# re-render and reload on every call).
+test_start "Case 3 — second (idempotent) run: script still present, agent reported current, not reinstalled"
+if [ -f "$C3_SCRIPT_DEST" ] && echo "$C3_OUT2" | grep -qi "already current" \
+    && ! echo "$C3_OUT2" | grep -qi "LaunchAgent installed"; then
     test_pass
 else
     test_fail "script_present=$([ -f "$C3_SCRIPT_DEST" ] && echo y || echo n); out_tail=$(echo "$C3_OUT2" | tail -5)"

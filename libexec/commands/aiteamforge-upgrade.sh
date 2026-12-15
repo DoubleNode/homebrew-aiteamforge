@@ -998,11 +998,17 @@ update_knowledge_repo() {
 # re-implementing the render+load logic here — it already handles the
 # fail-soft ~/knowledge-is-a-real-clone gate, missing-script/template
 # soft-skips, and the XACA-0651-009 launchctl-list load-verify pattern.
-# install_knowledge_sync_launchagent is UNCONDITIONAL-INSTALL (it (re)renders
-# and (re)loads the plist every time it's called, it does not skip when the
-# plist is already present) — that "materialize" behavior is exactly what
-# gets existing machines that never received the plist caught up, and is
-# also idempotent/safe to re-run on machines that already have it.
+# install_knowledge_sync_launchagent is CONTENT-GATED (XACA-1933): it renders
+# the plist to a pipe and compares it, the script and the loaded label with
+# what is on disk / in launchd. It writes and reloads only what differs, so a
+# machine that never received the plist is caught up, and one that is current
+# is left alone: no rewrite, and no reload (a reload of this RunAtLoad job
+# would run a sync). It is also DRY-RUN-AWARE: it reads DRY_RUN through
+# _knowledge_dry_run, which the subshell below inherits even though DRY_RUN
+# is not exported. With DRY_RUN=true it only previews: no file writes and no
+# launchctl load/unload. Before XACA-1933 it re-rendered and reloaded on every
+# call, and `upgrade --dry-run` really reinstalled the agent.
+# tests/test-xaca-1933-knowledge-sync-dry-run.sh guards both contracts.
 #
 # Unlike update_knowledge_repo, install_knowledge_sync_launchagent DOES read
 # $AITEAMFORGE_DIR and $INSTALL_ROOT (to resolve the plist template, the
