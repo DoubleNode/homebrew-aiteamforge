@@ -47,6 +47,80 @@ if [ -n "${_AITEAMFORGE_PATHS_LOADED:-}" ]; then
 fi
 _AITEAMFORGE_PATHS_LOADED=1
 
+# ── XACA-1879 / XACA-1994: self-bootstrap guard for snapshot-shaped shells ───
+# The XACA-1806 pattern from kanban-helpers.sh, applied to this file. Claude
+# Code's `!` / Bash-tool shells are rebuilt from a snapshot that keeps only
+# functions whose names do NOT start with `_` (and no non-exported variables),
+# so the public aiteamforge_* functions arrive but their _aiteamforge_* /
+# _atf_paths_* helpers (and the org resolver's _aiteamforge_org_* helpers) do
+# not: `aiteamforge_team_kanban_dir academy` died with "command not found".
+#   * Every public aiteamforge_* function calls aiteamforge_ensure_loaded first.
+#     Fast path: the sentinel _aiteamforge_loaded_sentinel (LAST definition in
+#     this file) exists.
+#   * Otherwise it re-sources this file once, quietly, from
+#     aiteamforge_helpers_path: a public printer generated at source time with
+#     this file's absolute path baked in as a literal. The double-source flag is
+#     cleared first (it may have survived where the functions did not), and so
+#     is the org resolver's flag when its helpers are gone, so the re-source
+#     reloads aiteamforge-org-paths.sh too.
+#   * No recursion: _AITEAMFORGE_BOOTSTRAPPING is set (never exported) while
+#     this file loads. This block sits AFTER the double-source return above, so
+#     an early return never leaves that flag set.
+# The guard must never call a _-prefixed function. The path capture must stay
+# at the top level (zsh's ${(%):-%x} only names the sourced file there).
+# Ratchet: tests/test-xaca-1879-sibling-snapshot-guards.sh (dev-team).
+_AITEAMFORGE_BOOTSTRAPPING=1
+
+# _aiteamforge_bs_define <absolute path> — source-time only; eval-defines the printer.
+_aiteamforge_bs_define() {
+    local _aiteamforge_bs_q
+    _aiteamforge_bs_q="$(printf '%q' "${1-}")"
+    eval "aiteamforge_helpers_path() { printf '%s\\n' ${_aiteamforge_bs_q}; }"
+}
+
+# aiteamforge_ensure_loaded — see the XACA-1879 / XACA-1994 block above.
+aiteamforge_ensure_loaded() {
+    if typeset -f _aiteamforge_loaded_sentinel >/dev/null 2>&1; then
+        return 0
+    fi
+    if [[ -n "${_AITEAMFORGE_BOOTSTRAPPING-}" ]]; then
+        return 0
+    fi
+    local _aiteamforge_eh_path=""
+    if typeset -f aiteamforge_helpers_path >/dev/null 2>&1; then
+        _aiteamforge_eh_path="$(aiteamforge_helpers_path)"
+    fi
+    if [[ -z "$_aiteamforge_eh_path" || ! -r "$_aiteamforge_eh_path" ]]; then
+        printf '%s\n' "aiteamforge-paths: the team path loader is not fully loaded in this shell and ${_aiteamforge_eh_path:-its path} is missing or unreadable - source aiteamforge-paths.sh" >&2
+        return 1
+    fi
+    local _AITEAMFORGE_BOOTSTRAPPING=1
+    unset _AITEAMFORGE_PATHS_LOADED
+    if ! typeset -f _aiteamforge_org_load >/dev/null 2>&1; then
+        unset _AITEAMFORGE_ORG_PATHS_LOADED
+    fi
+    # shellcheck source=/dev/null  # path is baked at source time (XACA-1879)
+    source "$_aiteamforge_eh_path" >/dev/null 2>&1
+    if ! typeset -f _aiteamforge_loaded_sentinel >/dev/null 2>&1; then
+        printf '%s\n' "aiteamforge-paths: re-sourcing $_aiteamforge_eh_path did not finish loading the team path loader - source it manually to see the error" >&2
+        return 1
+    fi
+    return 0
+}
+
+if [[ -n "${ZSH_VERSION-}" ]]; then
+    # shellcheck disable=SC2296,SC2298  # zsh-only branch
+    _aiteamforge_bs_self="${${(%):-%x}:a}"
+else
+    _aiteamforge_bs_self="${BASH_SOURCE[0]-}"
+    case "$_aiteamforge_bs_self" in
+        ''|/*) ;;
+        *) _aiteamforge_bs_self="${PWD%/}/${_aiteamforge_bs_self}" ;;
+    esac
+fi
+_aiteamforge_bs_define "$_aiteamforge_bs_self"
+unset _aiteamforge_bs_self
+
 # Resolve tap-owned Python venv interpreter ($AITEAMFORGE_PYTHON).
 # python-env.sh lives alongside this file in the same lib/ directory.
 _atf_paths_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
@@ -122,6 +196,7 @@ _atf_paths_org_plugin_dir_name() {
 # ─────────────────────────────────────────────────────────────────────────────
 
 aiteamforge_config_path() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     if [ -n "${AITEAMFORGE_CONFIG:-}" ]; then
         echo "$AITEAMFORGE_CONFIG"
     else
@@ -1021,6 +1096,7 @@ _aiteamforge_report_missing() {
 # aiteamforge_team_kanban_dir <team>
 # Prints the kanban directory for the given team, or returns nonzero.
 aiteamforge_team_kanban_dir() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local team="$1"
     local result=""
     local rc=0
@@ -1035,6 +1111,7 @@ aiteamforge_team_kanban_dir() {
 # aiteamforge_team_working_dir <team>
 # Prints the working directory (project root) for the given team.
 aiteamforge_team_working_dir() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local team="$1"
     local result=""
     local rc=0
@@ -1049,6 +1126,7 @@ aiteamforge_team_working_dir() {
 # aiteamforge_team_lcars_port <team>
 # Prints the LCARS port number, or returns nonzero if not applicable / unknown team.
 aiteamforge_team_lcars_port() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local team="$1"
     local result=""
     local rc=0
@@ -1086,6 +1164,7 @@ aiteamforge_team_lcars_port() {
 #
 # Prints the resolved key, or returns 1 with no output if none resolve.
 aiteamforge_resolve_team_key() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local team="$1"
     [ -z "$team" ] && return 1
 
@@ -1142,6 +1221,7 @@ aiteamforge_resolve_team_key() {
 # XACA-0542: exposes team_code from the registry to shell consumers so they
 # can derive code<->team maps without hardcoded case statements.
 aiteamforge_team_code() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local team="$1"
     local result
     result=$(_aiteamforge_get_field "$team" "team_code") || return 1
@@ -1175,6 +1255,7 @@ aiteamforge_team_code() {
 # One awk fork does the case-folded compare over the whole candidate list
 # instead of one `tr` fork per team.
 aiteamforge_team_from_code() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local code="$1"
     [ -z "$code" ] && return 1
 
@@ -1225,6 +1306,7 @@ aiteamforge_team_from_code() {
 # the forward lookup never actually assigns — resurrecting a server on the wrong
 # port. Reusing the forward function makes that class of drift impossible.
 aiteamforge_team_for_lcars_port() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local want="$1"
     [ -z "$want" ] && return 1
 
@@ -1283,6 +1365,7 @@ aiteamforge_team_for_lcars_port() {
 # create state just by being run. Emitting nothing for a missing config is the
 # correct degrade: the caller falls back to configured teams only.
 aiteamforge_lcars_port_team_map() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local config_path=""
     config_path=$(aiteamforge_config_path)
 
@@ -1341,6 +1424,7 @@ aiteamforge_lcars_port_team_map() {
 # memoization was dead code that merely looked like an optimisation. Passing the
 # map explicitly is the only form that actually holds across calls.
 aiteamforge_team_for_lcars_port_in_map() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local want="$1"
     local map="$2"
     [ -z "$want" ] && return 1
@@ -1373,6 +1457,7 @@ EOF
 # Exit 0 on success; >0 with stderr message on failure (unknown template,
 # band not declared, band exhausted).
 aiteamforge_compute_instance_port() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     local template_id="$1"
     local team_paths="${2:-$HOME/.aiteamforge/team-paths.json}"
 
@@ -1513,6 +1598,7 @@ PYEOF
 # Mirrors EXPORT_EXCLUSION_SUFFIXES / EXPORT_EXCLUSION_NAMES / EXPORT_EXCLUSION_PATTERNS
 # in kanban-hooks/aiteamforge_paths.py — keep in sync. (XACA-0168-017)
 aiteamforge_export_exclusions() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     # Suffix-based exclusions
     printf '*.lock\n'
     # Exact-name exclusions
@@ -1545,6 +1631,7 @@ aiteamforge_export_exclusions() {
 # The empty field name asks _aiteamforge_overlay_rows for roster rows only: no
 # team declares a field called "", so only the per-team TEAM rows come back.
 aiteamforge_list_teams() {
+    if typeset -f aiteamforge_ensure_loaded >/dev/null 2>&1; then aiteamforge_ensure_loaded || return $?; fi  # XACA-1879
     {
         _aiteamforge_overlay_rows ""
         _AITEAMFORGE_DEFAULT_TEAMS_DATA
@@ -1554,3 +1641,10 @@ aiteamforge_list_teams() {
         NF >= 7            { print $1 }
     ' | LC_ALL=C sort -u
 }
+
+# XACA-1879 / XACA-1994: load-complete sentinel for aiteamforge_ensure_loaded
+# (top of file). MUST stay the last definition in this file.
+_aiteamforge_loaded_sentinel() {
+    :
+}
+unset _AITEAMFORGE_BOOTSTRAPPING
