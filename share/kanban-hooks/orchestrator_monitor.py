@@ -594,16 +594,29 @@ def real_inbox(environ=None, warn=None):
     return fn
 
 
-def repo_from_git(repo_root):
-    """owner/repo from `git remote get-url` of the FIRST remote (never assumes `origin`)."""
+def repo_from_git(repo_root, *fallbacks):
+    """owner/repo from `git remote get-url` of the FIRST remote (never assumes `origin`).
+    XACA-2005: the roots are tried in order (None / repeats skipped); a root that is not a checkout or has no remote falls
+    through to the next. A root that HAS a remote is authoritative: a get-url failure or an unparseable url there is the
+    UsageError, never a fall-through to a different repo. No root with a remote -> UsageError naming every root tried."""
+    roots = []
+    for r in (repo_root,) + fallbacks:
+        if r and r not in roots:
+            roots.append(r)
+    misses, url = [], None
     try:
-        rc, out, _e = _run(["git", "-C", repo_root, "remote"], timeout=20)
-        names = out.split()
-        if rc != 0 or not names:
-            raise RuntimeError("no git remote in %s" % repo_root)
-        rc, url, _e = _run(["git", "-C", repo_root, "remote", "get-url", names[0]], timeout=20)
-        if rc != 0:
-            raise RuntimeError("git remote get-url %s failed" % names[0])
+        for root in roots:
+            rc, out, _e = _run(["git", "-C", root, "remote"], timeout=20)
+            names = out.split()
+            if rc != 0 or not names:
+                misses.append("no git remote in %s" % root)
+                continue
+            rc, url, _e = _run(["git", "-C", root, "remote", "get-url", names[0]], timeout=20)
+            if rc != 0:
+                raise RuntimeError("git remote get-url %s failed in %s" % (names[0], root))
+            break
+        else:
+            raise RuntimeError("; ".join(misses) or "no repo root to read a git remote from")
     except RuntimeError as exc:
         raise UsageError("cannot derive --repo: %s (pass --repo owner/repo)" % exc)
     m = re.search(r"[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", url.strip())
@@ -971,8 +984,17 @@ def gather(ctx, rel, board, board_file, run, orch, events):
                 # XACA-1829 (user decision 1a): no --repo and none derivable (e.g. a checkout with no git remote) DEGRADES
                 # instead of aborting: warn once, and every PR lookup becomes an error row, so an item that needs PR evidence
                 # derives UNKNOWN (fail closed) while crashes, questions and free slots are still seen.
+                # XACA-2005: the checkout holding the board ACTUALLY READ comes first. locate_release already applied
+                # the --board > --kanban-dir > KB_KANBAN_DIR > resolve_kanban_dir precedence to pick board_file, so its
+                # directory can never disagree with the board (an exported KB_KANBAN_DIR into another checkout must not
+                # redirect PR lookups while --board reads this one). Then --kanban-dir, KB_KANBAN_DIR, and last
+                # ctx.repo_root, which defaults to the tool's own directory: on an installed copy (~/aiteamforge) that
+                # is not a checkout. --repo (ctx.repo) still wins over all of them.
+                kd = ctx.kanban_dir or ctx.env.get("KB_KANBAN_DIR")
                 try:
-                    repo = repo_from_git(ctx.repo_root)
+                    repo = repo_from_git(os.path.dirname(os.path.abspath(board_file)) if board_file else None,
+                                         os.path.abspath(kd) if kd else None,
+                                         ctx.repo_root)
                 except UsageError as exc:
                     repo_err = str(exc)
                     ctx.warn("%s; PR evidence is unavailable, so items that need it derive UNKNOWN" % repo_err)

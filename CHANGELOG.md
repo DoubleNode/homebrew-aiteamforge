@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2005 kb-release-orchestrate derives --repo from the --kanban-dir checkout, not its install dir
+- Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1865 seed default terminal roles + coordinator from team templates
 - Tap files updated in this publish: `share/kanban-hooks/terminal_roles.py`,`share/scripts/kb-init-team` `share/teams/README.md`,`share/teams/academy.conf` `share/teams/command.conf`,`share/teams/dns.conf` `share/teams/finance.conf`,`share/teams/freelance.conf` (+4 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1828 --push-tap-edit records the develop gitlink; alert on red Tap Publisher
