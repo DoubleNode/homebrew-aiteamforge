@@ -75,7 +75,8 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
     (stage-passed, gamma-ready, gamma-passed, gamma-cr-unbound (XACA-1682), closeout-ready, cr-stage-incomplete, cr-held, gamma-failed, stage-sha-missing, branch-missing (XACA-1738), terminal,
     cancelled / closed (XACA-1642-014: status outranks stage; a retire-eligible cancelled release offers `kb-release retire`)).
     action = what the session does next. `items` [{id,title,status,prMerged}], `scheduled` [{provider, schedule[],
-    tests[]}], `cr` {id, crState, draftApproved, feed} (feed = approval_providers.release_cr_feed) are pre-resolved by
+    tests[], note?}] (note, XACA-2002: an interpreter-preflight refusal or listing problem, shown on the GAMMA rows),
+    `cr` {id, crState, draftApproved, feed} (feed = approval_providers.release_cr_feed) are pre-resolved by
     the loader; None means "could not read" and fails closed. `board` (optional) only feeds the
     PLANNED hint's branch name (XACA-1524); None = default releaseConfig.
     `production` (XACA-1705-003, optional) = {"inBuild": True|False|None, "check": None|"client-merge"|"same-branch"} as
@@ -232,10 +233,14 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
         if cur == "GAMMA" else []
     plan["run"]["soakDue"] = sorted({s["provider"] for s in soak if s["status"] == "due"})
     sched_names = {n for p in scheduled or () for n in p.get("tests") or ()}
+    # XACA-2002: why a scheduled provider's row is a `<p>::harness` entry, or why its run will be refused here. Shown
+    # on every GAMMA row that sends the session to run tests (a broken listing leaves its tests "automated", not soak).
+    notes = ["soak %s: %s" % (p["provider"], p["note"]) for p in scheduled or () if p.get("note")] \
+        if cur == "GAMMA" else []
     if not rows and st.get("intentionallyEmpty") is not True:
         plan["run"]["all"] = True
         return done("tests-running", "run-tests", "%s: the expected test set is not recorded for %s." % (cur, sha[:12]),
-                    "Run the stage providers (kb-release test); they record the expected set first.")
+                    "Run the stage providers (kb-release test); they record the expected set first.", *notes)
     failed = [(n, why) for n, o, why in rows if o == "failed"]
     missing = [n for n, o, _ in rows if o == "missing"]
     if failed:
@@ -252,10 +257,11 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
         if manual:
             lines.append("manual walkthrough resumes at the first unanswered case: %s (%d remaining)" % (manual[0], len(manual)))
         return done("tests-running", "run-tests" if auto else "walkthrough",
-                    "%s: %d expected test(s) have no current record." % (cur, len(auto) + len(manual)), *lines)
+                    "%s: %d expected test(s) have no current record." % (cur, len(auto) + len(manual)), *lines, *notes)
     if any(s["status"] != "done" for s in soak) or (cur == "GAMMA" and set(missing) & sched_names):
         lines = ["soak %s %s: %s%s" % (s["provider"], s["offset"], s["status"],
                                        " (due %s)" % s["dueAt"] if s["dueAt"] else "") for s in soak]
+        lines += notes
         return done("gamma-soak-pending", "soak", "GAMMA: soak checks are pending.", *lines,
                     *(["run the due checks: kb-release test --include-scheduled --provider <name>"]
                       if plan["run"]["soakDue"] else ["none is due yet; show the due times above and end the session"]))
@@ -464,7 +470,41 @@ def _version_fact(rel, rc, crsupport, repo_dir, team):
         return {"state": "unknown", "sha": None, "platforms": []}
 
 
-def load_plan(kanban_dir, release_id, repo_dir=None, now=None):
+def _scheduled_row(p, repo_dir, kanban_dir, run, environ):
+    """XACA-2002: one GAMMA soak row {provider, schedule, tests[, note]} for a scheduled automated provider.
+    Lists with the interpreter the XACA-1800 preflight resolves (include_scheduled=True), exactly like
+    `kb-release test --include-scheduled` would, so a venv-first PATH does not collapse the row to `<p>::harness`.
+    A preflight refusal never raises: the listCommand is still resolved on its own when it can be, and the refusal
+    text (plus any listing problem) goes in `note`. No `note` key when there is nothing to say. Read-only."""
+    from release_runner import LIST_KEY, PreflightError, build_expected, preflight, resolve_interpreter
+    notes, found = [], {}
+    try:
+        found = preflight([p], repo_dir=repo_dir, environ=environ, run=run, include_scheduled=True)
+    except PreflightError as e:
+        notes.append(str(e))
+        # The run command is refused; the listing may still have a usable python. preflight raises without returning
+        # what it resolved, so the listCommand is probed a second time here (refusal path only; bounded per candidate).
+        try:
+            res = resolve_interpreter(p, repo_dir=repo_dir, environ=environ, run=run, field="listCommand")
+        except Exception:  # noqa: BLE001 -- best effort: fall back to the un-resolved listing
+            res = None
+        if res and res.get("interpreter"):
+            found = {LIST_KEY % p.get("name"): res}
+    except Exception as e:  # noqa: BLE001 -- the plan must still render; kb-release test names the cause
+        notes.append("interpreter preflight could not run: %s" % e)
+    names, problems = build_expected([p], repo_dir=repo_dir, kanban_dir=kanban_dir, run=run, environ=environ,
+                                     interpreters=found)
+    notes += [pr for pr in problems if pr not in notes]
+    row = {"provider": p["name"], "schedule": p["schedule"],
+           "tests": [e if isinstance(e, str) else e["test"] for e in names]}
+    if notes:
+        row["note"] = "; ".join(notes)
+    return row
+
+
+def load_plan(kanban_dir, release_id, repo_dir=None, now=None, *, run=subprocess.run, environ=None):
+    """-> the resume plan for `release_id`. Read-only. `run`/`environ` (XACA-2002) feed only the scheduled-provider
+    listing (its interpreter preflight and listCommand); tests pass fakes, callers keep the defaults."""
     from release_providers import load_providers, providers_for_stage
     from release_runner import build_expected
     path, board, rel = find_release(kanban_dir, release_id)
@@ -488,9 +528,7 @@ def load_plan(kanban_dir, release_id, repo_dir=None, now=None):
         if p.get("kind") == "manual":
             manual += [e if isinstance(e, str) else e["test"] for e in build_expected([p], repo_dir=None, kanban_dir=kanban_dir)[0]]
         elif p.get("schedule") and repo_dir:
-            names = build_expected([p], repo_dir=repo_dir, kanban_dir=kanban_dir)[0]
-            sched.append({"provider": p["name"], "schedule": p["schedule"],
-                          "tests": [e if isinstance(e, str) else e["test"] for e in names]})
+            sched.append(_scheduled_row(p, repo_dir, kanban_dir, run, environ))
     cr = None
     if cur == "GAMMA" and cr_on:   # XACA-1703: a deployed-prod CR still needs `kb-cr complete` before the promote
         import approval_providers as ap
