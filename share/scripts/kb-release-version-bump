@@ -195,26 +195,58 @@ fi
 
 # ---------------------------------------------------------------------------
 # Fetch release object from LCARS API
+#
+# XACA-2011: the body goes to a temp FILE and every consumer reads that file.
+# It used to be held in a shell variable and handed to python3 as an argv
+# string; a release with recorded test results (13 MB for REL-2026-Q4-072)
+# exceeds ARG_MAX (1 MiB on macOS), so the exec failed with E2BIG, its stderr
+# was discarded, and the tool printed a misleading "unexpected response".
+# Never pass the release body on a command line.
 # ---------------------------------------------------------------------------
 _LCARS_URL="http://localhost:${_LCARS_PORT}/api/releases/${RELEASE_ID}"
-_RELEASE_JSON=""
+_RELEASE_FILE=$(mktemp "${TMPDIR:-/tmp}/kb-release-version-bump.XXXXXX") || {
+    echo "ERROR: cannot create a temp file for the release body (TMPDIR=${TMPDIR:-/tmp})." >&2
+    exit 1
+}
+_ID_CHECK_ERR_FILE="${_RELEASE_FILE}.err"
+trap 'rm -f "$_RELEASE_FILE" "$_ID_CHECK_ERR_FILE"' EXIT
 
 if command -v curl >/dev/null 2>&1; then
-    _RELEASE_JSON=$(curl -sf --max-time 10 "$_LCARS_URL" 2>/dev/null) || true
+    curl -sf --max-time 10 -o "$_RELEASE_FILE" "$_LCARS_URL" 2>/dev/null || : >"$_RELEASE_FILE"
 fi
 
-if [ -z "$_RELEASE_JSON" ]; then
+if [ ! -s "$_RELEASE_FILE" ]; then
     echo "ERROR: cannot reach LCARS server at ${_LCARS_URL}" >&2
     echo "       Is LCARS running? Check: ps aux | grep server.py" >&2
     echo "       You can start it with: kb-lcars start" >&2
     exit 1
 fi
 
-# Validate it looks like a release object
-_RELEASE_ID_CHECK=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d.get('id',''))" "$_RELEASE_JSON" 2>/dev/null) || true
-if [ -z "$_RELEASE_ID_CHECK" ]; then
-    echo "ERROR: LCARS returned unexpected response for release '$RELEASE_ID'." >&2
-    echo "       Response: $(head -c 200 <<<"$_RELEASE_JSON")" >&2
+# Validate it looks like a release object. The checker names its own failure
+# on stderr (exec failure, invalid JSON, no id); report that cause instead of
+# discarding it.
+_ID_CHECK_RC=0
+_RELEASE_ID_CHECK=$(python3 - "$_RELEASE_FILE" 2>"$_ID_CHECK_ERR_FILE" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+except (ValueError, UnicodeDecodeError) as exc:
+    print(f"response is not valid JSON ({exc})", file=sys.stderr)
+    sys.exit(2)
+rid = data.get("id", "") if isinstance(data, dict) else ""
+if not rid:
+    kind = "object" if isinstance(data, dict) else type(data).__name__
+    print(f"response JSON {kind} has no 'id' field", file=sys.stderr)
+    sys.exit(3)
+print(rid)
+PYEOF
+) || _ID_CHECK_RC=$?
+if [ "$_ID_CHECK_RC" -ne 0 ] || [ -z "$_RELEASE_ID_CHECK" ]; then
+    _ID_CHECK_WHY=$(tail -n 5 "$_ID_CHECK_ERR_FILE" 2>/dev/null) || true
+    echo "ERROR: LCARS returned an unusable response for release '$RELEASE_ID' (id check exit ${_ID_CHECK_RC})." >&2
+    echo "       Cause: ${_ID_CHECK_WHY:-the id check printed no id and no error}" >&2
+    echo "       Response ($(wc -c <"$_RELEASE_FILE" | tr -d ' ') bytes), first 200: $(head -c 200 "$_RELEASE_FILE")" >&2
     exit 1
 fi
 
@@ -283,7 +315,8 @@ fi
 _EXIT_CODE=0
 
 # Iterate sources by index using python3 to avoid JSON-in-bash parsing issues
-python3 - "$_PATHS_PY_DIR" "$_WORKING_DIR" "$_RELEASE_JSON" "$_SOURCES_JSON" "$OPT_DRY_RUN" <<'PYEOF'
+# XACA-2011: the release body goes by FILE path (argv[3]), never by value.
+python3 - "$_PATHS_PY_DIR" "$_WORKING_DIR" "$_RELEASE_FILE" "$_SOURCES_JSON" "$OPT_DRY_RUN" <<'PYEOF'
 import json
 import os
 import re
@@ -292,11 +325,12 @@ from pathlib import Path
 
 py_dir       = sys.argv[1]
 working_dir  = Path(sys.argv[2])
-release_json = sys.argv[3]
+release_file = sys.argv[3]
 sources_json = sys.argv[4]
 dry_run      = sys.argv[5] == "1"
 
-release  = json.loads(release_json)
+with open(release_file, encoding="utf-8") as _release_fh:
+    release = json.load(_release_fh)
 sources  = json.loads(sources_json)
 
 # platformVersions is the dict holding declared target versions

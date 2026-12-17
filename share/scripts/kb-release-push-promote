@@ -326,11 +326,19 @@ fi
 # ---------------------------------------------------------------------------
 # Step 3 — Load active releases from LCARS API
 # ---------------------------------------------------------------------------
-_RELEASES_JSON=""
-_RELEASES_JSON=$(curl -sf --max-time 10 \
-    "${_LCARS_BASE}/api/releases?team=${_TEAM}&status=active" 2>/dev/null) || true
+# XACA-2011: the list holds FULL release objects, and one release with
+# recorded test results is 13 MB, past ARG_MAX (1 MiB on macOS). The body
+# goes to a temp FILE and is read from there; never pass it (or the array
+# parsed from it) to python3 on the command line.
+_RELEASES_FILE=$(mktemp "${TMPDIR:-/tmp}/kb-release-push-promote.XXXXXX") || {
+    echo "[kb-release-push-promote] ERROR: cannot create a temp file for the releases list." >&2
+    exit 1
+}
+trap 'rm -f "$_RELEASES_FILE"' EXIT
+curl -sf --max-time 10 -o "$_RELEASES_FILE" \
+    "${_LCARS_BASE}/api/releases?team=${_TEAM}&status=active" 2>/dev/null || : >"$_RELEASES_FILE"
 
-if [ -z "$_RELEASES_JSON" ]; then
+if [ ! -s "$_RELEASES_FILE" ]; then
     echo "[kb-release-push-promote] WARNING: LCARS not running at ${_LCARS_BASE}." >&2
     echo "  Release not promoted. Run: kb-release promote <id> [--to STAGE] when LCARS is running." >&2
     exit 0
@@ -348,24 +356,18 @@ _FLOW_JSON=$(curl -sf --max-time 10 \
 _TEAMCFG_JSON=$(curl -sf --max-time 10 \
     "${_LCARS_BASE}/api/team-config?team=${_TEAM}" 2>/dev/null) || _TEAMCFG_JSON=""
 
-# Parse releases array out of {"releases": [...]}
-_RELEASES_ARRAY=$(python3 -c "
+# Count the releases array inside {"releases": [...]} (read from the file).
+_RELEASES_COUNT=$(python3 - "$_RELEASES_FILE" 2>/dev/null <<'PYEOF'
 import json, sys
 try:
-    d = json.loads(sys.argv[1])
-    releases = d.get('releases', d if isinstance(d, list) else [])
-    print(json.dumps(releases))
-except Exception as e:
-    print('[]')
-" "$_RELEASES_JSON" 2>/dev/null) || _RELEASES_ARRAY="[]"
-
-_RELEASES_COUNT=$(python3 -c "
-import json, sys
-try:
-    print(len(json.loads(sys.argv[1])))
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+    releases = d.get('releases', []) if isinstance(d, dict) else []
+    print(len(releases) if isinstance(releases, list) else 0)
 except Exception:
     print(0)
-" "$_RELEASES_ARRAY" 2>/dev/null) || _RELEASES_COUNT=0
+PYEOF
+) || _RELEASES_COUNT=0
 
 if [ "$_RELEASES_COUNT" -eq 0 ]; then
     echo "[kb-release-push-promote] no active releases found for team '$_TEAM' — skipping auto-promotion."
@@ -383,7 +385,8 @@ fi
 # The Python step only resolves — the shell step calls the gate, bump, and
 # promote scripts. RELNOTES promotion is handled by the sourced lib function.
 
-_PROMOTE_PLAN=$(python3 - "$_PATHS_PY_DIR" "$_RELEASES_ARRAY" "$_BRANCH_MAP_VALUE" \
+# XACA-2011: argv[2] is the releases FILE path, never the JSON itself.
+_PROMOTE_PLAN=$(python3 - "$_PATHS_PY_DIR" "$_RELEASES_FILE" "$_BRANCH_MAP_VALUE" \
     "$OPT_PLATFORM" "$_FLOW_JSON" "$_TEAMCFG_JSON" <<'PYEOF'
 """
 Resolve promotion plan: for each (platform, target_env) pair, pick the right
@@ -407,7 +410,7 @@ import sys
 from pathlib import Path
 
 py_dir         = sys.argv[1]
-releases_json  = sys.argv[2]
+releases_file  = sys.argv[2]  # path to the GET /api/releases body (XACA-2011)
 branch_val_raw = sys.argv[3]  # raw JSON value from branch_env_map
 opt_platform   = sys.argv[4]  # may be empty
 flow_raw       = sys.argv[5] if len(sys.argv) > 5 else ""  # GET /api/release-config body; may be empty
@@ -502,7 +505,9 @@ def current_stage(r: dict, platform: str) -> str | None:
     return r["platforms"][platform].get("environment")
 
 try:
-    releases = json.loads(releases_json)
+    with open(releases_file, encoding="utf-8") as _releases_fh:
+        _releases_body = json.load(_releases_fh)
+    releases = _releases_body.get("releases", []) if isinstance(_releases_body, dict) else []
 except Exception as e:
     print(json.dumps({"action": "warn", "message": f"cannot parse releases JSON: {e}"}))
     sys.exit(0)

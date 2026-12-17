@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2011: kb-release-version-bump/push-promote pass release JSON by file, not argv (XACA-2011)
+- Tap files updated in this publish: `share/scripts/kb-release-push-promote`,`share/scripts/kb-release-version-bump`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1800: Resume plan lists scheduled python -m providers via the XACA-1800 preflight interpreter (XACA-2002)
 - XACA-2002: Resume plan lists scheduled python -m providers via the XACA-1800 preflight interpreter (XACA-2002)
 - Tap files updated in this publish: `share/kanban-hooks/release_resume.py`. Run `brew upgrade aiteamforge` to receive them.
