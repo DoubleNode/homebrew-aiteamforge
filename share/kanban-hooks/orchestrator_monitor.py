@@ -154,6 +154,11 @@ previous hash is read from the ledger, so `--once` polls and restarts behave the
 close; lane action=window_close_deferred {item, lane, pane, reason, tailHash} only when the item's reason or tail hash
 changed, so a busy pane is ledgered once, not every poll. A kill-window / capture-pane failure is a warning, never a verdict;
 the close step never changes which verdict is picked.
+FINAL CLOSE PASS (XACA-1998): the ALL_DONE poll is the last write poll, so a window it deferred as `unconfirmed` (every guard
+passed, quiet tail seen once) would never get its second sighting. Just before close_run, ALL_DONE (never WAVE0_DONE, never
+read_only) waits FINAL_CLOSE_WAIT (10s, ctx.sleep, once per poll and only when such a window exists), re-captures each of those
+panes and closes it when pane_idle confirms the tail is unchanged with no busy/dialog marker (ledger window_closed final:true);
+otherwise it is kept (window_close_deferred final:true with the new reason). A busy/dialog deferral is not re-checked.
 PANE PROBE (XACA-1990; `watch` only: Ctx(pane_probe=True), which the CLI sets for watch; status / resume / programmatic
 callers never probe; never a Wave 0 run). READ-ONLY: it types nothing, kills nothing and writes nothing. Per poll, for each
 item whose derived state is in PROBE_STATES and did NOT change this poll into anything but STALLED (such a transition is
@@ -263,6 +268,7 @@ PRE_RUNNING = ("QUEUED", "DISPATCHING", "UNKNOWN")
 
 TMUX_FORMAT = "#{session_name}\t#{window_name}\t#{pane_current_command}\t#{pane_id}\t#{pane_pid}"   # id 1875, pid 1990
 _PANE_ID_RE = re.compile(r"^%[0-9]+$")
+FINAL_CLOSE_WAIT = 10             # XACA-1998: seconds the ALL_DONE final close pass waits before its second capture
 CAPTURE_LINES = 15                 # XACA-1875: capture-pane -S -15, the tail pane_idle compares between polls
 # XACA-1990: the probe reads only items in these derived states (a worker that can sit at a dialog or a hung command)
 PROBE_STATES = ("DISPATCHING", "RUNNING", "STALLED", "IN_REVIEW", "MERGED_PENDING_DONE")
@@ -1994,11 +2000,14 @@ def _last_lane_event(events, iid, action):
 
 def _close_finished_windows(ctx, kdir, run, orch, states, g, events, board, lines):
     """XACA-1875 (see WINDOW CLOSE in the module docstring). Closes each finished item's own, idle lane window; every
-    guard that fails keeps the window. Never raises for a tmux or ledger problem and never touches the verdict."""
+    guard that fails keeps the window. Never raises for a tmux or ledger problem and never touches the verdict.
+    -> the windows deferred as `unconfirmed` this poll (every other guard passed and the tail was quiet, seen once), as
+    [{item, lane, pane, window, tailHash}] for the ALL_DONE final close pass (XACA-1998)."""
+    unconfirmed = []
     rows = g.get("pane_rows")
     team = g.get("team")
     if rows is None or not team:
-        return
+        return unconfirmed
     backlog = {i.get("id"): i for i in (board or {}).get("backlog") or [] if isinstance(i, dict)}
     wins = {w.get("id"): w for w in (board or {}).get("activeWindows") or [] if isinstance(w, dict)}
     for iid in sorted(states):
@@ -2049,6 +2058,8 @@ def _close_finished_windows(ctx, kdir, run, orch, states, g, events, board, line
                 except ro.LedgerError as exc:
                     ctx.warn("window close: cannot ledger the deferral of %s (%s)" % (target, exc))
             lines.append("window close: %s deferred (%s)" % (target, why))
+            if why == "unconfirmed":
+                unconfirmed.append({"item": iid, "lane": lane, "pane": want, "window": target, "tailHash": h})
             continue
         try:
             ctx.tmux_kill(want)
@@ -2061,6 +2072,46 @@ def _close_finished_windows(ctx, kdir, run, orch, states, g, events, board, line
         except ro.LedgerError as exc:
             ctx.warn("window close: %s closed but the ledger append failed (%s)" % (target, exc))
         lines.append("window close: %s closed (pane %s, item %s)" % (target, want, states[iid]["state"]))
+    return unconfirmed
+
+
+def _final_close_pass(ctx, kdir, run, deferred, now, lines):
+    """XACA-1998 (see WINDOW CLOSE in the module docstring). On the ALL_DONE poll, before close_run: no later poll will
+    give a window deferred `unconfirmed` its second sighting, so wait FINAL_CLOSE_WAIT once (ctx.sleep), re-capture each
+    such pane and close it only if pane_idle confirms it against the hash recorded this poll. Every guard but (e) already
+    passed this poll. A pane that is not idle is kept (ledgered window_close_deferred final:true); a capture, kill or
+    ledger failure is a warning. Never raises and never touches the verdict."""
+    if not deferred:
+        return
+    ctx.sleep(FINAL_CLOSE_WAIT)
+    for d in deferred:
+        target, pane = d["window"], d["pane"]
+        try:
+            tail = ctx.tmux_capture(pane)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable pane is "not idle", never a crash
+            ctx.warn("final close pass: cannot capture %s (%s); kept" % (pane, one_line(exc)[:200]))
+            tail = None
+        idle, why = ostate.pane_idle(tail, d["tailHash"])
+        if not idle:
+            try:
+                ro.ledger_append(kdir, run, ro.KIND_LANE, now=now, item=d["item"], lane=d["lane"], pane=pane,
+                                 action="window_close_deferred", reason=why, final=True,
+                                 tailHash=ostate.tail_hash(tail) if tail is not None else None, window=target)
+            except ro.LedgerError as exc:
+                ctx.warn("final close pass: cannot ledger the deferral of %s (%s)" % (target, exc))
+            lines.append("window close: %s kept by the final close pass (%s)" % (target, why))
+            continue
+        try:
+            ctx.tmux_kill(pane)
+        except Exception as exc:  # noqa: BLE001 -- a failed kill is a warning, never a verdict
+            ctx.warn("final close pass: kill-window %s (%s) failed: %s" % (target, pane, one_line(exc)[:200]))
+            continue
+        try:
+            ro.ledger_append(kdir, run, ro.KIND_LANE, now=now, item=d["item"], lane=d["lane"], pane=pane,
+                             action="window_closed", final=True, window=target)
+        except ro.LedgerError as exc:
+            ctx.warn("final close pass: %s closed but the ledger append failed (%s)" % (target, exc))
+        lines.append("window close: %s closed by the final close pass (pane %s, item %s)" % (target, pane, d["item"]))
 
 
 def derive(ctx, orch, run, g, events, board, kdir):
@@ -2085,7 +2136,7 @@ def reconcile(ctx, read_only):
     g = gather(ctx, rel, board, board_file, run, orch, events)
     wave0 = ow0.is_wave0(orch)
     states = derive(ctx, orch, run, g, events, board, kdir)
-    lines, changes = [], []
+    lines, changes, unconfirmed = [], [], []
     for iid, srow in sorted(orch["items"].items()):
         cur = ow0.summary_state(states[iid]["state"])
         if (srow or {}).get("state") != cur:
@@ -2102,9 +2153,9 @@ def reconcile(ctx, read_only):
     if not read_only and _sync_lanes(ctx, board_file, kdir, run, orch, states, g["now"], lines, wave0, board=board):
         board_file, kdir, board, rel, run, orch = _summary_after(ctx)
     if not read_only and not wave0:        # XACA-1875: a planning lane never finishes its item, so it is never closed here
-        _close_finished_windows(ctx, kdir, run, orch, states, g, events, board, lines)
+        unconfirmed = _close_finished_windows(ctx, kdir, run, orch, states, g, events, board, lines)
     return {"board_file": board_file, "kdir": kdir, "board": board, "rel": rel, "run": run, "orch": orch, "events": events,
-            "g": g, "states": states, "lines": lines, "changes": changes}
+            "g": g, "states": states, "lines": lines, "changes": changes, "unconfirmed": unconfirmed}
 
 
 def _poll(ctx, once, read_only):
@@ -2205,6 +2256,8 @@ def _poll(ctx, once, read_only):
                     send_token_summary(ctx, kdir, orch, run, final, lines)
                 except (ro.LedgerError, OSError, ValueError, KeyError, TypeError) as exc:
                     ctx.warn("final token summary failed: %s" % one_line(exc))
+            if top["verdict"] == "ALL_DONE":      # XACA-1998: the last finished windows get their second sighting here
+                _final_close_pass(ctx, kdir, run, r["unconfirmed"], g["now"], lines)
             outcome = "wave0" if wave0 else "complete"
             ro.close_run(board_file, kdir, ctx.release_id, run, outcome=outcome, detail=top["detail"], now=g["now"])
             lines.append("run %s closed (%s)" % (run, outcome))

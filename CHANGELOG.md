@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1998: Orchestrator closes the last finished lane windows at ALL_DONE (XACA-1998)
+- Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2108 activity-log placeholder never truncates (concurrent first writers keep every entry)
 - Tap files updated in this publish: `share/kanban-hooks/kanban_utils.py`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 
