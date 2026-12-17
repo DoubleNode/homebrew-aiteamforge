@@ -5516,9 +5516,16 @@ _kb_log_activity() {
             exit 0
         }
 
-        # jq filter: create file on first write, otherwise append entry
+        # jq filter: create file on first write, otherwise append entry.
+        # XACA-2108: run under `jq -n` and read the file with `[inputs]` so an
+        # EMPTY activity file (a concurrent first writer created the
+        # placeholder below but has not written to it -- or never will) is
+        # treated as "no file yet" instead of producing no output, which the
+        # atomic-write primitive's -s guard would reject, losing the entry.
+        # Malformed non-empty JSON still makes jq fail, so it is never
+        # overwritten.
         printf '%s' '
-            . as $existing |
+            ([inputs] | .[0]) as $existing |
             if ($existing | type) == "object" and ($existing | has("entries")) then
                 $existing
                 | .entries += [$new_entry]
@@ -5555,9 +5562,16 @@ _kb_log_activity() {
             exit 0
         }
 
-        # --- Ensure activity file exists with valid JSON before locking ---
+        # --- Ensure activity file exists before locking ---
+        # XACA-2108: this runs OUTSIDE the flock, so it must never truncate.
+        # The old `printf '{}' >` did: writer B saw the file missing, writer A
+        # then created it and appended its entry under the lock, and B's
+        # truncating write wiped A's entry. `: >>` opens O_APPEND|O_CREAT
+        # (no O_TRUNC), so it only ever creates an EMPTY file and leaves an
+        # existing one byte-for-byte intact; the filter above reads an empty
+        # file as "no entries yet".
         if [[ ! -f "$activity_file" ]]; then
-            printf '{}' > "$activity_file" 2>/dev/null
+            : >> "$activity_file" 2>/dev/null
         fi
         touch "$lock_file" 2>/dev/null
 
@@ -5575,7 +5589,7 @@ _kb_log_activity() {
         # explicit warning on the next line is ever surfaced.
         _kb_jq_atomic_write "$lock_file" "$tmp_file" "$activity_file" \
             "_kb_log_activity: write failed" \
-            jq --argjson new_entry "$entry" --arg ts "$timestamp" --arg item_id "$parent_item_id" \
+            jq -n --argjson new_entry "$entry" --arg ts "$timestamp" --arg item_id "$parent_item_id" \
             -f "$filter_file" "$activity_file" \
             2>/dev/null || \
             echo "Warning: _kb_log_activity: flock write failed for '$activity_file'" >&2

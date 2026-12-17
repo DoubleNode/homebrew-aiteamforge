@@ -692,10 +692,32 @@ def log_activity(
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
                 # Load or initialise the activity document.
+                # XACA-2108: the shell writer (_kb_log_activity) creates its
+                # placeholder as an EMPTY file outside the lock (it used to be
+                # "{}"). Treat an empty/whitespace file, or a JSON object with
+                # no "entries" list, as "no entries yet" -- the same rule as the
+                # shell writer's jq filter -- instead of dropping this entry on a
+                # JSONDecodeError/KeyError. Malformed non-empty JSON still raises
+                # (fail closed: the file is never overwritten).
+                # Parity with jq's `.entries += [$e]` (test advisory): an object
+                # whose "entries" is null keeps its other fields and starts the
+                # list; any other non-list "entries" raises, like jq's type error.
+                doc = None
                 if os.path.exists(activity_file):
                     with open(activity_file, "r") as f:
-                        doc = json.load(f)
-                else:
+                        raw = f.read()
+                    if raw.strip():
+                        loaded = json.loads(raw)
+                        if isinstance(loaded, dict) and "entries" in loaded:
+                            if loaded["entries"] is None:
+                                loaded["entries"] = []
+                            if not isinstance(loaded["entries"], list):
+                                raise ValueError(
+                                    f"activity file {activity_file!r} has non-list 'entries'; "
+                                    "refusing to overwrite"
+                                )
+                            doc = loaded
+                if doc is None:
                     doc = {
                         "entries": [],
                         "itemId": parent_id,

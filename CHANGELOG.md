@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2108 activity-log placeholder never truncates (concurrent first writers keep every entry)
+- Tap files updated in this publish: `share/kanban-hooks/kanban_utils.py`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.38] - 2026-12-14
 
