@@ -10,6 +10,7 @@ set -eo pipefail
 # __pycache__/*.pyc INTO the Cellar, and launchd WatchPaths on the Cellar dir is
 # recursive, so that write fired com.aiteamforge.cellar-watch: a full working-dir
 # refresh caused by a health check. Exported so every child python inherits it.
+# A python run with -I or -E IGNORES this variable: such a launch must pass -B.
 export PYTHONDONTWRITEBYTECODE=1
 
 # Get framework location
@@ -2488,7 +2489,11 @@ check_release_test_python() {
   fi
 
   local out="" rc=0
-  out=$(printf '%s' "$pairs" | "$py" -I -c "$_RTP_PROBE_PY" "$hooks" 2>&1) || rc=$?
+  # XACA-1934: -B as well as -I. -I implies -E, which ignores the exported
+  # PYTHONDONTWRITEBYTECODE, and this probe imports release_* modules from the
+  # keg's share/kanban-hooks, so without -B it writes __pycache__ into the
+  # recursively-watched Cellar and fires cellar-watch.
+  out=$(printf '%s' "$pairs" | "$py" -I -B -c "$_RTP_PROBE_PY" "$hooks" 2>&1) || rc=$?
 
   local level msg seen=0 last=""
   while IFS=$'\t' read -r level msg; do
