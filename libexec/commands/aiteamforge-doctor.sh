@@ -2316,6 +2316,7 @@ check_lcars_python_runtime() {
 # stdout: "<pass|warn|info>\t<message>" lines. Any crash becomes a warn line, so
 # a broken probe can never read as a pass.
 _RTP_PROBE_PY=$(cat <<'PY'
+import json
 import os
 import shlex
 import sys
@@ -2331,8 +2332,8 @@ try:
     import release_providers as rp
     import release_runner as rr
 
-    seen_dirs, seen = set(), set()
-    configs = probed = 0
+    seen_dirs, seen, team_dirs = set(), set(), {}
+    configs = probed = invalid = 0
     for line in sys.stdin:
         team, _sep, kdir = line.rstrip("\n").partition("\t")
         if not kdir:
@@ -2352,16 +2353,37 @@ try:
             if isinstance(detail, list):
                 detail = " ".join(str(d) for d in detail)
             emit("warn", "%s: release tests cannot run, test-providers.json is invalid: %s" % (team, detail))
+            invalid += 1
             continue
         repo = os.path.dirname(kdir)   # the team repo: where `kb-release test --repo-dir .` runs
-        for stage in sorted(doc.get("stages") or {}):
+        # The same team label can reach two kanban dirs (registry vs configured
+        # resolver); name the dir then, so two lines are never indistinguishable.
+        team_dirs.setdefault(team, []).append(kdir)
+        who = team if len(team_dirs[team]) == 1 else "%s (%s)" % (team, kdir)
+        stages = sorted(doc.get("stages") or {})
+        per_name = {}
+        for stage in stages:
+            for p in rp.providers_for_stage(doc, stage):
+                per_name.setdefault(p.get("name"), set()).add(stage)
+        for stage in stages:
             for p in rp.providers_for_stage(doc, stage):
                 name = p.get("name")
-                if p.get("kind") == "manual" or (team, name) in seen:
+                if p.get("kind") == "manual":
                     continue
-                seen.add((team, name))
+                # A name is unique only within one stage of one file: label the
+                # stage when the name repeats, so a WARN says which stage refuses.
+                tag = name if len(per_name.get(name, ())) < 2 else "%s [%s]" % (name, stage)
                 for field, key in (("listCommand", rr.LIST_KEY % name), ("command", name)):
-                    label = name if field == "command" else "%s (listCommand)" % name
+                    # XACA-2001 review: dedupe on what resolve_interpreter depends on
+                    # (dir + the field's command + requires/cwd/env), never on the
+                    # label, or a differing same-name provider is silently skipped.
+                    deps = ("listCommand", "cwd", "env") if field == "listCommand" \
+                        else ("command", "requires", "cwd", "env")
+                    ident = (kdir, field, json.dumps({k: p.get(k) for k in deps}, sort_keys=True, default=str))
+                    if ident in seen:
+                        continue
+                    seen.add(ident)
+                    label = tag if field == "command" else "%s (listCommand)" % tag
                     res = rr.resolve_interpreter(p, repo_dir=repo, field=field)
                     if res is None:
                         try:
@@ -2369,16 +2391,17 @@ try:
                         except ValueError:
                             shaped = None
                         if shaped is not None:
-                            emit("info", "%s/%s: not probed (a secret or the cwd is unavailable here)" % (team, label))
+                            emit("info", "%s/%s: not probed (a secret or the cwd is unavailable here)" % (who, label))
                         continue
                     probed += 1
                     if res["interpreter"]:
-                        emit("pass", "%s/%s: %s imports %s" % (team, label, res["interpreter"], ", ".join(res["modules"])))
+                        emit("pass", "%s/%s: %s imports %s" % (who, label, res["interpreter"], ", ".join(res["modules"])))
                     else:
-                        emit("warn", "%s: kb-release test would refuse: %s" % (team, rr._preflight_message(key, res)))
+                        emit("warn", "%s%s: kb-release test would refuse: %s" % (
+                            who, "" if tag == name else " [%s]" % stage, rr._preflight_message(key, res)))
     if not configs:
         emit("info", "no team on this machine has a config/test-providers.json; nothing to check")
-    elif not probed:
+    elif not probed and not invalid:
         emit("info", "no '<python> -m <module>' release-test provider is configured; nothing to check")
 except Exception as e:   # noqa: BLE001  never let a crashed probe pass silently
     emit("warn", "release-test python probe crashed: %s: %s" % (type(e).__name__, e))
