@@ -11,7 +11,8 @@ stages disabled. Never DEV->QA, never into DEV or GAMMA, never from CR. A non-CR
 Loop (rule 4): plan -> run the stage's missing automated tests -> re-plan -> when the stage passed, dry-run the promote
 (the server reports the gate's reasons; in report mode a refusal would still proceed, so ANY blocking reason stops
 the chain here) -> promote -> the next iteration runs the new stage's providers. Stops, with a named reason:
-  stage-failed (6) | manual-needs-lead (5) | gate-refused (3) | tests-refused (3) | stage-sha-missing (7) |
+  stage-failed (6) | manual-needs-lead (5) | gate-refused (3) | tests-refused (3) | malformed-record (3) |
+  stage-sha-missing (7) |
   no-progress (1) | transport/provider error (1) |
   gamma-ready, cr-entered, human-gate, not-auto-source, dry-run (0: nothing wrong, the lead's move).
 """
@@ -90,6 +91,9 @@ def run_chain(release_id, *, get_plan, run_tests, promote, dry_run=False, max_st
         if row in ("cancelled", "closed"):
             # XACA-1642-014: a cancelled or archived/retired release is never chained (the plan names the next move).
             return end("release-not-open", RC_REFUSED, plan)
+        if row == "malformed-record":
+            # XACA-2004: the plan named a stage field the gate cannot read; nothing is run or promoted until it is fixed.
+            return end("malformed-record", RC_REFUSED, plan, "%s %s" % (plan["headline"], "; ".join(plan["lines"])))
         if cur not in release_resume.AUTO_SOURCES and not (cur == "CR" and steps):
             return end("not-auto-source" if cur != "CR" else "human-gate", RC_OK, plan,
                        "stage %s is not an auto-promote source; the chain only runs QA/ALPHA/BETA (spec 3.3)" % cur)

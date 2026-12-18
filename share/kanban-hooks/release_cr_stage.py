@@ -683,7 +683,8 @@ class CrStage:
         state = (cr or {}).get("crState")
         has_log = get_wiki_handle(rel, "testing-log") is not None
         notified = bool(cr) and (self._has_receipt(cr) or bool(cr.get("noticeOverride")))
-        sha = (rel.get("stageSha") or {}).get("CR")
+        _ss = rel.get("stageSha")   # XACA-2004: shape-safe status read
+        sha = _ss.get("CR") if isinstance(_ss, dict) else None
         approved = bool(((cr or {}).get("timestamps") or {}).get("cr_draft_approved_at"))
         pub = state in _AT_LEAST_PUBLISHED
         done = {"cr": bool(cr) and bool(sha), "draft": pub, "approval": pub or approved,
@@ -710,6 +711,14 @@ class CrStage:
                                RC_REFUSED)
         return open_crs[0] if open_crs else None
 
+    @staticmethod
+    def _refuse_malformed(rel) -> None:
+        # XACA-2004: a stage record the gate cannot read is named and refused, never read as "unrecorded".
+        shape = release_gate.record_shape_problems(rel)
+        if shape:
+            raise CrStageError("release has a malformed record (%s); repair it before recording stageSha.CR"
+                               % "; ".join(shape), RC_REFUSED)
+
     def _step_cr(self, only: bool = False) -> Tuple[str, str]:
         board, rel, _ = self._load()
         cs = (board.get("teamConfig") or {}).get("crSupport")
@@ -719,6 +728,7 @@ class CrStage:
         if stage != "CR":
             raise CrStageError("release %s is at stage %s; the CR stage runs only while it is in CR" % (self.rel_id, stage),
                                RC_REFUSED)
+        self._refuse_malformed(rel)   # XACA-2004-016: before ANY side effect (no CR is created or linked over it)
         facts = self._facts(board, rel, None)
         gaps = rcf.missing_cr_title_inputs(facts)
         cr = self._open_cr(board, rel)
@@ -763,7 +773,8 @@ class CrStage:
         # stageSha.CR (the SHA the CR describes; the CR exit gate reads this field)
         board, rel, _ = self._load()
         head = self.tools.branch_head(rel)
-        cur = (rel.get("stageSha") or {}).get("CR")
+        self._refuse_malformed(rel)   # XACA-2004: re-read under the reload; never record stageSha.CR over a malformed field
+        cur = rel["stageSha"].get("CR") if isinstance(rel.get("stageSha"), dict) else None
         if cur:
             if not head:
                 raise CrStageError("cannot resolve release branch HEAD to verify stageSha.CR (%s); refusing to guess"

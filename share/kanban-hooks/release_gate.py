@@ -245,7 +245,7 @@ def current_stage(release):
     st = release.get("stage")
     if st in STAGES:
         return st
-    entered = [s for s, r in (release.get("stages") or {}).items()
+    entered = [s for s, r in _stages_map(release).items()
                if s in STAGES and isinstance(r, dict) and r.get("enteredAt")]
     if entered:
         return max(entered, key=STAGES.index)
@@ -276,9 +276,29 @@ def _norm_expected(expected):
     return out
 
 
+def _stages_map(release):
+    """release.stages when it is an object, else {} (XACA-2004: a str/list never reaches .get/.items)."""
+    v = release.get("stages") if isinstance(release, dict) else None
+    return v if isinstance(v, dict) else {}
+
+
+def _stage_rec(release, stage):
+    """release.stages[stage] when it is an object, else {} (XACA-2004: stages.QA = '2026-01-01' reads as absent here;
+    record_shape_problems is what names it)."""
+    v = _stages_map(release).get(stage)
+    return v if isinstance(v, dict) else {}
+
+
 def _graded_sha(release, stage):
-    return (release.get("stageSha") or {}).get(stage) or \
-        ((release.get("stages") or {}).get(stage) or {}).get("sha")
+    """stageSha[stage], else stages[stage].sha; None when neither holds a non-blank string. XACA-2004: never raises on
+    a malformed record (a str/list stageSha or stages, a non-dict stages.<S>, a non-str SHA value) -- it reads such a
+    field as absent. Callers that must not mistake a malformed record for an unrecorded SHA check
+    record_shape_problems(release) first; resume_plan, evaluate and the server's waiver/tests writers do."""
+    ss = release.get("stageSha") if isinstance(release, dict) else None
+    for v in ((ss.get(stage) if isinstance(ss, dict) else None), _stage_rec(release, stage).get("sha")):
+        if isinstance(v, str) and v:
+            return v
+    return None
 
 
 graded_sha = _graded_sha  # public alias: the server stamps waivers with the same SHA the gate grades
@@ -827,6 +847,65 @@ CLOSED_RELEASE_STATUSES = ("archived", "retired")
 RETIRE_STATUSES = ("active", "in_progress", "planned", "cancelled")  # XACA-1642-018/019: the open statuses retire accepts
 
 
+def _json_kind(v):
+    """XACA-2004-019: the JSON name of a value's type, so a shape reason uses the same vocabulary as the repair hint
+    for someone editing the JSON record ("a string", not "str"). bool is checked before the number types."""
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "a boolean"
+    if isinstance(v, (int, float)):
+        return "a number"
+    if isinstance(v, str):
+        return "a string"
+    if isinstance(v, (list, tuple)):
+        return "an array"
+    if isinstance(v, dict):
+        return "an object"
+    return "a %s value" % type(v).__name__
+
+
+def record_shape_problems(release, *, unknown_keys=False, sha_values=True):
+    """XACA-2004: one named reason per stage-record field that is not the canonical shape ([] = canonical). Covers
+    what the gate's SHA/stage readers walk: release.stages and release.stageSha must be objects (or absent), and each
+    stages.<STAGE> entry an object (or null). current_stage() skips a non-dict entry, so a recorded QA/PROD entry would
+    otherwise be invisible. `sha_values` also names a stageSha.<STAGE> / stages.<STAGE>.sha that is set but is not a
+    non-blank string (graded_sha reads it as absent). `unknown_keys` names stages keys that are not stages (retire
+    only: it is an archival action and fails closed on anything unrecognised). Extracted from _retire_shape_unmet
+    (XACA-1642-018/019); every shape reason names the JSON kind (_json_kind). Never raises."""
+    reasons = []
+    if not isinstance(release, dict):
+        return ["release record has an unrecognised shape (%s)" % _json_kind(release)]
+    for key in ("stages", "stageSha"):
+        v = release.get(key)
+        if v is not None and not isinstance(v, dict):
+            reasons.append("release %s has an unrecognised shape (%s)" % (key, _json_kind(v)))
+    stages = release.get("stages")
+    if isinstance(stages, dict):
+        if unknown_keys:
+            unknown = sorted(str(k) for k in stages if k not in STAGES)
+            if unknown:
+                reasons.append("release stages has unknown stage key(s): %s" % ", ".join(unknown))
+        for k in sorted((k for k in stages if k in STAGES), key=STAGES.index):
+            if stages[k] is not None and not isinstance(stages[k], dict):
+                # current_stage() skips a non-dict entry, so a recorded QA/PROD entry would otherwise be invisible.
+                reasons.append("release stages.%s has an unrecognised shape (%s)" % (k, _json_kind(stages[k])))
+            elif sha_values and isinstance(stages[k], dict) and not _sha_value_ok(stages[k].get("sha")):
+                reasons.append("release stages.%s.sha has an unrecognised shape (%s)"
+                               % (k, _json_kind(stages[k].get("sha"))))
+    ss = release.get("stageSha")
+    if sha_values and isinstance(ss, dict):
+        for k in sorted((k for k in ss if k in STAGES), key=STAGES.index):
+            if not _sha_value_ok(ss[k]):
+                reasons.append("release stageSha.%s has an unrecognised shape (%s)" % (k, _json_kind(ss[k])))
+    return reasons
+
+
+def _sha_value_ok(v):
+    """An unset SHA (None or '') or a string. Anything else is a malformed value graded_sha would silently skip."""
+    return v is None or isinstance(v, str)
+
+
 def _retire_shape_unmet(release, items):
     """XACA-1642-018/019: retire is an archival action, so an unrecognised shape is NOT eligible (fail closed).
     The value checks in retire_unmet read only canonical shapes; a mistyped field (stageSha as a str/list, branch as
@@ -837,31 +916,19 @@ def _retire_shape_unmet(release, items):
         reasons.append("release status %r is not one retire recognises (%s)" % (status, ", ".join(RETIRE_STATUSES)))
     br = release.get("branch")
     if br is not None and not isinstance(br, str):
-        reasons.append("release branch has an unrecognised shape (%s)" % type(br).__name__)
+        reasons.append("release branch has an unrecognised shape (%s)" % _json_kind(br))
     st = release.get("stage")
     if st is not None and st not in STAGES:
         reasons.append("release stage %r is not a known stage" % (st,))
-    for key in ("stages", "stageSha"):
-        v = release.get(key)
-        if v is not None and not isinstance(v, dict):
-            reasons.append("release %s has an unrecognised shape (%s)" % (key, type(v).__name__))
-    stages = release.get("stages")
-    if isinstance(stages, dict):
-        unknown = sorted(str(k) for k in stages if k not in STAGES)
-        if unknown:
-            reasons.append("release stages has unknown stage key(s): %s" % ", ".join(unknown))
-        for k in sorted((k for k in stages if k in STAGES), key=STAGES.index):
-            if stages[k] is not None and not isinstance(stages[k], dict):
-                # current_stage() skips a non-dict entry, so a recorded QA/PROD entry would otherwise be invisible.
-                reasons.append("release stages.%s has an unrecognised shape (%s)" % (k, type(stages[k]).__name__))
+    reasons += record_shape_problems(release, unknown_keys=True, sha_values=False)
     plats = release.get("platforms")
     if plats is not None and not isinstance(plats, dict):
-        reasons.append("release platforms has an unrecognised shape (%s)" % type(plats).__name__)
+        reasons.append("release platforms has an unrecognised shape (%s)" % _json_kind(plats))
     elif isinstance(plats, dict):
         for pname in sorted(plats, key=str):
             pv = plats[pname]
             if not isinstance(pv, dict):
-                reasons.append("platform %s has an unrecognised shape (%s)" % (pname, type(pv).__name__))
+                reasons.append("platform %s has an unrecognised shape (%s)" % (pname, _json_kind(pv)))
             elif pv.get("environment") is not None and pv.get("environment") not in STAGES:
                 reasons.append("platform %s environment %r is not a known stage" % (pname, pv.get("environment")))
     bad_items = [it for it in (items or []) if not isinstance(it, dict)]
@@ -1091,7 +1158,7 @@ def _exit_conditions(release, cur, cr_on, ctx):
                      "is not promoted: finish `kb-release gamma-fail` (regress to DEV) and ship the fix under a new CR"
                      % (gfm.get("summary") or "no summary"))
     if cur in TEST_STAGES:
-        rec = (release.get("stages") or {}).get(cur) or {}
+        rec = _stage_rec(release, cur)
         expected = rec.get("expected")
         if not _norm_expected(expected):
             if rec.get("intentionallyEmpty") is not True:
@@ -1112,6 +1179,10 @@ def evaluate(release, target_stage, flow_config, *, cr_support_enabled, actor=No
     order = enabled_stages(flow_config, cr_support_enabled=cr_support_enabled)
     cur = current_stage(release)
     nxt = None
+    for why in record_shape_problems(release):
+        # XACA-2004: a malformed stage record cannot be graded (graded_sha reads the field as absent), so the promote
+        # is refused by naming the field rather than crashing or grading against a SHA it could not read.
+        reasons.append("malformed record: %s" % why)
     if release.get("status") == STATUS_RELEASED:
         reasons.append("release is already released (terminal status); it cannot be promoted")
     if cur == "PROD":
@@ -1160,7 +1231,7 @@ def evaluate(release, target_stage, flow_config, *, cr_support_enabled, actor=No
             if _gap:
                 reasons.append("PROD: %s; run `kb-release close-out %s` (kb-run resumes it)" % (_gap, release.get("id") or "<REL-ID>"),
                                CODE_CLOSEOUT_INCOMPLETE, {"releaseId": release.get("id")})
-    rec = (release.get("stages") or {}).get(cur) or {}
+    rec = _stage_rec(release, cur)
     status = derive_stage_status(dict(rec, sha=_graded_sha(release, cur)), release.get("tests"), rec.get("expected"), cur) \
         if cur in TEST_STAGES else None
     return {"allowed": not reasons.blocking(), "reasons": list(reasons), "reasonCodes": list(reasons.codes),
@@ -1178,6 +1249,9 @@ def evaluate_regress(release, target_stage, flow_config, reason, *, cr_support_e
         reasons.append("release is already released (terminal status); it cannot be regressed")
     if not str(reason or "").strip():
         reasons.append("regress requires a non-empty reason")
+    # XACA-2004 (PR #1524 [Test] advisory): the regress/plan writer rebuilds stages; it must never replace a malformed
+    # stageSha/stages without naming it. The server re-asserts these after its XACA-0729 reconcile heal.
+    reasons.extend("malformed record: %s" % why for why in record_shape_problems(release))
     if target_stage not in STAGES:
         reasons.append("unknown target stage '%s'" % target_stage)
     elif STAGES.index(target_stage) >= STAGES.index(cur):

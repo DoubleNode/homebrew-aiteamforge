@@ -771,7 +771,11 @@ def run_stage(release, stage, providers, *, repo_dir, kanban_dir, env_label_defa
     tree or HEAD mismatch, and PreflightError (XACA-1800) when a provider's interpreter cannot import its modules. `verify` is injectable for tests; `run` is used for providers.
     """
     check_gamma(stage, providers)
-    sha = (release.get("stageSha") or {}).get(stage)
+    import release_gate as _rg  # noqa: PLC0415 -- XACA-2004: name a malformed record, never read it as "no stageSha"
+    shape = _rg.record_shape_problems(release)
+    if shape:
+        raise RunnerError("release has a malformed record (%s); nothing to verify or run against" % "; ".join(shape))
+    sha = release["stageSha"].get(stage) if isinstance(release.get("stageSha"), dict) else None
     if not sha:
         raise RunnerError("release has no stageSha.%s; nothing to verify or run against" % stage)
     verify(repo_dir, sha)

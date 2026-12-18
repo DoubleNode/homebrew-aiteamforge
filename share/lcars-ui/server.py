@@ -11007,7 +11007,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         eff = summary.get('to')
         if eff and eff != to:   # restarted EARLIER than the regress target: move the legacy mirror too
             self._apply_stage_move(release, data, to, eff, now, 'regress', cr_on)
-        srec = (release.get('stages') or {}).get(eff)
+        _stages = release.get('stages')   # XACA-2004: shape-safe read (a str/list stages never reaches .get)
+        srec = _stages.get(eff) if isinstance(_stages, dict) else None
         if isinstance(srec, dict):
             srec['status'] = 'pending'
         return None, summary.get('sha')
@@ -11343,6 +11344,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                         or _release_gate.CODE_PRODUCTION_NOT_IN_BUILD in reasons.codes   # XACA-1705: never tag/promote a build lacking production
                         or _release_gate.CODE_VERSION_SOURCE_MISMATCH in reasons.codes   # XACA-1736: never tag a build whose version file disagrees
                         or release.get('status') == _release_gate.STATUS_RELEASED   # XACA-1726-002: terminal
+                        or bool(_release_gate.record_shape_problems(release))   # XACA-2004: never stamp over a malformed stageSha/stages
                         or crsupport_malformed)
                 # XACA-1375: the informational CR_SUPPORT_DISABLED reason (release stranded at CR)
                 # never blocks: promote OUT of CR stays allowed in enforce mode too.
@@ -11593,6 +11595,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     # XACA-1884: a PLANNED release still carrying a branch (stranded by a demote before the fix)
                     # is healed the same way, so `kb-release plan` can clear it (_clear_branch_on_planned below).
                     reasons = []
+            for _why in _release_gate.record_shape_problems(release):
+                # XACA-2004: the reconcile heal above clears reasons; a malformed stageSha/stages is never healed by
+                # replacing it, so its refusal is re-asserted here (evaluate_regress already names it otherwise).
+                if "malformed record: %s" % _why not in reasons:
+                    reasons.append("malformed record: %s" % _why)
             co_archived = False
             if not reasons and release.get('closeOut') is not None:
                 # XACA-1353-014: a backward move abandons the build the close-out belongs to. Archive the live
@@ -11729,6 +11736,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 if stage != cur:
                     reasons.append("stage %s is not the current stage (%s); only the current stage can be waived"
                                    % (stage, cur))
+                for _why in _release_gate.record_shape_problems(release):
+                    # XACA-2004: graded_sha reads a malformed field as absent; name it, and never let the write below
+                    # replace a malformed stages value with a fresh object.
+                    reasons.append("malformed record: %s" % _why)
                 if reasons:
                     status = 403 if not is_lead else 409
                     payload = dict(reasons.payload(), error=self._reasons_error(reasons))
@@ -11896,6 +11907,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     raise _DeferredResponse.json({"error": "Release not found: %s" % release_id}, 404)
                 cur = _release_gate.current_stage(release)
                 graded = _release_gate.graded_sha(release, stage)
+                _shape = _release_gate.record_shape_problems(release)
+                if _shape:   # XACA-2004: name the bad field rather than report a "stale run" against <none>
+                    raise _DeferredResponse.json(
+                        {"error": "malformed record: %s; nothing recorded" % "; ".join(_shape), "reasons": _shape}, 409)
                 if stage != cur:
                     raise _DeferredResponse.json(
                         {"error": "stage %s is not the current stage (%s); results are only recorded for it"
@@ -12046,6 +12061,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     _release_supersede.parse_on_new_sha(setting, cr_on)
                 except ValueError as ve:
                     raise _DeferredResponse.json({"error": str(ve), "setting": "releaseConfig.onNewSha"}, 400)
+                _shape = _release_gate.record_shape_problems(release)
+                if _shape:   # XACA-2004: a SHA cannot supersede one the record does not hold in a readable shape
+                    raise _DeferredResponse.json(
+                        {"error": "malformed record: %s; nothing changed" % "; ".join(_shape), "reasons": _shape}, 409)
                 graded = _release_gate.graded_sha(release, cur)
                 pend = release.get('pendingSha')
                 pend_sha = pend.get('sha') if isinstance(pend, dict) else None
@@ -12125,6 +12144,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         if cur != 'DEV':
             return 409, self._deploy_dev_409("release is at %s: deploy-dev records the DEV deploy and applies "
                                              "only at stage DEV" % cur)
+        _shape = _release_gate.record_shape_problems(release)
+        if _shape:   # XACA-2004: an unreadable stageSha is not "unrecorded"; never write over it
+            return 409, self._deploy_dev_409("malformed record: %s" % "; ".join(_shape))
         recorded = _release_gate.graded_sha(release, 'DEV')
         if recorded:
             # USER DECISION 2 (a): one sanctioned writer per meaning. Replacing a recorded SHA is a supersede.

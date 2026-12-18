@@ -110,7 +110,9 @@ def open_quick_for_item(board, item_id):
 
 
 def _dev_entered(release):
-    st = ((release.get("stages") or {}).get("DEV") or {})
+    stages = release.get("stages")   # XACA-2004: shape-safe; a str/list stages or non-object DEV entry reads as absent
+    st = stages.get("DEV") if isinstance(stages, dict) else None
+    st = st if isinstance(st, dict) else {}
     return st.get("enteredAt") or release.get("createdAt") or ""
 
 

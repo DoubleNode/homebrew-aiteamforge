@@ -70,7 +70,7 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
                 scheduled=(), cr=None, branch_head=None, now=None, board=None, production=None, version=None):
     """-> plan dict {release, stage, stageSha, branch, row, action, headline, lines[], offer, run{}}.
 
-    row = the spec 5.2 table row (planned | dev-items-open | dev-deploy-pending | tests-running | tests-failed |
+    row = the spec 5.2 table row (malformed-record (XACA-2004: a bad stage field, named; never an offer) | planned | dev-items-open | dev-deploy-pending | tests-running | tests-failed |
     cr-draft-not-approved | cr-submitted | gamma-soak-pending) or one of the follow-on rows the table implies
     (stage-passed, gamma-ready, gamma-passed, gamma-cr-unbound (XACA-1682), closeout-ready, cr-stage-incomplete, cr-held, gamma-failed, stage-sha-missing, branch-missing (XACA-1738), terminal,
     cancelled / closed (XACA-1642-014: status outranks stage; a retire-eligible cancelled release offers `kb-release retire`)).
@@ -149,6 +149,19 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
     status = release.get("status")
     if status in G.CLOSED_RELEASE_STATUSES:
         return done("closed", "none", "Release is %s (closed): nothing to resume." % status)
+    # XACA-2004: a stage record the gate cannot read (stageSha / stages as a str or list, a non-object stages.<STAGE>,
+    # a non-string SHA) used to raise AttributeError out of graded_sha. Name every bad field and offer nothing: the
+    # stage and SHA this plan would act on are not trustworthy, so no promote, deploy or test run is suggested.
+    shape = G.record_shape_problems(release)
+    if shape:
+        plan["stageSha"] = None
+        return done("malformed-record", "fix-record",
+                    "MALFORMED RECORD: %d stage field(s) are not the shape the gate reads; nothing is offered until "
+                    "they are repaired." % len(shape),
+                    *["malformed: " + r for r in shape],
+                    "Repair the named field(s) on the release record (stageSha and stages are objects keyed by stage; "
+                    "each stages.<STAGE> is an object; each SHA is a string), then re-run `kb-release resume %s`."
+                    % rid)
     if status == "cancelled":
         unmet = G.retire_unmet(release, items) if items is not None else ["cannot read the assigned items"]
         if not unmet:
@@ -225,7 +238,7 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
         return done("gamma-failed", "finish-gamma-fail", "GAMMA failed for this build and production was rolled back.",
                     "Run: kb-release gamma-fail %s --status (the protocol is resumable); no further GAMMA tests run." % rid)
 
-    st = (release.get("stages") or {}).get(cur) or {}
+    st = G._stage_rec(release, cur)
     stale = bool(st.get("expectedSha")) and not _eq(st.get("expectedSha"), sha)
     expected = [] if stale else st.get("expected")
     rows = G._grade(expected, tests, sha, st.get("waiver"), cur) if G._norm_expected(expected) else []

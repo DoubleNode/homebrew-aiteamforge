@@ -524,9 +524,10 @@ def completed_cr_bound_to_build(cr, release):
             # a present-but-malformed stamp (a number, an object) is an engine stamp we cannot read: never fall
             # back to the weaker time rule for it
             return False, "%s has a recorded build SHA that is unreadable, so it cannot be bound to the current build" % cid
-        sha = (release.get("stageSha") or {}).get("CR") or ((release.get("stages") or {}).get("CR") or {}).get("sha")
+        import release_gate as _rg  # noqa: PLC0415 -- XACA-2004: shape-safe readers (never raise on a str/list field)
+        sha = _rg.graded_sha(release, "CR")
         sha = sha.strip() if isinstance(sha, str) and sha.strip() else None
-        entered = (((release.get("stages") or {}).get("GAMMA") or {}).get("enteredAt"))
+        entered = _rg._stage_rec(release, "GAMMA").get("enteredAt")
         t_entered = None
         if entered:
             try:
@@ -568,7 +569,8 @@ def cr_open_bound_to_build(cr, release):
         if stamp is None and is_engine_managed(cr):
             return False
         if stamp:
-            sha = (release.get("stageSha") or {}).get("CR") or ((release.get("stages") or {}).get("CR") or {}).get("sha")
+            import release_gate as _rg  # noqa: PLC0415 -- XACA-2004: shape-safe
+            sha = _rg.graded_sha(release, "CR")
             if not isinstance(sha, str) or not sha.strip():
                 return False
             return stamp.lower() == sha.strip().lower()
@@ -907,8 +909,8 @@ def release_cr_feed(board, release, now, actor="lcars-release-gate"):
         approved = _latest(_ts("cr_approved_at"), True)
         window = _latest([c.get("deploy_window_planned") for c in work["crs"]], True)
         # The authoritative SHA is release.stageSha.CR (what the gate reads).
-        sha = (release.get("stageSha") or {}).get("CR") or \
-            ((release.get("stages") or {}).get("CR") or {}).get("sha")
+        import release_gate as _rg  # noqa: PLC0415 -- XACA-2004: shape-safe (a malformed field reads as absent)
+        sha = _rg.graded_sha(release, "CR")
         # XACA-1349 QA F1: an approval is bound to the code it approved. cr-stage stamps the SHA on the
         # CR record (cr_stage_sha); an open CR that carries an approval (rank >= cr-approved) but whose
         # stamp is ABSENT or != release.stageSha.CR is NOT approved for the CR exit (fail closed).

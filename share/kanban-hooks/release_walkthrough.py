@@ -243,7 +243,11 @@ def run_walkthrough(provider, cases, release, stage, *, lead, prompt, post, now=
     Raises RunnerError for a refusal before anything is shown (empty lead, GAMMA without prodSafe)."""
     if not isinstance(lead, str) or not lead.strip():
         raise RunnerError("lead name is required")
-    sha = (release.get("stageSha") or {}).get(stage)
+    import release_gate as _rg  # noqa: PLC0415 -- XACA-2004: name a malformed record, never read it as "no stageSha"
+    shape = _rg.record_shape_problems(release)
+    if shape:
+        raise RunnerError("release has a malformed record (%s); repair it before the walkthrough" % "; ".join(shape))
+    sha = release["stageSha"].get(stage) if isinstance(release.get("stageSha"), dict) else None
     if not sha:
         raise RunnerError("release has no stageSha for %s; record the stage SHA first" % stage)
     env_label = provider.get("envLabel") or stage
@@ -425,7 +429,8 @@ def main(argv=None):
             raise RunnerError("no manual provider %r declared for %s" % (a.provider, a.stage))
         # same containment as the runner's manual expected set: a `cases` path / symlink cannot escape kanban_dir
         cases = load_cases(_under(a.kanban_dir, prov[0]["cases"], "cases"))
-        sha = (release.get("stageSha") or {}).get(a.stage)
+        _ss = release.get("stageSha")   # XACA-2004: shape-safe; the walkthrough itself refuses a malformed record
+        sha = _ss.get(a.stage) if isinstance(_ss, dict) else None
         # The manual expected set, built by the SAME code the runner uses for a manual provider (names,
         # optional flag, prodSafe filter), so it can never disagree with `kb-release test`'s set.
         manual, problems = build_expected([prov[0]], repo_dir=None, kanban_dir=a.kanban_dir)

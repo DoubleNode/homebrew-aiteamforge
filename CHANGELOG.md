@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2004: kb-release resume names a malformed stageSha/stages record instead of crashing (XACA-2004)
+- Tap files updated in this publish: `share/kanban-hooks/approval_providers.py`,`share/kanban-hooks/quick_release.py` `share/kanban-hooks/release_chain.py`,`share/kanban-hooks/release_cr_stage.py` `share/kanban-hooks/release_gate.py`,`share/kanban-hooks/release_resume.py` `share/kanban-hooks/release_runner.py`,`share/kanban-hooks/release_stage_cli.py` (+2 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-2011: kb-release-version-bump/push-promote pass release JSON by file, not argv (XACA-2011)
 - Tap files updated in this publish: `share/scripts/kb-release-push-promote`,`share/scripts/kb-release-version-bump`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1800: Resume plan lists scheduled python -m providers via the XACA-1800 preflight interpreter (XACA-2002)

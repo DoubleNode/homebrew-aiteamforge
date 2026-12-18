@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 
 import release_walkthrough
-from release_gate import TEST_STAGES, current_stage
+from release_gate import TEST_STAGES, _stage_rec, current_stage, record_shape_problems
 from release_providers import ProvidersError, load_providers, providers_for_stage
 from release_runner import (PreflightError, RunnerError, _harness, build_expected, check_gamma, preflight,
                             preflight_notes, run_stage, verify_stage_sha)
@@ -83,9 +83,19 @@ def _rc_for_http(code):
     return {409: RC_REFUSED, 404: RC_NOTFOUND, 400: RC_USAGE}.get(code, RC_TRANSPORT)
 
 
+def _refuse_malformed(release, release_id):
+    """XACA-2004 (PR #1524 review): a stageSha/stages field the gate cannot read is named, never a traceback. Runs
+    before any SHA is read, so a str/list stageSha is never mistaken for "no stageSha recorded"."""
+    shape = record_shape_problems(release)
+    if shape:
+        raise RunnerError("release %s has a malformed record (%s); repair it before running or recording tests"
+                          % (release_id, "; ".join(shape)))
+
+
 def _context(a):
     """-> (release, stage, sha, providers) or raises RunnerError/ProvidersError."""
     release = release_walkthrough._load_release(a.kanban_dir, a.release)
+    _refuse_malformed(release, a.release)
     stage = current_stage(release)
     if stage not in TEST_STAGES:
         raise RunnerError("release %s is at stage %s, which has no test set (test stages: %s)"
@@ -139,7 +149,7 @@ def missing_tests(release, stage, sha):
     """Names of the stage's expected tests with NO current record at `sha` (spec 6.4 grading, release_gate._grade), or
     None when no expected set is stored for this SHA (nothing is known to be current: run everything)."""
     import release_gate
-    st = (release.get("stages") or {}).get(stage) or {}
+    st = _stage_rec(release, stage)   # XACA-2004: shape-safe (a non-object entry reads as absent)
     exp = st.get("expected")
     if not release_gate._norm_expected(exp) or str(st.get("expectedSha") or "").lower() != str(sha or "").lower():
         return None
@@ -153,7 +163,7 @@ def missing_tests(release, stage, sha):
 def recorded_expected(release, stage, sha):
     """XACA-1628: the stage's stored expected set when it was recorded for `sha` (the set the server's add-only lock
     compares the post against), else None. Passed to run_stage as `recorded`; the runner never reads the board."""
-    st = (release.get("stages") or {}).get(stage) or {}
+    st = _stage_rec(release, stage)   # XACA-2004: shape-safe (a non-object entry reads as absent)
     if str(st.get("expectedSha") or "").lower() != str(sha or "").lower():
         return None
     exp = st.get("expected")
@@ -289,6 +299,7 @@ def _dry_run(a, release, stage, sha, providers, run, say, select=None):
 def cmd_walkthrough(a):
     try:
         release = release_walkthrough._load_release(a.kanban_dir, a.release)
+        _refuse_malformed(release, a.release)
         stage = current_stage(release)
         if stage not in TEST_STAGES:
             raise RunnerError("release %s is at stage %s, which has no test set" % (a.release, stage))
