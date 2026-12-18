@@ -45,7 +45,7 @@
 
 const crypto = require('crypto');
 const { requireAdminKey } = require('./auth-middleware');
-const { MACHINE_ID_RE } = require('./ci-pool-store');
+const { MACHINE_ID_RE, THRESHOLD_NOTES, DEFAULT_THRESHOLDS, GIB } = require('./ci-pool-store');
 const { ID_RE } = require('./ci-dispatch-assignments');
 const derive = require('./ci-pool-derive');
 const plc = require('./ci-dispatch-placement');
@@ -282,6 +282,32 @@ function bodySize(body) {
     return Buffer.byteLength(JSON.stringify(body === undefined ? null : body), 'utf8');
 }
 
+// --------------------------------------------------- swap-exhaustion alert
+
+/** XACA-2078-004: fleet alert type raised when a host's swap is nearly full (see swapExhaustion). */
+const SWAP_ALERT_TYPE = 'ci-swap-exhausted';
+
+/**
+ * XACA-2078-004: swap-exhaustion verdict for one capacity report, using the SAME rule as the placement
+ * gate (ci-dispatch-placement hostGateStages 'swap-exhausted'): swapUsedBytes / swapTotalBytes >= the
+ * effective swapUsedRatio (non-numeric limit falls back to the default, so it can never disable the check).
+ * Returns null (no verdict) for:
+ *   - a LEGACY agent (no memPressureLevel field): it is already gated/flagged by the absolute swap-high;
+ *   - swapTotalBytes absent or not a finite number > 0, or swapUsedBytes not a finite number.
+ * @returns {null | {exhausted: boolean, ratio: number, limit: number, usedBytes: number, totalBytes: number}}
+ */
+function swapExhaustion(capacity, thresholds) {
+    const c = capacity && typeof capacity === 'object' ? capacity : {};
+    if (c.memPressureLevel === undefined) return null;
+    const t = c.swapTotalBytes;
+    const u = c.swapUsedBytes;
+    if (!isNum(t) || t <= 0 || !isNum(u)) return null;
+    const th = thresholds && typeof thresholds === 'object' ? thresholds : {};
+    const limit = isNum(th.swapUsedRatio) ? th.swapUsedRatio : DEFAULT_THRESHOLDS.swapUsedRatio;
+    const ratio = u / t;
+    return { exhausted: ratio >= limit, ratio, limit, usedBytes: u, totalBytes: t };
+}
+
 const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 /**
@@ -292,6 +318,7 @@ const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
  * @param {object}   [deps.dispatcher] {isEnabled(), alerts?(), queue?()}; absent => FLEET_CI_DISPATCHER==='1'
  * @param {object}   [deps.audit]      {append}
  * @param {Function} [deps.now]        () => epoch ms
+ * @param {object}   [deps.alerts]     XACA-2078-004: ci-dispatch-alerts shim for ci-swap-exhausted; absent => not raised
  * @param {Map}      [deps.reports]    machine -> {receivedAt, capacity, slots, agentVersion, pauseMarker?}; shared with the dispatcher
  * @param {Function} [deps.hostAuth]   middleware override (tests only: proves the auth matrix catches a weaker gate)
  * @param {Function} [deps.onFallbackSwitchesChanged] XACA-1465-003: called with the new list after a successful PUT (never on a refused one); errors are logged, never fail the request
@@ -315,6 +342,44 @@ function registerCiPoolRoutes(app, deps) {
     const ciHostKey = d.hostAuth || requireCiHostKey(store);
     /** machine -> last drift verdict, so a warning is logged once per transition INTO drift. */
     const driftState = new Map();
+    // XACA-2078-004: optional shared CI alert shim (lib/ci-dispatch-alerts; wireCiPool passes the dispatcher's,
+    // so the alert lands in GET /api/ci-pool alerts[] AND goes out as a fleet notice). Absent => no swap alert.
+    const alerts = d.alerts && typeof d.alerts.raise === 'function' ? d.alerts : null;
+    /** machine ids whose ci-swap-exhausted alert is LATCHED: raised once per crossing, re-armed on recovery. */
+    const swapLatched = new Set();
+
+    /**
+     * XACA-2078-004: evaluated on EVERY agent poll (independent of the queue and of enabled/paused), so the
+     * operator hears about a host running out of swap even when nothing is being placed. Latch semantics:
+     * the first report at/over the ratio raises ONE warning-level ci-swap-exhausted (ref swap:<machine>);
+     * later reports while still over are silent; the first report back under the ratio logs a cleared line
+     * and re-arms the latch, so a second crossing raises again. A report with no verdict (legacy agent,
+     * absent total) leaves the latch untouched. Never throws into the poll.
+     */
+    function evaluateSwapAlert(machineId, m, capacity) {
+        if (!alerts) return;
+        try {
+            const cfg = typeof store.getConfig === 'function' ? store.getConfig() : null;
+            const v = swapExhaustion(capacity, plc.effectiveThresholds(cfg && cfg.thresholds, m));
+            if (!v) return;
+            if (!v.exhausted) {
+                if (swapLatched.delete(machineId)) {
+                    (log.log || log.warn || (() => {})).call(log, `[CI-POOL] ${SWAP_ALERT_TYPE} cleared on ${machineId}: swap ${(v.ratio * 100).toFixed(1)}% used (limit ${(v.limit * 100).toFixed(0)}%)`);
+                }
+                return;
+            }
+            if (swapLatched.has(machineId)) return;
+            const gib = (b) => (b / GIB).toFixed(2);
+            const pct = (v.ratio * 100).toFixed(1);
+            const body = `Swap on ${machineId} is ${gib(v.usedBytes)} of ${gib(v.totalBytes)} GiB used (${pct}%, limit ${(v.limit * 100).toFixed(0)}%). `
+                + 'CI placement refuses it (swap-exhausted) until swap drops back under the limit. '
+                + 'Check for a runaway process (e.g. a long-lived terminal or a leaking dev server) and restart it.';
+            const res = alerts.raise(SWAP_ALERT_TYPE, { severity: 'warning', title: `CI host swap nearly exhausted: ${machineId} (${pct}%)`, body, ref: `swap:${machineId}` }, { force: true });
+            if (res && res.raised) swapLatched.add(machineId);
+        } catch (e) {
+            log.error('[CI-POOL] swap alert evaluation failed:', e && e.name);
+        }
+    }
 
     /** XACA-1441-029: tell the dispatcher the policy inputs changed. Null-safe (dormant / absent dispatcher). */
     function configChanged() {
@@ -355,6 +420,7 @@ function registerCiPoolRoutes(app, deps) {
 
             const on = dispatcherOn();
             const m = store.getMachine(machineId);
+            evaluateSwapAlert(machineId, m, rep.capacity);
             const drift = pauseDrift(rep.pauseMarker, m ? m.paused : undefined);
             if (drift === true && driftState.get(machineId) !== true) {
                 (log.warn || log.log || (() => {})).call(log, `[CI-POOL] pause drift on ${machineId}: host marker is "${rep.pauseMarker}" but the server record has paused=${m.paused}`);
@@ -462,7 +528,11 @@ function registerCiPoolRoutes(app, deps) {
                 schemaVersion: SCHEMA_VERSION,
                 serverTime: iso(clock()),
                 dispatcherEnabled: dispatcherOn(),
-                config: { allowlist: cfg.allowlist, poolLabel: cfg.poolLabel, jobClasses: cfg.jobClasses, thresholds: cfg.thresholds },
+                config: {
+                    allowlist: cfg.allowlist, poolLabel: cfg.poolLabel, jobClasses: cfg.jobClasses, thresholds: cfg.thresholds,
+                    // XACA-2078 (additive): e.g. { swapUsedBytes: 'legacy-agents-only' }.
+                    thresholdNotes: THRESHOLD_NOTES,
+                },
                 machines,
                 assignments: assignments.snapshot(),
                 alerts: d.dispatcher && typeof d.dispatcher.alerts === 'function' ? d.dispatcher.alerts() : [],
@@ -664,5 +734,5 @@ function registerCiPoolRoutes(app, deps) {
 module.exports = {
     registerCiPoolRoutes, requireCiHostKey, requireCiTelemetryKey, validatePoll, validateStateReport, pauseDrift, PollValidationError, PAUSE_MARKERS,
     SCHEMA_VERSION, MAX_POLL_BYTES, MAX_STATE_BYTES, POLL_AFTER_SECONDS, POLL_AFTER_DORMANT_SECONDS,
-    HOST_KEY_RE, TELEMETRY_KEY_RE,
+    HOST_KEY_RE, TELEMETRY_KEY_RE, swapExhaustion, SWAP_ALERT_TYPE,
 };

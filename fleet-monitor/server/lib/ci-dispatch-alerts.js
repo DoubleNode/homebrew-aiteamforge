@@ -24,6 +24,9 @@
  * whose labels are ambiguous, deduped per repo), ci-queue-age (high) and ci-capacity-restored
  * (info). All six are in the notice-type catalog (XACA-1763-004; before that every notify
  * receipt was ok:false "unknown notice type" and nobody was paged).
+ * ci-swap-exhausted (warning; XACA-2078-004) is raised by lib/ci-pool-routes.js on the agent poll with
+ * {force:true}: it keeps its OWN per-machine latch (once per crossing, re-armed on recovery), so the 15 min
+ * dedupe here does not apply to it. Also in the catalog.
  *
  * INCIDENT ALERTS (XACA-1763-004). ci-no-capacity (ref class:<cls>) and ci-queue-age (ref
  * queue:<setKey>) describe a CONDITION that persists, not an event: the 2026-11-06 stall re-paged

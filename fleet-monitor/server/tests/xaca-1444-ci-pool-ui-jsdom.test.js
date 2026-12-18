@@ -613,3 +613,113 @@ test('1579-006: other capacity rows survive the slots rewrite', () => {
     const t = card(env, 'm4mini').querySelector('[data-cicd-pool-capacity]').textContent;
     ['VM CPUs', 'VM memory', 'CI capability'].forEach((l) => assert.ok(t.includes(l), l));
 });
+
+// ---- XACA-2078: swap used/total with %, exhaustion flag, honest threshold labels -----------------------
+// The 'mixed' fixture's machines are LEGACY agents (no capacity.memPressureLevel). The ratio gate and its row
+// apply only to pressure-reporting agents, so pfix() makes m4mini one; legacy rows are tested separately below.
+const pfix = (mut) => fixture('mixed', (d) => { d.machines.m4mini.capacity.memPressureLevel = 1; if (mut) mut(d); });
+const GIB = 1073741824;
+// gib() joins number and unit with a NO-BREAK SPACE (keeps "3.8 GiB" on one line); compare on plain spaces.
+const plain = (n) => n.textContent.replace(/\u00a0/g, ' ');
+function swapRow(env, id) {
+    const rows = Array.from(card(env, id).querySelectorAll('[data-cicd-pool-capacity] > div'));
+    const r = rows.find((d) => d.querySelector('dt').textContent === 'Swap used / total');
+    assert.ok(r, 'swap row present');
+    return r.querySelector('dd');
+}
+
+test('2078: swap shows used / total (NN%) when total is positive, unflagged under the limit', () => {
+    const env = setup(pfix((d) => { Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 8 * GIB, swapTotalBytes: 32 * GIB }); }));
+    const dd = swapRow(env, 'm4mini');
+    assert.match(plain(dd), /8\.0 GiB \/ 32\.0 GiB \(25%\)/);
+    assert.equal(dd.querySelector('[data-cicd-pool-swap-flag]'), null);
+    assert.ok(!/nearly exhausted/.test(plain(dd)));
+});
+
+test('2078: swap at/over swapUsedRatio is flagged with visible text, not colour alone (m4mini 29.96/31.14 GB)', () => {
+    const env = setup(pfix((d) => { Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 29.96e9, swapTotalBytes: 31.14e9 }); }));
+    const f = swapRow(env, 'm4mini').querySelector('[data-cicd-pool-swap-flag]');
+    assert.ok(f, 'flag element rendered');
+    assert.match(plain(f), /\(96\.2%\) — nearly exhausted/);
+    assert.ok(f.classList.contains('cicd-pool-swap-warn'));
+    assert.ok(fs.readFileSync(POOL_CSS, 'utf8').includes('.cicd-pool-swap-warn {'), 'stylesheet styles the flag');
+});
+
+test('2078: a just-under ratio never displays as the limit (floored), and a lower configured ratio flags', () => {
+    const under = setup(pfix((d) => { Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 0.8996 * 1e10, swapTotalBytes: 1e10 }); }));
+    assert.match(plain(swapRow(under, 'm4mini')), /\(89\.9%\)/);
+    assert.equal(swapRow(under, 'm4mini').querySelector('[data-cicd-pool-swap-flag]'), null);
+    const lower = setup(pfix((d) => {
+        d.config.thresholds.swapUsedRatio = 0.5;
+        Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 6 * GIB, swapTotalBytes: 10 * GIB });
+    }));
+    assert.ok(swapRow(lower, 'm4mini').querySelector('[data-cicd-pool-swap-flag]'), 'flag follows config.thresholds.swapUsedRatio');
+    assert.match(plain(swapRow(lower, 'm4mini')), /Refuses at ≥ 50% of swap used/);
+});
+
+test('2078: a swap-exhausted refusal flags even when no total is reported; no total shows used only', () => {
+    const env = setup(pfix((d) => {
+        const m = d.machines.m4mini;
+        delete m.capacity.swapTotalBytes;
+        m.capacity.swapUsedBytes = 2 * GIB;
+        m.eligibility = { eligible: false, reasons: ['swap-exhausted'], checks: [] };
+    }));
+    const dd = swapRow(env, 'm4mini');
+    assert.ok(dd.querySelector('[data-cicd-pool-swap-flag]'));
+    assert.match(plain(dd), /^2\.0 GiB — nearly exhausted/);
+    assert.ok(!/\//.test(plain(dd.querySelector('[data-cicd-pool-swap-flag]'))), 'no "/ total" without a total');
+});
+
+test('2078: the absolute swapUsedBytes threshold is labelled from config.thresholdNotes', () => {
+    const env = setup(pfix());
+    const lim = swapRow(env, 'm4mini').querySelector('[data-cicd-pool-swap-limit]');
+    assert.equal(plain(lim), 'Refuses at ≥ 90% of swap used; absolute limit 2.8 GiB not applied (legacy agents only)');
+    const noNote = setup(pfix((d) => { delete d.config.thresholdNotes; }));
+    assert.equal(plain(swapRow(noNote, 'm4mini').querySelector('[data-cicd-pool-swap-limit]')),
+        'Refuses at ≥ 90% of swap used; absolute limit 2.8 GiB', 'no note -> no invented label');
+});
+
+test('2078: swap-exhausted refusal line formats measured/limit as percentages', () => {
+    const env = setup(pfix((d) => {
+        d.machines.m4mini.eligibility = { eligible: false, reasons: ['swap-exhausted'],
+            checks: [{ reason: 'swap-exhausted', measured: 29.96e9 / 31.14e9, limit: 0.9 }] };
+    }));
+    const li = card(env, 'm4mini').querySelector('[data-cicd-pool-refusal-reason="swap-exhausted"]');
+    assert.equal(plain(li), 'swap nearly exhausted: 96.2% vs limit 90% (swap-exhausted)');
+});
+
+test('2078: hostile threshold note is inert text', () => {
+    const env = setup(pfix((d) => { d.config.thresholdNotes.swapUsedBytes = '<img src=x onerror=window.pwned=1>'; }));
+    const lim = swapRow(env, 'm4mini').querySelector('[data-cicd-pool-swap-limit]');
+    assert.equal(lim.querySelector('img'), null);
+    assert.equal(env.window.pwned, undefined);
+});
+
+// UX gate round 1 (PR #1525, XACA-2078-009/011/012): the row describes the gate THIS host is on, with per-host
+// overrides merged over the pool config exactly like the server's effectiveThresholds().
+test('2078: a LEGACY agent row shows only its absolute limit and flags on swap-high, never the ratio gate', () => {
+    const env = setup(fixture('mixed', (d) => { Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 2.4 * GIB, swapTotalBytes: 2.5 * GIB }); }));
+    const dd = swapRow(env, 'm4mini');
+    assert.equal(dd.querySelector('[data-cicd-pool-swap-flag]'), null, '96% of a small swap file is still eligible for a legacy agent');
+    assert.equal(plain(dd.querySelector('[data-cicd-pool-swap-limit]')), 'Refuses at ≥ 2.8 GiB swap used (legacy agent: absolute limit)');
+    assert.ok(!/%\s+of swap used/.test(plain(dd)), 'no ratio hint for a legacy agent');
+    const over = setup(fixture('mixed', (d) => { Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 3 * GIB, swapTotalBytes: 4 * GIB }); }));
+    assert.match(plain(swapRow(over, 'm4mini').querySelector('[data-cicd-pool-swap-flag]')), /— over limit$/);
+});
+
+test('2078: per-machine threshold overrides win over the pool config in the swap row (m4mini 10.2 GB, ratio 0.5)', () => {
+    const env = setup(pfix((d) => {
+        d.machines.m4mini.thresholds = { swapUsedRatio: 0.5, swapUsedBytes: 10.2e9 };
+        Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 6 * GIB, swapTotalBytes: 10 * GIB });
+    }));
+    const dd = swapRow(env, 'm4mini');
+    assert.ok(dd.querySelector('[data-cicd-pool-swap-flag]'), '60% is over the per-host 50% limit');
+    assert.equal(plain(dd.querySelector('[data-cicd-pool-swap-limit]')), 'Refuses at ≥ 50% of swap used; absolute limit 9.5 GiB not applied (legacy agents only)');
+    const legacy = setup(fixture('mixed', (d) => {
+        d.machines.m4mini.thresholds = { swapUsedBytes: 10.2e9 };
+        Object.assign(d.machines.m4mini.capacity, { swapUsedBytes: 4 * GIB, swapTotalBytes: 8 * GIB });
+    }));
+    assert.equal(swapRow(legacy, 'm4mini').querySelector('[data-cicd-pool-swap-flag]'), null, '4 GiB is under the per-host 9.5 GiB');
+    const bad = setup(pfix((d) => { d.machines.m4mini.thresholds = { swapUsedRatio: 'x' }; }));
+    assert.match(plain(swapRow(bad, 'm4mini').querySelector('[data-cicd-pool-swap-limit]')), /^Refuses at ≥ 90% of swap used/, 'non-numeric override falls back');
+});

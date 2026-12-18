@@ -84,3 +84,7 @@
 .cicd-pool-refusal-checks { color: var(--lcars-tan); }
 .cicd-pool-refusal code { color: var(--lcars-tan); font-size: 0.75rem; }
 .cicd-pool-refusal-os { color: var(--lcars-tan); }
+/* XACA-2078: swap at/over the exhaustion limit. The visible "nearly exhausted" text carries the meaning; amber
+   + weight only reinforce it (.cicd-warn lives in lcars-dashboards.css, so restate the colour here). */
+.cicd-pool-swap-warn { color: var(--lcars-amber); font-weight: 700; }
+.cicd-pool-swap-limit { display: block; font-size: 11px; color: var(--lcars-tan); }

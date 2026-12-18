@@ -1324,7 +1324,7 @@ function wireCiPool(app, opts) {
         fallbackReader = createFallbackReader({ github, store, now: o.now, logger });
     }
     registerCiPoolRoutes(app, {
-        store, assignments, dispatcher, audit, reports, now: o.now, logger,
+        store, assignments, dispatcher, audit, alerts, reports, now: o.now, logger,
         onFallbackSwitchesChanged: () => { if (fallbackReader) fallbackReader.onSwitchesChanged(); },
     });
 

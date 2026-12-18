@@ -19,7 +19,11 @@
       "loadPerCpu": 0.75,
       "pollStaleMs": 30000,
       "memPressureLevel": 2,
-      "swapGrowthBytesPerHour": 1073741824
+      "swapGrowthBytesPerHour": 1073741824,
+      "swapUsedRatio": 0.9
+    },
+    "thresholdNotes": {
+      "swapUsedBytes": "legacy-agents-only"
     }
   },
   "machines": {

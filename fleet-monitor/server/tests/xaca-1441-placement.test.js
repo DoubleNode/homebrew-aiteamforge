@@ -91,7 +91,9 @@ const pr = (cap) => report({ capacity: Object.assign({ memPressureLevel: 1 }, ca
 const rs = (m, r, j) => check(m, r, j || linuxJob).reasons;
 
 test('XACA-1708 regression: 3.6 GiB swap + normal pressure + flat growth is ELIGIBLE (m1mini 2026-10-31)', () => {
-    const r = pr({ swapUsedBytes: 3.6 * GIB, memFreePct: 55, swapGrowthBytes: 10 * 1024 * 1024, swapGrowthWindowSec: 3600 });
+    // XACA-2078: a realistic swap file (3.6 of 16 GiB = 22%) so the swap-EXHAUSTION ratio gate does not fire;
+    // the base fixture's 3 GiB total would put 3.6 GiB used at 120%, which no real host reports.
+    const r = pr({ swapUsedBytes: 3.6 * GIB, swapTotalBytes: 16 * GIB, memFreePct: 55, swapGrowthBytes: 10 * 1024 * 1024, swapGrowthWindowSec: 3600 });
     const v = check(machine(), r, linuxJob);
     assert.deepEqual(v.reasons, []);
     assert.equal(v.eligible, true);
@@ -300,4 +302,104 @@ test('mintLabels: refuses (null) when the set cannot satisfy the job', () => {
     assert.equal(P.mintLabels({ labels: [...linuxJob.labels, 'm1mini'] }, { id: 'm4mini' }), null);                     // other host
     assert.equal(P.mintLabels(linuxJob, {}), null);                                                                     // no host label
     assert.equal(P.mintLabels(null, { id: 'm4mini' }), null);
+});
+
+// ---- XACA-2078: swap EXHAUSTION gate (used / total >= swapUsedRatio) for pressure-reporting agents ----
+const T2078 = 31.14e9;
+const at = (ratio, extra) => pr(Object.assign({ swapUsedBytes: Math.round(T2078 * ratio), swapTotalBytes: T2078 }, extra));
+const swapReasons = (r, m) => rs(m || machine(), r).filter((x) => x.startsWith('swap-'));
+
+test('XACA-2078: Vulcan 2026-12-13 (29.96 of 31.14 GB, pressure 1, modest growth) is refused swap-exhausted', () => {
+    const r = pr({ swapUsedBytes: 29.96e9, swapTotalBytes: 31.14e9, memPressureLevel: 1, swapGrowthBytes: 10 * 1024 * 1024, swapGrowthWindowSec: 3600 });
+    const v = P.hostGate(r, machine(), opts);
+    assert.equal(v.eligible, false);
+    assert.ok(v.reasons.includes('swap-exhausted'), v.reasons.join(','));
+    assert.equal(v.reasons.includes('swap-growing'), false, 'growth is modest: only the new gate fires');
+    assert.equal(v.reasons.includes('mem-pressure'), false);
+    const c = v.checks.find((x) => x.reason === 'swap-exhausted');
+    assert.ok(c, 'swap-exhausted check recorded');
+    assert.ok(Math.abs(c.measured - 0.962) < 0.001, String(c.measured));
+    assert.equal(c.limit, 0.9);
+    assert.equal(check(machine(), r, macJob).reasons.includes('swap-exhausted'), true);
+});
+
+test('XACA-2078: XACA-1708 regression holds - 3.6 GiB used of 16 / 20 GiB swap at pressure 1 is eligible, no swap reasons', () => {
+    for (const total of [16 * GIB, 20 * GIB]) {
+        const r = pr({ swapUsedBytes: 3.6 * GIB, swapTotalBytes: total, memFreePct: 55 });
+        const v = P.hostGate(r, machine(), opts);
+        assert.deepEqual(v.reasons, [], `total ${total / GIB} GiB`);
+        assert.equal(v.eligible, true);
+        assert.deepEqual(v.checks, []);
+    }
+});
+
+test('XACA-2078: boundary - 89.9% eligible, exactly 90% refused (>=), 90.1% refused', () => {
+    assert.deepEqual(swapReasons(at(0.899)), []);
+    assert.equal(check(machine(), at(0.899), linuxJob).eligible, true);
+    const exact = pr({ swapUsedBytes: 90, swapTotalBytes: 100 });
+    assert.deepEqual(swapReasons(exact), ['swap-exhausted']);
+    assert.ok(swapReasons(at(0.901)).includes('swap-exhausted'));
+});
+
+test('XACA-2078: legacy agent (no memPressureLevel) keeps the absolute swap-high gate and never gets swap-exhausted', () => {
+    const lg = (cap) => report({ capacity: cap });
+    // 96% AND over th.swapUsedBytes (2.8 GiB): legacy gate fires, new gate does not
+    const over = rs(machine(), lg({ swapUsedBytes: 2.88 * GIB, swapTotalBytes: 3 * GIB }));
+    assert.ok(over.includes('swap-high'), over.join(','));
+    assert.equal(over.includes('swap-exhausted'), false);
+    // 96% ratio but UNDER th.swapUsedBytes: legacy eligible, so the ratio gate does not leak into legacy
+    const under = lg({ swapUsedBytes: 2.4 * GIB, swapTotalBytes: 2.5 * GIB });
+    assert.ok(2.4 * GIB < DEFAULT_THRESHOLDS.swapUsedBytes);
+    assert.deepEqual(check(machine(), under, linuxJob), { eligible: true, reasons: [] });
+});
+
+// Gate-review round 1 (PR #1525): total 0 with used 0 is a REAL macOS reading (no swapfile yet, e.g. right after
+// a reboot) and must stay ELIGIBLE. One table drives BOTH the placement gate and the alert's swapExhaustion(),
+// so the two cannot drift apart. alert: null = no verdict, true/false = exhausted verdict.
+const { swapExhaustion } = require('../lib/ci-pool-routes');
+const SWAP_TABLE = [
+    // [label, capacity overrides, placement swap reasons, alert verdict]
+    ['0/0 (no swapfile yet)',            { swapUsedBytes: 0, swapTotalBytes: 0 },                       [],                       null],
+    ['0/0 with no growth fields',        { swapUsedBytes: 0, swapTotalBytes: 0, noGrowth: true },       [],                       null],
+    ['total absent',                     { swapUsedBytes: 30e9, swapTotalBytes: undefined, del: true }, [],                       null],
+    ['total explicit undefined',         { swapUsedBytes: 30e9, swapTotalBytes: undefined },            [],                       null],
+    ['used > 0 with total 0',            { swapUsedBytes: 1 * GIB, swapTotalBytes: 0 },                 ['swap-total-malformed'], null],
+    ['negative total',                   { swapUsedBytes: 1 * GIB, swapTotalBytes: -1 },                ['swap-total-malformed'], null],
+    ['NaN total',                        { swapUsedBytes: 1 * GIB, swapTotalBytes: NaN },               ['swap-total-malformed'], null],
+    ['Infinity total',                   { swapUsedBytes: 1 * GIB, swapTotalBytes: Infinity },          ['swap-total-malformed'], null],
+    ['null total',                       { swapUsedBytes: 1 * GIB, swapTotalBytes: null },              ['swap-total-malformed'], null],
+    ['string total',                     { swapUsedBytes: 1 * GIB, swapTotalBytes: '31e9' },            ['swap-total-malformed'], null],
+    ['object total',                     { swapUsedBytes: 1 * GIB, swapTotalBytes: {} },                ['swap-total-malformed'], null],
+    ['used > total (ratio > 1)',         { swapUsedBytes: 1.2 * GIB, swapTotalBytes: 1 * GIB },         ['swap-exhausted'],       true],
+    ['ratio == limit (0.90)',            { swapUsedBytes: 90, swapTotalBytes: 100 },                    ['swap-exhausted'],       true],
+    ['ratio 0.8999',                     { swapUsedBytes: 8999, swapTotalBytes: 10000 },                [],                       false],
+    ['0 used of 1 GiB',                  { swapUsedBytes: 0, swapTotalBytes: 1 * GIB },                 [],                       false],
+];
+for (const [label, o, wantReasons, wantAlert] of SWAP_TABLE) {
+    test(`XACA-2078 swap table: ${label} -> placement ${JSON.stringify(wantReasons)}, alert ${wantAlert}`, () => {
+        const cap = { swapUsedBytes: o.swapUsedBytes, swapTotalBytes: o.swapTotalBytes };
+        if (!o.noGrowth) Object.assign(cap, { swapGrowthBytes: 1024, swapGrowthWindowSec: 3600 });
+        const r = pr(cap);
+        if (o.del) delete r.capacity.swapTotalBytes;
+        if (o.noGrowth) { delete r.capacity.swapGrowthBytes; delete r.capacity.swapGrowthWindowSec; }
+        assert.deepEqual(swapReasons(r), wantReasons);
+        const v = check(machine(), r, linuxJob);
+        assert.equal(v.eligible, wantReasons.length === 0, JSON.stringify(v.reasons));
+        if (wantReasons.includes('swap-total-malformed')) assert.equal(v.reasons.includes('swap-exhausted'), false);
+        const a = swapExhaustion(r.capacity, DEFAULT_THRESHOLDS);
+        assert.equal(a === null ? null : a.exhausted, wantAlert);
+    });
+}
+
+test('XACA-2078: per-machine swapUsedRatio override (1 lenient, 0.5 strict, undefined falls back to 0.90)', () => {
+    assert.deepEqual(swapReasons(at(0.96), machine({ thresholds: { swapUsedRatio: 1 } })), []);
+    assert.ok(swapReasons(at(1), machine({ thresholds: { swapUsedRatio: 1 } })).includes('swap-exhausted'));
+    const strict = machine({ thresholds: { swapUsedRatio: 0.5 } });
+    assert.ok(swapReasons(at(0.6), strict).includes('swap-exhausted'));
+    assert.equal(P.hostGate(at(0.6), strict, opts).checks.find((x) => x.reason === 'swap-exhausted').limit, 0.5);
+    for (const bad of [undefined, null, 'x', NaN]) {
+        const m = machine({ thresholds: { swapUsedRatio: bad } });
+        assert.ok(swapReasons(at(0.96), m).includes('swap-exhausted'), `override ${String(bad)} must not disable the gate`);
+        assert.deepEqual(swapReasons(at(0.85), m), [], `override ${String(bad)} falls back to 0.90`);
+    }
 });

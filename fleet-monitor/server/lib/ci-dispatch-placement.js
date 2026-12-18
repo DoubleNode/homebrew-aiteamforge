@@ -164,9 +164,11 @@ function hostGateStages(report, machine, cfg) {
     const h = st.headroom;
     // Swap (XACA-1708-003). macOS swap-used is a sticky high-water mark, so an ABSOLUTE gate trips forever on
     // a long-running host regardless of real pressure (m1mini 2026-10-31: 3.6 GiB swap, 55% free, 7.6h queued).
-    // Agents that report memPressureLevel are gated on pressure + swap GROWTH instead; absolute swapUsedBytes
-    // is informational for them. swapUsedBytes stays a REQUIRED report field (routes enforce it), so its absence
-    // is still 'swap-missing' for everyone: a report without it is a broken agent, fail closed.
+    // Agents that report memPressureLevel are gated on pressure + swap GROWTH + swap EXHAUSTION (XACA-2078:
+    // used/total >= swapUsedRatio, a headroom ratio rather than an absolute size, so sticky-but-roomy swap
+    // stays eligible); absolute swapUsedBytes alone is informational for them. swapUsedBytes stays a REQUIRED
+    // report field (routes enforce it), so its absence is still 'swap-missing' for everyone: a report without
+    // it is a broken agent, fail closed.
     if (!isNum(c.swapUsedBytes)) h.push('swap-missing');
     if (c.memPressureLevel === undefined) {
         // LEGACY agent (no memPressureLevel field at all): the original absolute gate, unchanged, so an old
@@ -186,6 +188,25 @@ function hostGateStages(report, machine, cfg) {
                 // measured is normalised to bytes PER HOUR (the unit of the limit and of the gate's own comparison),
                 // not the raw window growth (XACA-1704-017).
                 h.push('swap-growing'); chk('swap-growing', (g * 3600) / w, th.swapGrowthBytesPerHour);
+            }
+        }
+
+        // Swap EXHAUSTION (XACA-2078): pressure + growth alone let m4mini dispatch at 29.96 of 31.14 GB swap
+        // (96%) because usage was high but flat. This is a HEADROOM gate (used / total), not the absolute
+        // XACA-1708 gate: a sticky 3.6 GiB on a large swap file (m1mini) is a low ratio and stays eligible,
+        // while a host about to run out of swap is refused whatever its absolute numbers.
+        // swapTotalBytes absent => no verdict (older agents don't report it; the gates above still apply).
+        // total 0 with used 0 is a REAL macOS reading (no swapfile created yet, e.g. just after a reboot):
+        // no swap in use => no verdict, eligible. total 0 with used > 0 is inconsistent => malformed.
+        // Negative / non-finite / non-number totals => malformed, fail closed.
+        const t = c.swapTotalBytes;
+        if (t !== undefined) {
+            // A non-numeric effective limit (e.g. an explicit undefined/null override) must never disable the
+            // gate: NaN/undefined comparisons are always false. Fall back to the default.
+            const ratioLimit = isNum(th.swapUsedRatio) ? th.swapUsedRatio : DEFAULT_THRESHOLDS.swapUsedRatio;
+            if (!isNum(t) || t < 0 || (t === 0 && isNum(c.swapUsedBytes) && c.swapUsedBytes > 0)) h.push('swap-total-malformed');
+            else if (t > 0 && isNum(c.swapUsedBytes) && c.swapUsedBytes / t >= ratioLimit) {
+                h.push('swap-exhausted'); chk('swap-exhausted', c.swapUsedBytes / t, ratioLimit);
             }
         }
     }

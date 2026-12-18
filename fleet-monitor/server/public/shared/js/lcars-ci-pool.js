@@ -114,15 +114,66 @@
         });
     }
 
-    function capacityRows(m, serverTime, assignments) {
+    // ---- swap (XACA-2078) ---------------------------------------------------
+    // Effective swap-exhaustion limit: config.thresholds.swapUsedRatio when it is a ratio in (0, 1], else the
+    // server default (the gate itself never runs without a limit, so neither does the flag).
+    // Per-host overrides (machines[id].thresholds) win over the pool config, mirroring the server's
+    // effectiveThresholds(); only numeric values override, so a bad override never hides the pool value.
+    function effThreshold(m, cfg, key) {
+        var mt = m && m.thresholds, ct = cfg && cfg.thresholds;
+        if (mt && isNum(mt[key])) return mt[key];
+        return ct && isNum(ct[key]) ? ct[key] : null;
+    }
+    function swapRatioLimit(m, cfg) {
+        var r = effThreshold(m, cfg, 'swapUsedRatio');
+        return isNum(r) && r > 0 && r <= 1 ? r : DEFAULT_SWAP_USED_RATIO;
+    }
+    // A LEGACY agent sends no memPressureLevel at all: the server gates it on the absolute swapUsedBytes only
+    // (swap-high) and never applies the ratio gate, so the row must describe the gate THIS host is on.
+    function isLegacyAgent(m) {
+        return !!(m && m.capacity && typeof m.capacity === 'object' && m.capacity.memPressureLevel === undefined);
+    }
+    function hasReason(m, code) {
+        var e = m && m.eligibility, r = e && Array.isArray(e.reasons) ? e.reasons : [];
+        return r.indexOf(code) !== -1;
+    }
+    // "29.9 GiB / 31.1 GiB (96.2%)" when the agent reports a positive swap total, else just the used size.
+    // Flagged (amber + visible "nearly exhausted" text, never colour alone) at/over the limit or when the pool
+    // gate already refused with swap-exhausted. The limit hint is visible text, never a tooltip; the absolute
+    // swapUsedBytes threshold is labelled from config.thresholdNotes so the UI never claims it gates everyone.
+    function swapHtml(m, su, st, cfg) {
+        if (su === null) return dash();
+        var limit = swapRatioLimit(m, cfg), ratio = st !== null && st > 0 ? su / st : null;
+        var abs = effThreshold(m, cfg, 'swapUsedBytes'), legacy = isLegacyAgent(m);
+        var txt = gib(su) + (ratio === null ? '' : ' / ' + gib(st) + ' (' + fmtPct(ratio) + ')');
+        var flag, hint;
+        if (legacy) {
+            // Server rule: swap-high unless swapUsedBytes < limit.
+            flag = (abs !== null && !(su < abs)) || hasReason(m, 'swap-high');
+            hint = abs !== null ? 'Refuses at \u2265 ' + gib(abs) + ' swap used (legacy agent: absolute limit)' : 'Legacy agent: absolute swap limit';
+        } else {
+            flag = (ratio !== null && ratio >= limit) || hasReason(m, 'swap-exhausted');
+            hint = 'Refuses at \u2265 ' + fmtPct(limit) + ' of swap used';
+            if (abs !== null) {
+                var notes = cfg && cfg.thresholdNotes;
+                var note = notes && typeof notes.swapUsedBytes === 'string' ? notes.swapUsedBytes : null;
+                hint += '; absolute limit ' + gib(abs) +
+                    (note === 'legacy-agents-only' ? ' not applied (legacy agents only)' : note ? ' (' + note.replace(/-/g, ' ') + ')' : '');
+            }
+        }
+        var h = flag ? '<span class="cicd-warn cicd-pool-swap-warn" data-cicd-pool-swap-flag>' + esc(txt + ' \u2014 ' + (legacy ? 'over limit' : 'nearly exhausted')) + '</span>'
+            : '<span data-cicd-pool-swap>' + esc(txt) + '</span>';
+        return h + ' <span class="cicd-pool-swap-limit" data-cicd-pool-swap-limit>' + esc(hint) + '</span>';
+    }
+
+    function capacityRows(m, serverTime, assignments, cfg) {
         var c = m.capacity && typeof m.capacity === 'object' ? m.capacity : null;
         var g = function(k) { return c && isNum(c[k]) ? c[k] : null; };
         var rows = [];
         var rec = g('memReclaimableBytes'), free = g('memFreePct');
         rows.push(['Reclaimable memory', rec === null ? dash() :
             esc(gib(rec)) + (free === null ? '' : ' (' + esc(Math.round(free)) + '% free)')]);
-        var su = g('swapUsedBytes'), st = g('swapTotalBytes');
-        rows.push(['Swap used / total', su === null || st === null ? dash() : esc(gib(su) + ' / ' + gib(st))]);
+        rows.push(['Swap used / total', swapHtml(m, g('swapUsedBytes'), g('swapTotalBytes'), cfg)]);
         var l1 = g('load1'), l5 = g('load5'), l15 = g('load15');
         rows.push(['Load (1m / 5m / 15m)', l1 === null ? dash() :
             esc(num2(l1) + (l5 === null ? '' : ' / ' + num2(l5)) + (l15 === null ? '' : ' / ' + num2(l15)))]);
@@ -189,6 +240,7 @@
         'no-slots': 'no slots reported', 'poll-in-future': 'poll time is in the future',
         'repo-not-bound': 'repo not bound to this host', 'repo-reserved': 'repo reserved for another host',
         'swap-growth-malformed': 'swap growth report malformed', 'swap-missing': 'swap not reported',
+        'swap-exhausted': 'swap nearly exhausted', 'swap-total-malformed': 'swap total report malformed',
         'vm-not-running': 'VM not running'
     });
 
@@ -205,6 +257,10 @@
         return v >= 60000 ? (v / 60000).toFixed(1) + ' min' : (v / 1000).toFixed(1) + ' s';
     }
     function fmtLoad(v) { return isNum(v) ? v.toFixed(2) + '/CPU' : null; }
+    // XACA-2078: a used/total swap ratio as a percent, FLOORED to 0.1 so a ratio just under the limit never
+    // displays as equal to it (0.8996 -> "89.9%", not "90%"). The epsilon absorbs float noise (0.29 * 1000).
+    function fmtPct(r) { return isNum(r) ? (Math.floor(r * 1000 + 1e-6) / 10) + '%' : null; }
+    var DEFAULT_SWAP_USED_RATIO = 0.90;   // mirrors DEFAULT_THRESHOLDS.swapUsedRatio (server/lib/ci-pool-store.js)
     function fmtOne(reason, v) {
         var out = null;
         if (reason === 'swap-high') out = fmtBytes(v);
@@ -212,6 +268,7 @@
         else if (reason === 'mem-free-low') out = isNum(v) ? num2(v) + '%' : null;
         else if (reason === 'stale-poll') out = fmtMs(v);
         else if (reason === 'load-high') out = fmtLoad(v);
+        else if (reason === 'swap-exhausted') out = fmtPct(v);
         return out === null ? String(v === null || v === undefined ? DASH : v) : out;
     }
     // "5.2 GiB vs limit 2.0 GiB" (no label); the label and code are added by reasonLine().
@@ -265,7 +322,7 @@
         return h + '</div>';
     }
 
-    function cardHtml(id, m, serverTime, expanded, assignments) {
+    function cardHtml(id, m, serverTime, expanded, assignments, cfg) {
         var state = STATES[m.state] ? m.state : 'unknown';
         var st = STATES[state], key = safeId(id), refusing = isRefusing(m);
         if (refusing) st = { label: 'REFUSING', glyph: '⊘' };
@@ -289,7 +346,7 @@
         }
         h += '</div><div class="cicd-pool-details" id="' + esc(detailsId) + '" data-cicd-pool-details' + (expanded ? '' : ' hidden') + '>';
         h += '<dl class="cicd-pool-cap" data-cicd-pool-capacity>';
-        capacityRows(m, serverTime, assignments).forEach(function(r) {
+        capacityRows(m, serverTime, assignments, cfg).forEach(function(r) {
             h += '<div' + (r[2] ? ' class="' + esc(r[2]) + '"' : '') + '><dt>' + esc(r[0]) + '</dt><dd>' + r[1] + '</dd></div>';
         });
         h += '<div><dt>CI capability</dt><dd data-cicd-pool-capability>' + esc(m.capability || 'unknown') + '</dd></div></dl>';
@@ -403,7 +460,8 @@
             if (!m || typeof m !== 'object') return;
             seen[id] = true;
             var open = isExpanded(id);
-            var html = cardHtml(id, m, body.serverTime, open, body.assignments);
+            var cfg = body.config && typeof body.config === 'object' ? body.config : null;
+            var html = cardHtml(id, m, body.serverTime, open, body.assignments, cfg);
             var card = findCard(list, id);
             if (!card) {
                 card = doc.createElement('li');
@@ -413,7 +471,7 @@
             }
             // The signature ignores the expand flag: a toggle is applied in place by toggleCard(), so only a real
             // content change rebuilds the card (and that rebuild re-reads the expand map via cardHtml).
-            var sig = (open ? cardHtml(id, m, body.serverTime, false, body.assignments) : html).replace(AGE_RE, '');
+            var sig = (open ? cardHtml(id, m, body.serverTime, false, body.assignments, cfg) : html).replace(AGE_RE, '');
             if (card._sig !== sig) {
                 if (active && card.contains(active)) {
                     if (active.hasAttribute('data-cicd-pool-toggle')) refocusToggle = id;

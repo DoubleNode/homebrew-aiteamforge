@@ -49,7 +49,10 @@ const MAX_JOB_CLASSES = 256;
 const MAX_REASON = 500;
 const JOB_CLASS_VALUES = ['long', 'short'];
 
-/** Threshold name -> [min, max, integer?]. Inclusive bounds. */
+/**
+ * Threshold name -> [min, max, integer?, minExclusive?]. Bounds are inclusive unless the optional 4th
+ * element is true, which makes `min` EXCLUSIVE (XACA-2078: a ratio of 0 would refuse every host).
+ */
 const THRESHOLD_BOUNDS = {
     memReclaimableBytes: [0, 1024 * GIB, true],
     swapUsedBytes:       [0, 1024 * GIB, true],
@@ -58,6 +61,7 @@ const THRESHOLD_BOUNDS = {
     pollStaleMs:         [1000, 600000, true],
     memPressureLevel:    [1, 4, true],
     swapGrowthBytesPerHour: [0, 1024 * GIB, true],
+    swapUsedRatio:       [0, 1, false, true],
 };
 
 /**
@@ -65,7 +69,8 @@ const THRESHOLD_BOUNDS = {
  * requireAll, so a stored pool written before these existed would fail to load if they were required.
  * They are OPTIONAL in storage; effectiveThresholds() fills them from DEFAULT_THRESHOLDS when absent.
  */
-const OPTIONAL_THRESHOLDS = ['memPressureLevel', 'swapGrowthBytesPerHour'];
+// XACA-2078: swapUsedRatio joins them for the same reason.
+const OPTIONAL_THRESHOLDS = ['memPressureLevel', 'swapGrowthBytesPerHour', 'swapUsedRatio'];
 
 const DEFAULT_THRESHOLDS = Object.freeze({
     memReclaimableBytes: 1.5 * GIB,   // macOS job needs >= 1.5 GiB (XACA-1436)
@@ -79,6 +84,19 @@ const DEFAULT_THRESHOLDS = Object.freeze({
     // measured: a host genuinely thrashing pages out far more than that on a 16 GiB box, while a sticky
     // high-water mark (the 2026-10-31 m1mini case: 3.6 GiB used, flat) reads ~0. Revisit with fleet data.
     swapGrowthBytesPerHour: GIB,
+    // XACA-2078: refuse when swapUsed / swapTotal >= this, for PRESSURE-REPORTING agents (memPressureLevel
+    // present) that send swapTotalBytes; legacy agents keep the absolute swapUsedBytes gate instead.
+    // macOS grows swap on demand, so near-full swap means the
+    // host is out of headroom even while memPressureLevel still reads normal.
+    swapUsedRatio: 0.90,
+});
+
+/**
+ * XACA-2078: machine-readable notes on thresholds whose scope is narrower than the name suggests.
+ * Served as `config.thresholdNotes` by GET /api/ci-pool so the UI can label them honestly.
+ */
+const THRESHOLD_NOTES = Object.freeze({
+    swapUsedBytes: 'legacy-agents-only', // only gates agents that do not report memPressureLevel
 });
 
 const DEFAULT_JOB_CLASSES = Object.freeze({
@@ -157,14 +175,15 @@ function unknownFields(obj, allowed, where) {
 function validateThresholds(t, where, requireAll) {
     if (!isPlainObject(t)) return [`${where}: must be an object`];
     const errs = unknownFields(t, Object.keys(THRESHOLD_BOUNDS), where);
-    for (const [name, [min, max, int]] of Object.entries(THRESHOLD_BOUNDS)) {
+    for (const [name, [min, max, int, minExclusive]] of Object.entries(THRESHOLD_BOUNDS)) {
         if (!has(t, name)) {
             if (requireAll && !OPTIONAL_THRESHOLDS.includes(name)) errs.push(`${where}.${name}: required`);
             continue;
         }
         const v = t[name];
-        if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max || (int && !Number.isInteger(v))) {
-            errs.push(`${where}.${name}: must be a ${int ? 'integer' : 'number'} in [${min}, ${max}]`);
+        const belowMin = minExclusive ? v <= min : v < min;
+        if (typeof v !== 'number' || !Number.isFinite(v) || belowMin || v > max || (int && !Number.isInteger(v))) {
+            errs.push(`${where}.${name}: must be a ${int ? 'integer' : 'number'} in ${minExclusive ? '(' : '['}${min}, ${max}]`);
         }
     }
     return errs;
@@ -604,7 +623,7 @@ function createPoolStore(opts) {
 }
 
 module.exports = {
-    SCHEMA_VERSION, GIB, DEFAULT_THRESHOLDS, DEFAULT_JOB_CLASSES, THRESHOLD_BOUNDS,
+    SCHEMA_VERSION, GIB, DEFAULT_THRESHOLDS, DEFAULT_JOB_CLASSES, THRESHOLD_BOUNDS, THRESHOLD_NOTES,
     MACHINE_ID_RE, REPO_RE, DEFAULT_FALLBACK_SWITCHES, MAX_FALLBACK_SWITCHES, validateFallbackSwitches,
     defaultPool, defaultConfig, defaultMachine, validatePool, validateConfig, validateMachine,
     hashSecret, migrateAliases, createPoolStore, validateRepos, MAX_BOUND_REPOS,

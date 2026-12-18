@@ -11,7 +11,9 @@ const { GIB, DEFAULT_THRESHOLDS } = require('../lib/ci-pool-store');
 const NOW = 1_800_000_000_000;
 const base = () => ({
     memTotalBytes: 16 * GIB, memReclaimableBytes: 4 * GIB, memFreePct: 45, swapUsedBytes: 1 * GIB,
-    swapTotalBytes: 3 * GIB, load1: 2, load5: 2, ncpu: 10, vmState: 'running', memPressureLevel: 1,
+    // XACA-2078: 64 GiB total keeps every matrix case (max 3 GiB used) far below swapUsedRatio, so the frozen
+    // pre-extraction copy (which predates the swap-exhaustion gate) stays a valid parity oracle.
+    swapTotalBytes: 64 * GIB, load1: 2, load5: 2, ncpu: 10, vmState: 'running', memPressureLevel: 1,
 });
 const mk = (cap, extra) => Object.assign({
     receivedAt: NOW - 5000, capacity: Object.assign(base(), cap), slots: [{ os: 'Linux', state: 'idle' }, { os: 'macOS', state: 'idle' }],
