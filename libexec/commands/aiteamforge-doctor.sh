@@ -111,6 +111,7 @@ Components:
   services        Running services + LCARS server durability (XACA-0655)
   lcars-port-drift  LCARS server bound to a non-canonical port (XACA-0706/0613)
   lcars-python-runtime  LCARS python >=3.10 floor + launchd-context resolver + server.py 3.9-safety (XACA-0713)
+  release-test-python  A python3 that can run the release-test suite (pytest + provider 'requires'); slow, not in --preflight (XACA-2001)
   launchagents    LaunchAgent status
   git             Git repository health
   network         Network connectivity (Tailscale if configured)
@@ -2293,6 +2294,187 @@ check_lcars_python_runtime() {
   fi
 }
 
+# ─────────────────────────────────────────────────────────────────────────────
+# XACA-2001: can this machine run the release-test suite?
+#
+# `kb-release test` (XACA-1800) resolves the interpreter for every
+# `<python> -m <module>` provider itself ($AITEAMFORGE_TEST_PYTHON, else the
+# first python3 on PATH that can import the module plus the provider's
+# `requires`) and REFUSES, posting nothing, when none can. This check asks the
+# same question before a release run does. It calls the runner's own code
+# (release_providers.load_providers, release_runner.resolve_interpreter and
+# _preflight_message) through `python3 -I -c`, so the doctor and the runner can
+# never disagree about which interpreter is used or what the fix is.
+#
+# WARN only, never FAIL: the runner stays the hard gate. NOT part of --preflight:
+# each candidate's import probe can take up to PREFLIGHT_TIMEOUT_SEC (60s).
+# No --fix: pytest is a dev-only dependency and must NOT go into
+# share/requirements.txt (it would land in every consumer venv).
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Probe body. stdin: "<team>\t<kanban_dir>" lines; argv[1]: share/kanban-hooks.
+# stdout: "<pass|warn|info>\t<message>" lines. Any crash becomes a warn line, so
+# a broken probe can never read as a pass.
+_RTP_PROBE_PY=$(cat <<'PY'
+import os
+import shlex
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+
+def emit(level, msg):
+    sys.stdout.write("%s\t%s\n" % (level, " ".join(str(msg).split())))
+
+
+try:
+    import release_providers as rp
+    import release_runner as rr
+
+    seen_dirs, seen = set(), set()
+    configs = probed = 0
+    for line in sys.stdin:
+        team, _sep, kdir = line.rstrip("\n").partition("\t")
+        if not kdir:
+            continue
+        kdir = os.path.normpath(kdir)
+        if kdir in seen_dirs:
+            continue
+        seen_dirs.add(kdir)
+        path = os.path.join(kdir, "config", "test-providers.json")
+        if not os.path.isfile(path):
+            continue
+        configs += 1
+        try:
+            doc = rp.load_providers(path)
+        except rp.ProvidersError as e:
+            detail = e.args[0] if e.args else e
+            if isinstance(detail, list):
+                detail = " ".join(str(d) for d in detail)
+            emit("warn", "%s: release tests cannot run, test-providers.json is invalid: %s" % (team, detail))
+            continue
+        repo = os.path.dirname(kdir)   # the team repo: where `kb-release test --repo-dir .` runs
+        for stage in sorted(doc.get("stages") or {}):
+            for p in rp.providers_for_stage(doc, stage):
+                name = p.get("name")
+                if p.get("kind") == "manual" or (team, name) in seen:
+                    continue
+                seen.add((team, name))
+                for field, key in (("listCommand", rr.LIST_KEY % name), ("command", name)):
+                    label = name if field == "command" else "%s (listCommand)" % name
+                    res = rr.resolve_interpreter(p, repo_dir=repo, field=field)
+                    if res is None:
+                        try:
+                            shaped = rr.python_module_command(shlex.split(p.get(field) or ""))
+                        except ValueError:
+                            shaped = None
+                        if shaped is not None:
+                            emit("info", "%s/%s: not probed (a secret or the cwd is unavailable here)" % (team, label))
+                        continue
+                    probed += 1
+                    if res["interpreter"]:
+                        emit("pass", "%s/%s: %s imports %s" % (team, label, res["interpreter"], ", ".join(res["modules"])))
+                    else:
+                        emit("warn", "%s: kb-release test would refuse: %s" % (team, rr._preflight_message(key, res)))
+    if not configs:
+        emit("info", "no team on this machine has a config/test-providers.json; nothing to check")
+    elif not probed:
+        emit("info", "no '<python> -m <module>' release-test provider is configured; nothing to check")
+except Exception as e:   # noqa: BLE001  never let a crashed probe pass silently
+    emit("warn", "release-test python probe crashed: %s: %s" % (type(e).__name__, e))
+PY
+)
+
+# Kanban dir for a configured (BASE) team id: same resolver order as
+# check_board_resolution (registry instance key, then get_kanban_dir).
+_rtp_team_kanban_dir() {
+  local team="$1" key="$1" dir=""
+  if command -v aiteamforge_resolve_team_key >/dev/null 2>&1; then
+    key=$(aiteamforge_resolve_team_key "$team" 2>/dev/null) || key="$team"
+    [ -z "$key" ] && key="$team"
+  fi
+  if command -v aiteamforge_team_kanban_dir >/dev/null 2>&1; then
+    dir=$(aiteamforge_team_kanban_dir "$key" 2>/dev/null) || dir=""
+  fi
+  if [ -z "$dir" ] && command -v get_kanban_dir >/dev/null 2>&1; then
+    dir=$(get_kanban_dir "$team" 2>/dev/null) || dir=""
+  fi
+  printf '%s' "$dir"
+  return 0
+}
+
+check_release_test_python() {
+  print_section "Checking Release-Test Python (XACA-2001)"
+
+  local hooks="${LIBEXEC_DIR}/../share/kanban-hooks"
+  if [ ! -f "${hooks}/release_runner.py" ] || [ ! -f "${hooks}/release_providers.py" ]; then
+    check_result warn "Release-test python: release runner modules not found (${hooks}); check skipped" \
+      "Reinstall: brew upgrade aiteamforge"
+    return 0
+  fi
+
+  # The probe itself needs only the stdlib; the CANDIDATES it tests come from
+  # this shell's PATH / AITEAMFORGE_TEST_PYTHON, exactly as kb-release test sees them.
+  local py="${AITEAMFORGE_PYTHON:-}"
+  if [ -z "$py" ] || [ ! -x "$py" ]; then
+    py="$(command -v python3 2>/dev/null || true)"
+  fi
+  if [ -z "$py" ]; then
+    check_result warn "Release-test python: no python3 found to run the probe; release tests cannot run here either" \
+      "Install python3, then re-run: aiteamforge doctor --check release-test-python"
+    return 0
+  fi
+
+  # "<team>\t<kanban_dir>" for every team on this machine: the team-paths
+  # registry (overlay + seed; it carries teams such as academy that are not in
+  # .aiteamforge-config's .teams[]), the configured base ids, and the working
+  # dir's own kanban/. The probe de-duplicates dirs and skips any without a
+  # config/test-providers.json.
+  local pairs="" teams_str="" team kdir working_dir=""
+  if command -v _aiteamforge_resolve_all >/dev/null 2>&1 \
+    && command -v _aiteamforge_load_overlay_rows >/dev/null 2>&1 \
+    && command -v _aiteamforge_load_default_rows >/dev/null 2>&1; then
+    # ONE pass over overlay + seed (the aiteamforge_team_from_code idiom):
+    # same answers as aiteamforge_team_kanban_dir per team, ~15x faster.
+    _aiteamforge_load_overlay_rows "kanban_dir" 2>/dev/null || true
+    _aiteamforge_load_default_rows "kanban_dir" 2>/dev/null || true
+    if _aiteamforge_resolve_all "kanban_dir" "${_ATF_OVR_ROWS:-}" "${_ATF_DEF_ROWS:-}" 2>/dev/null; then
+      pairs=$(printf '%s' "${_ATF_RESOLVED_ALL:-}" | cut -f1,2)
+      [ -n "$pairs" ] && pairs="${pairs}"$'\n'
+    fi
+  elif command -v aiteamforge_list_teams >/dev/null 2>&1; then
+    teams_str=$(aiteamforge_list_teams 2>/dev/null | tr '\n' ' ') || teams_str=""
+  fi
+  teams_str="${teams_str} $(get_configured_teams 2>/dev/null || true)"
+  for team in $teams_str; do
+    kdir=$(_rtp_team_kanban_dir "$team")
+    [ -n "$kdir" ] && pairs="${pairs}${team}"$'\t'"${kdir}"$'\n'
+  done
+  working_dir=$(get_working_dir 2>/dev/null) || true
+  if [ -n "$working_dir" ] && [ -d "${working_dir}/kanban" ]; then
+    pairs="${pairs}working-dir"$'\t'"${working_dir}/kanban"$'\n'
+  fi
+
+  local out="" rc=0
+  out=$(printf '%s' "$pairs" | "$py" -I -c "$_RTP_PROBE_PY" "$hooks" 2>&1) || rc=$?
+
+  local level msg seen=0 last=""
+  while IFS=$'\t' read -r level msg; do
+    case "$level" in
+      pass) check_result pass "$msg"; seen=1 ;;
+      warn) check_result warn "$msg"; seen=1 ;;
+      info) print_info "Release-test python: $msg"; seen=1 ;;
+      *) [ -n "$level" ] && last="${level}${msg:+ $msg}" ;;
+    esac
+  done <<< "$out"
+
+  if [ "$rc" -ne 0 ] || [ "$seen" -eq 0 ]; then
+    check_result warn "Release-test python probe failed (rc=${rc}, ${py}): ${last:-no output}" \
+      "Re-run: aiteamforge doctor --check release-test-python --verbose"
+  fi
+  return 0
+}
+
 # XACA-1269: reporter callback for _xaca1269_check_installer_only_launchagents
 # (libexec/lib/launchagents.sh). Remediation is printed unconditionally (NOT
 # VERBOSE-gated) for non-pass results, same contract as the mandatory-agent FAIL.
@@ -2757,6 +2939,9 @@ case "$CHECK_COMPONENT" in
   lcars-python-runtime)
     check_lcars_python_runtime
     ;;
+  release-test-python)
+    check_release_test_python
+    ;;
   launchagents)
     check_launchagents
     ;;
@@ -2788,6 +2973,7 @@ case "$CHECK_COMPONENT" in
     check_services
     check_lcars_port_drift
     check_lcars_python_runtime
+    check_release_test_python
     check_launchagents
     check_git
     check_network
