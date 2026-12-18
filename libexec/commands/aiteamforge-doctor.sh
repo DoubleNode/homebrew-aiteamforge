@@ -5,6 +5,13 @@
 
 set -eo pipefail
 
+# XACA-1934: doctor is read-only toward the keg. Python it starts from the keg
+# (e.g. lcars_ports.py in check_lcars_port_drift) would otherwise write
+# __pycache__/*.pyc INTO the Cellar, and launchd WatchPaths on the Cellar dir is
+# recursive, so that write fired com.aiteamforge.cellar-watch: a full working-dir
+# refresh caused by a health check. Exported so every child python inherits it.
+export PYTHONDONTWRITEBYTECODE=1
+
 # Get framework location
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIBEXEC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -2206,7 +2213,7 @@ check_lcars_port_drift() {
 #   1. server.py 3.9 import-safety — the canonical server.py uses PEP-604
 #      `int | None` annotations. Without `from __future__ import annotations`
 #      these eval at import time and raise TypeError on macOS system python 3.9.6.
-#      We py_compile it under /usr/bin/python3 (the 3.9 that crashed it).
+#      We compile it in memory under /usr/bin/python3 (the 3.9 that crashed it).
 #
 #   2. Runtime resolver under a LAUNCHD / non-login PATH — the root cause. The
 #      com.aiteamforge.lcars-health daemon runs with no /opt/homebrew/bin on
@@ -2227,7 +2234,9 @@ check_lcars_python_runtime() {
     if [ -x /usr/bin/python3 ]; then
       local sysver
       sysver="$(/usr/bin/python3 --version 2>&1 | awk '{print $2}')"
-      if /usr/bin/python3 -c "import py_compile; py_compile.compile('${server_py}', doraise=True)" >/dev/null 2>&1; then
+      # XACA-1934: compile in memory; py_compile always writes a .pyc (it ignores
+      # PYTHONDONTWRITEBYTECODE). Same syntax check, path passed as argv.
+      if /usr/bin/python3 -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$server_py" >/dev/null 2>&1; then
         check_result pass "server.py compiles under system python3 (${sysver:-?}) — 3.9-safe"
       else
         check_result fail "server.py FAILS to compile under system python3 (${sysver:-?}) — PEP-604 annotations not deferred (XACA-0713)" \
