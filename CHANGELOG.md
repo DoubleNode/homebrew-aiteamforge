@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1934: Read-only doctor no longer sets off a cellar-watch refresh (XACA-1934)
+- Tap files updated in this publish: `share/scripts/cellar-watch-trigger.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2078 back-merge hotfix/1.75.8 into develop (XACA-2114)
 - XACA-2114: XACA-2078 back-merge hotfix/1.75.8 into develop (XACA-2114)
 - Tap files updated in this publish: `fleet-monitor/server/config/notice_types.json`,`fleet-monitor/server/lib/ci-dispatch-alerts.js` `fleet-monitor/server/lib/ci-dispatch-placement.js`,`fleet-monitor/server/lib/ci-dispatcher.js` `fleet-monitor/server/lib/ci-pool-routes.js`,`fleet-monitor/server/lib/ci-pool-store.js` `fleet-monitor/server/package.json`,`fleet-monitor/server/public/shared/css/lcars-ci-pool.css` (+10 more). Run `brew upgrade aiteamforge` to receive them.
