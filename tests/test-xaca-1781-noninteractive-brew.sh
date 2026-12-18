@@ -85,6 +85,20 @@ S_UPG_EXIT="$TEST_TMP_DIR/brew-upgrade-exit"
 S_UPG_DONE="$TEST_TMP_DIR/brew-upgrade-done"
 S_UNTRUSTED="$TEST_TMP_DIR/brew-info-untrusted"
 
+# XACA-1935: `brew --prefix` points into the sandbox (never the host's real keg), and an
+# advancing `brew upgrade` lays down a new keg whose upgrade script is this stub. The
+# real upgrade.sh hands off to it after the in-process upgrade; the stub prints the
+# success line the table asserts on.
+S_PREFIX="$TEST_TMP_DIR/brew-prefix"
+S_STUB="$TEST_TMP_DIR/new-keg-upgrade-stub.sh"
+cat > "$S_STUB" <<'STUB_EOF'
+#!/bin/bash
+echo "new-keg upgrade stub: AITEAMFORGE_BREW_UPGRADE_DONE=${AITEAMFORGE_BREW_UPGRADE_DONE:-} REEXEC=${AITEAMFORGE_UPGRADE_REEXEC:-}"
+echo "Dev-team has been upgraded successfully!"
+exit 0
+STUB_EOF
+chmod +x "$S_STUB"
+
 # shellcheck disable=SC2016
 cat > "$_MOCK_BIN/brew" <<'MOCK_EOF'
 #!/bin/bash
@@ -113,7 +127,16 @@ case "$1 $2" in
         exit 0 ;;
     "upgrade aiteamforge")
         [ -n "${S_UPG_DONE:-}" ] && touch "$S_UPG_DONE"
-        exit "$(cat "${S_UPG_EXIT:-}" 2>/dev/null || echo 0)" ;;
+        _rc="$(cat "${S_UPG_EXIT:-}" 2>/dev/null || echo 0)"
+        # XACA-1935: an advancing upgrade lays down a NEW keg under the sandbox prefix;
+        # upgrade.sh then hands off to its (stub) upgrade script.
+        if [ "$_rc" = 0 ] && [ -f "${S_VER_POST:-}" ] && [ -n "${S_PREFIX:-}" ]; then
+            _k="$S_PREFIX/opt/aiteamforge/libexec"
+            mkdir -p "$_k/libexec/commands"
+            awk '{print $NF}' "$S_VER_POST" > "$_k/VERSION"
+            cp "$S_STUB" "$_k/libexec/commands/aiteamforge-upgrade.sh"
+        fi
+        exit "$_rc" ;;
     "info aiteamforge"*)
         if [ -f "${S_UNTRUSTED:-}" ]; then
             # Exits NON-ZERO like a real refusing brew. Before the XACA-1781 fix,
@@ -126,7 +149,8 @@ case "$1 $2" in
         echo '[{"versions":{"stable":"0.15.0"}}]'
         exit 0 ;;
     "trust --tap"*) exit 0 ;;
-    "--prefix"*) echo "/opt/homebrew"; exit 0 ;;
+    "--prefix aiteamforge") echo "$S_PREFIX/opt/aiteamforge"; exit 0 ;;
+    "--prefix"*) echo "$S_PREFIX"; exit 0 ;;
     *) exit 0 ;;
 esac
 MOCK_EOF
@@ -137,6 +161,7 @@ _reset_shim() {
     rm -f "$S_LIST" "$S_VER" "$S_VER_POST" "$S_OUTDATED" "$S_OUTDATED_ONCE" \
           "$S_OUTDATED_SEEN" "$S_UPG_EXIT" "$S_UPG_DONE" "$S_UNTRUSTED" \
           "$_AITEAMFORGE_DIR/.installed-version"
+    rm -rf "$S_PREFIX"
 }
 
 # Scenario setup (all start from a fresh shim; formula installed at 0.14.0).
@@ -194,6 +219,7 @@ _run_upgrade() {
         S_OUTDATED="$S_OUTDATED" S_OUTDATED_ONCE="$S_OUTDATED_ONCE" \
         S_OUTDATED_SEEN="$S_OUTDATED_SEEN" S_UPG_EXIT="$S_UPG_EXIT" \
         S_UPG_DONE="$S_UPG_DONE" S_UNTRUSTED="$S_UNTRUSTED" \
+        S_PREFIX="$S_PREFIX" S_STUB="$S_STUB" \
         bash "$UPGRADE_SH" "$@" < /dev/null > "$_UPGRADE_OUTPUT_FILE" 2>&1
     UPGRADE_EXIT=$?
     UPGRADE_OUTPUT="$(cat "$_UPGRADE_OUTPUT_FILE")"

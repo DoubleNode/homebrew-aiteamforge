@@ -94,6 +94,10 @@ UPGRADE_BREW_FAILED_REASON=""
 # Whether aiteamforge is installed via Homebrew (decides version-stamp source and
 # whether the no-advance check applies at all). Resolved in check_brew_updates().
 UPGRADE_VIA_BREW=false
+# XACA-1935: true once THIS process has run `brew upgrade aiteamforge`. The formula's bin
+# stub pins AITEAMFORGE_HOME to the VERSIONED keg (Cellar/aiteamforge/<old>/libexec),
+# which brew cleanup removes; _reexec_new_keg_upgrade then hands off to the new keg.
+UPGRADE_BREW_RAN_IN_PROCESS=false
 # Real installed brew version AFTER the brew step (parsed from `brew list --versions`).
 # Used to stamp .installed-version accurately so doctor/status drift detection is
 # not fooled into thinking the box advanced when brew never did.
@@ -151,11 +155,22 @@ Examples:
   aiteamforge upgrade --dry-run     # Preview changes
   aiteamforge upgrade --force       # Re-install even if current
 
+When this command runs 'brew upgrade aiteamforge' itself and the version advances,
+it hands off to the NEW version's upgrade (same options) for the refresh, because
+brew removes the old version this process was started from. If the new version
+cannot be found, or the framework directory is missing, the upgrade fails (exit 1)
+instead of reporting success with nothing refreshed.
+
 Exit Codes:
   0 - Upgrade successful or already up to date
   1 - Upgrade failed
 EOF
 }
+
+# XACA-1935: keep the original argv. The loop below shifts it away, and a hand-off to
+# the new keg after an in-process `brew upgrade` (_reexec_new_keg_upgrade) must re-run
+# the exact same command.
+_UPGRADE_ORIG_ARGS=("$@")
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -200,8 +215,9 @@ FRAMEWORK_DIR=$(get_framework_dir)
 WORKING_DIR=$(get_working_dir)
 CURRENT_VERSION=$(get_installed_version)
 
-# Banner
-[[ -t 1 ]] && clear
+# Banner. XACA-1935: a hand-off child (AITEAMFORGE_UPGRADE_REEXEC=1) does not clear, so
+# the parent's brew output stays on screen above it.
+[[ -t 1 ]] && [ "${AITEAMFORGE_UPGRADE_REEXEC:-}" != "1" ] && clear
 print_header "AITEAMFORGE UPGRADE"
 
 echo "Current version: ${CURRENT_VERSION:-unknown}"
@@ -250,6 +266,8 @@ _run_brew_upgrade_checked() {
   fi
   # XACA-0702: never let a non-zero brew exit kill the script before we can
   # report it. Capture the outcome, then compare pre/post installed versions.
+  # XACA-1935: brew may now have removed the keg this process runs from.
+  UPGRADE_BREW_RAN_IN_PROCESS=true
   if brew upgrade aiteamforge; then
     print_success "Formula upgraded"
   else
@@ -7601,7 +7619,112 @@ show_changelog() {
 }
 
 # Run upgrade
+# XACA-1935: hand off to the NEW keg after this process upgraded brew.
+#
+# The formula's bin stub exports AITEAMFORGE_HOME="#{libexec}", the VERSIONED keg
+# (/opt/homebrew/Cellar/aiteamforge/<old>/libexec). `brew upgrade` installs <new> and
+# brew cleanup then deletes <old>, but this process still has FRAMEWORK_DIR (and every
+# path derived from it) pointing at <old>. Before this fix every refresh step printed
+# "not found" and skipped, and the run still said "upgraded successfully!" (seen on three
+# fleet hosts during XACA-1688; only the cellar-watch LaunchAgent repaired them). The
+# fix: re-run the same command from the new keg's own upgrade script, with the original
+# argv. Re-resolving FRAMEWORK_DIR in place would not be enough: this script's own code
+# is the OLD version and would refresh with old logic.
+#
+# The child gets AITEAMFORGE_BREW_UPGRADE_DONE=1 (brew already ran: do not run it again)
+# and AITEAMFORGE_UPGRADE_REEXEC=1 (loop guard: never hand off twice). exec replaces
+# this process, so the child's exit status is the run's.
+#
+# The new keg is located through `brew --prefix aiteamforge` (the unversioned opt link,
+# which brew repoints) and resolved physically, so AITEAMFORGE_HOME has the same
+# Cellar form the bin stub exports. Its VERSION must equal the version brew reports
+# (minus a `_N` revision suffix): a mismatch means opt does not point at what brew just
+# installed, and we refuse rather than run some other version. If the new keg cannot
+# be found or checked, the run fails (exit 1) instead of refreshing from a keg that is
+# gone or stale.
+_upgrade_handoff_fail() {
+  print_error "╔═══════════════════════════════════════════════════════════════╗"
+  print_error "║            UPGRADE INCOMPLETE — WORKING DIR NOT REFRESHED      ║"
+  print_error "╚═══════════════════════════════════════════════════════════════╝"
+  print_error "Cannot hand off to the new aiteamforge after 'brew upgrade': $1"
+  print_error "Homebrew upgraded the formula, but nothing in ${WORKING_DIR:-the working dir} was refreshed."
+  print_error "Reason: new-keg-handoff-failed"
+  echo ""
+  print_error "Remediation (runs the new version's refresh):"
+  echo "  AITEAMFORGE_BREW_UPGRADE_DONE=1 aiteamforge upgrade --non-interactive"
+  echo "  aiteamforge doctor"
+  exit 1
+}
+
+_reexec_new_keg_upgrade() {
+  [ "$UPGRADE_BREW_RAN_IN_PROCESS" = true ] || return 0
+  [ "$UPGRADE_BREW_FAILED" = true ] && return 0   # brew did not advance: the failure box reports it
+  [ "$DRY_RUN" = true ] && return 0
+  if [ "${AITEAMFORGE_UPGRADE_REEXEC:-}" = "1" ]; then
+    print_warning "Already running as a hand-off from an older aiteamforge; not handing off again (XACA-1935 loop guard)"
+    return 0
+  fi
+
+  local opt_dir="" new_home="" new_script="" new_version="" want_version=""
+  opt_dir="$(brew --prefix aiteamforge 2>/dev/null || true)"
+  if [ -z "$opt_dir" ] || [ ! -d "$opt_dir/libexec" ]; then
+    _upgrade_handoff_fail "new keg not found ('brew --prefix aiteamforge' gave '${opt_dir}', no libexec/ there)"
+  fi
+  new_home="$(cd -P "$opt_dir/libexec" 2>/dev/null && pwd || true)"
+  new_script="${new_home}/libexec/commands/aiteamforge-upgrade.sh"
+  if [ -z "$new_home" ] || [ ! -f "$new_script" ]; then
+    _upgrade_handoff_fail "new keg has no upgrade script (${new_script})"
+  fi
+  want_version="${UPGRADE_BREW_VERSION%%_*}"
+  if [ -n "$want_version" ]; then
+    new_version="$(tr -d '[:space:]' < "${new_home}/VERSION" 2>/dev/null || true)"
+    if [ "$new_version" != "$want_version" ]; then
+      _upgrade_handoff_fail "new keg ${new_home} is version '${new_version:-unknown}', but brew reports ${UPGRADE_BREW_VERSION}"
+    fi
+  fi
+
+  print_info "Handing off to the new aiteamforge (${want_version:-unknown}): ${new_script}"
+  print_info "(this process runs from ${LIBEXEC_DIR}, which brew may have removed)"
+  echo ""
+  exec env AITEAMFORGE_HOME="$new_home" \
+    AITEAMFORGE_BREW_UPGRADE_DONE=1 \
+    AITEAMFORGE_UPGRADE_REEXEC=1 \
+    "${BASH:-/bin/bash}" "$new_script" ${_UPGRADE_ORIG_ARGS[@]+"${_UPGRADE_ORIG_ARGS[@]}"}
+}
+
+# XACA-1935: fail loud when the framework dir is gone. Every refresh step reads from
+# FRAMEWORK_DIR and only WARNS ("not found") when its source is missing, so a missing
+# FRAMEWORK_DIR used to produce a run that refreshed nothing and still exited 0. This is
+# the backstop for any path the hand-off above does not cover (a caller that upgraded
+# brew itself but invoked the OLD keg's script, a hand-off child whose keg vanished, a
+# stale AITEAMFORGE_HOME). Two roots are checked: FRAMEWORK_DIR (every share/ source) and
+# LIBEXEC_DIR/installers (this script's own keg; the installers the refresh calls). It checks
+# the directory, not FRAMEWORK_DIR/share, on purpose: a removed keg removes the whole
+# directory, and the upgrade test suites run against a deliberately empty framework dir.
+# Skipped under --dry-run, which changes nothing.
+_assert_framework_present() {
+  [ "$DRY_RUN" = true ] && return 0
+  local missing=""
+  [ -d "$FRAMEWORK_DIR" ] || missing="${FRAMEWORK_DIR}"
+  [ -d "${LIBEXEC_DIR}/installers" ] || missing="${missing:+${missing}, }${LIBEXEC_DIR}/installers"
+  [ -z "$missing" ] && return 0
+  print_error "╔═══════════════════════════════════════════════════════════════╗"
+  print_error "║            UPGRADE FAILED — FRAMEWORK DIRECTORY MISSING        ║"
+  print_error "╚═══════════════════════════════════════════════════════════════╝"
+  print_error "Framework directory not found: ${missing}"
+  print_error "Nothing can be refreshed from it. A 'brew upgrade' probably removed this keg"
+  print_error "after this command started (AITEAMFORGE_HOME=${AITEAMFORGE_HOME:-<unset>})."
+  print_error "Reason: framework-dir-missing"
+  echo ""
+  print_error "Remediation (a fresh shell picks up the current keg):"
+  echo "  AITEAMFORGE_BREW_UPGRADE_DONE=1 aiteamforge upgrade --non-interactive"
+  echo "  aiteamforge doctor"
+  exit 1
+}
+
 check_brew_updates
+_reexec_new_keg_upgrade
+_assert_framework_present
 update_templates
 update_lcars
 update_kanban_hooks

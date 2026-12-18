@@ -152,6 +152,12 @@ case "$1 $2" in
         ;;
     "outdated aiteamforge")
         # stdout presence = OUTDATED; empty stdout = UP TO DATE.
+        # XACA-1935: once an upgrade has ADVANCED the version (post differs from pre),
+        # the formula is current, as with real brew. The hand-off child re-probes.
+        if [ -f "${MOCK_BREW_UPGRADE_DONE_FILE:-}" ] && [ -s "${MOCK_BREW_LIST_VERSIONS_POST_FILE:-}" ] \
+            && ! cmp -s "${MOCK_BREW_LIST_VERSIONS_POST_FILE}" "${MOCK_BREW_LIST_VERSIONS_PRE_FILE:-/dev/null}"; then
+            exit 0
+        fi
         cat "${MOCK_BREW_OUTDATED_OUTPUT_FILE:-/dev/null}" 2>/dev/null || true
         ;;
     "upgrade aiteamforge")
@@ -159,7 +165,17 @@ case "$1 $2" in
         if [ -n "${MOCK_BREW_UPGRADE_DONE_FILE:-}" ]; then
             touch "$MOCK_BREW_UPGRADE_DONE_FILE"
         fi
-        exit "$(cat "${MOCK_BREW_UPGRADE_EXIT_FILE:-/dev/null}" 2>/dev/null || echo 0)"
+        _rc="$(cat "${MOCK_BREW_UPGRADE_EXIT_FILE:-/dev/null}" 2>/dev/null || echo 0)"
+        _rc="${_rc:-0}"
+        # XACA-1935: lay down the NEW keg under the sandbox prefix, versioned like the
+        # post-upgrade `brew list --versions`; upgrade.sh hands off to its stub script.
+        if [ "$_rc" = 0 ] && [ -s "${MOCK_BREW_LIST_VERSIONS_POST_FILE:-}" ] && [ -n "${MOCK_BREW_PREFIX:-}" ]; then
+            _k="$MOCK_BREW_PREFIX/opt/aiteamforge/libexec"
+            mkdir -p "$_k/libexec/commands"
+            awk '{print $NF}' "$MOCK_BREW_LIST_VERSIONS_POST_FILE" > "$_k/VERSION"
+            cp "$MOCK_NEW_KEG_STUB" "$_k/libexec/commands/aiteamforge-upgrade.sh"
+        fi
+        exit "$_rc"
         ;;
     "info aiteamforge")
         # Returns JSON for jq version parse in check_brew_updates.
@@ -169,8 +185,12 @@ case "$1 $2" in
     "trust --tap"*)
         exit 0
         ;;
+    "--prefix aiteamforge")
+        # XACA-1935: sandbox prefix, never the host's real keg.
+        echo "$MOCK_BREW_PREFIX/opt/aiteamforge"
+        ;;
     "--prefix"*)
-        echo "/opt/homebrew"
+        echo "$MOCK_BREW_PREFIX"
         ;;
     *)
         exit 0
@@ -187,10 +207,25 @@ export MOCK_BREW_OUTDATED_OUTPUT_FILE
 export MOCK_BREW_UPGRADE_EXIT_FILE
 export MOCK_BREW_UPGRADE_DONE_FILE
 
+# XACA-1935: after an advancing in-process `brew upgrade`, upgrade.sh hands off to the
+# NEW keg's upgrade script. The mock lays that keg down under this sandbox prefix. Its
+# script execs the REAL upgrade.sh under test, so the hand-off child (AITEAMFORGE_HOME =
+# the sandbox keg, which has no share/ so every refresh sweep bails) runs the real
+# success path and writes the real .installed-version stamp asserted below.
+MOCK_BREW_PREFIX="$TEST_TMP_DIR/brew-prefix"
+MOCK_NEW_KEG_STUB="$TEST_TMP_DIR/new-keg-upgrade-stub.sh"
+cat > "$MOCK_NEW_KEG_STUB" <<STUB_EOF
+#!/bin/bash
+exec "\${BASH:-bash}" "$UPGRADE_SH" "\$@"
+STUB_EOF
+chmod +x "$MOCK_NEW_KEG_STUB"
+export MOCK_BREW_PREFIX MOCK_NEW_KEG_STUB
+
 # Helper: reset brew call log and upgrade-done marker.
 _reset_mock_state() {
     : > "$BREW_CALL_LOG"
     rm -f "$MOCK_BREW_UPGRADE_DONE_FILE"
+    rm -rf "$MOCK_BREW_PREFIX"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
