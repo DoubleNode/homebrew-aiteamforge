@@ -39292,6 +39292,15 @@ print(len(d) if isinstance(d, dict) else "notdict")' "$map_path" 2>/dev/null)
             _kb_msg_cont "path: $xf_path"
             _kb_msg_cont "needs iCloud Drive signed in and synced here (System Settings), not a shell command"
             blocked=$((blocked + 1)) ;;
+        unreadable)
+            # XACA-2077: the cd into _INBOX worked but listing it did not (macOS
+            # privacy/TCC, typically an SSH login without Full Disk Access).
+            # Files may be pending that this Mac cannot see: never "[ok] empty".
+            _kb_msg_row "[BLOCKED]" "transfer inbox" "_INBOX not readable — macOS privacy permission denied"
+            _kb_msg_cont "path: $xf_path"
+            _kb_msg_cont "fix: System Settings > Privacy & Security > Full Disk Access for this terminal app"
+            _kb_msg_cont "over SSH: Sharing > Remote Login > allow full disk access for remote users, then start a NEW login"
+            blocked=$((blocked + 1)) ;;
         no_store)
             # Not "cannot check" wording: that phrase means a doctor TOOL lookup
             # failed (kb-msg-doctor.bats T8); this is the store itself missing.

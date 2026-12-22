@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2077 back-merge hotfix/1.75.6 (v1.75.9) into develop
+- Tap files updated in this publish: `share/kanban-hooks/msg-store.py`,`share/scripts/msg-inbox-check.sh` `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1934: Read-only doctor no longer sets off a cellar-watch refresh (XACA-1934)
 - Tap files updated in this publish: `share/scripts/cellar-watch-trigger.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2078 back-merge hotfix/1.75.8 into develop (XACA-2114)

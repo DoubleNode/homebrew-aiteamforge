@@ -29,6 +29,8 @@
 #      CLAUDE.md notice rule covers both. msg-store.py lists iCloud only in a
 #      killed-on-timeout child (KB_TRANSFER_TIMEOUT, default 3s): File
 #      Provider can hang whatever touches it (XACA-0772/0773).
+#   6. An _INBOX this login cannot LIST (macOS privacy/TCC, e.g. SSH without
+#      Full Disk Access) prints its own warning line, never "empty" (XACA-2077).
 #
 # Register in ~/.claude/settings.json under BOTH SessionStart and Stop, e.g.:
 #   "Stop":         [ { "hooks": [ { "type": "command",
@@ -128,8 +130,16 @@ try:
     c = json.load(sys.stdin)
     total = int(c.get('total', 0))
     xfer = int(c.get('transfer_pending', 0) or 0)
+    xstate = str(c.get('transfer_state', '') or '')
 except Exception:
     sys.exit(0)
+if xstate == 'unreadable':
+    # XACA-2077: an _INBOX this login cannot list (macOS privacy/TCC) may hold
+    # files; say so on its own line, which is not a mail notice and asks for
+    # no triage subagent, only the permission fix kb-msg doctor names.
+    print('\u26a0 Team Transfer _INBOX (%s): unreadable here (macOS privacy permission'
+          ' denied, files may be waiting unseen) \u2014 run kb-msg doctor for the fix'
+          % (c.get('transfer_folder') or team))
 if total <= 0 and xfer <= 0:
     sys.exit(0)  # BOTH CHANNELS EMPTY PRINTS NOTHING
 if total > 0:

@@ -234,12 +234,18 @@ _TRANSFER_FOLDER_ALIASES = {
 # _INBOX. _processed/ is where handled files go, and dotfiles are Finder/sync
 # noise, so both are pruned; ".<name>.icloud" placeholders (in iCloud, not
 # downloaded here) are kept, because they are still pending files.
+# The ls probe (XACA-2077): macOS privacy (TCC) can allow the cd (traverse)
+# yet refuse to list the folder, e.g. over SSH without Full Disk Access. find
+# then fails with "Operation not permitted" and prints nothing, which used to
+# read as ok/empty. A folder that cannot be listed AT ALL is UNREADABLE; one
+# unreadable entry inside a listable folder is still handled by find below.
 _TRANSFER_LIST_SH = r'''
 r=$1; t=$2
 [ -d "$r" ] || { echo NO_ROOT; exit 0; }
 [ -d "$r/$t" ] || { echo NO_TEAM_FOLDER; exit 0; }
 [ -d "$r/$t/_INBOX" ] || { echo NO_INBOX; exit 0; }
 cd "$r/$t/_INBOX" || { echo ERROR; exit 0; }
+ls -A . >/dev/null 2>&1 || { echo UNREADABLE; exit 0; }
 echo OK
 find . -mindepth 1 \( -name _processed -o \( -name '.*' ! -name '.*.icloud' \) \) -prune \
     -o -type f -print0
@@ -252,7 +258,14 @@ _TRANSFER_STATE_TEXT = {
     "no_inbox": "team folder exists but has no _INBOX",
     "timeout": "listing timed out (iCloud File Provider busy or hung)",
     "error": "listing failed",
+    "unreadable": ("_INBOX not readable: macOS privacy permission denied "
+                   "(Full Disk Access / iCloud Drive for this app or SSH login)"),
 }
+
+# Shown with the unreadable state, by kb-msg inbox / transfer list (XACA-2077).
+_TRANSFER_UNREADABLE_FIX = ("fix: System Settings > Privacy & Security > Full Disk Access for this "
+                            "terminal app; over SSH: Sharing > Remote Login > allow full disk "
+                            "access for remote users, then start a NEW login")
 
 
 def _env_seconds(name, default, cap):
@@ -354,7 +367,14 @@ def transfer_scan(team):
 
 def transfer_summary_lines(scan, explain=False):
     """Human lines for kb-msg inbox / kb-msg transfer list. Empty and
-    unreachable inboxes print nothing unless explain (EMPTY PRINTS NOTHING)."""
+    unreachable inboxes print nothing unless explain (EMPTY PRINTS NOTHING).
+    An unreadable _INBOX ALWAYS warns: files may be waiting that this session
+    cannot see, so it must never read as empty (XACA-2077)."""
+    if scan["state"] == "unreadable":
+        return [f"\u26a0 Team Transfer _INBOX ({scan['folder']}): {_TRANSFER_STATE_TEXT['unreadable']}"
+                " — pending files cannot be seen from here",
+                f"  path: {scan['path']}",
+                f"  {_TRANSFER_UNREADABLE_FIX}"]
     if scan["state"] != "ok":
         if not explain:
             return []
