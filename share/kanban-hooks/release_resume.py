@@ -168,9 +168,10 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
             return done("cancelled", "offer-retire",
                         "CANCELLED: never promoted or resumed. Every assigned item is completed or cancelled and no "
                         "gated record exists, so the lead can retire it (archive; items keep their assignment).",
-                        # The quoted reason goes LAST so the XACA-1350 wrapper guard's extraction sees every flag.
-                        "Preview:  kb-release retire %s --actor <lead> --dry-run --reason \"<why>\"" % rid,
-                        "Retire:   kb-release retire %s --actor <lead> --reason \"<why>\"" % rid)
+                        # Usage order (--reason first). The XACA-1350 G4 guard tokenises with shlex (XACA-2003), so
+                        # the flags after the quoted reason are still checked against kb-release-retire.
+                        "Preview:  kb-release retire %s --reason \"<why>\" --actor <lead> --dry-run" % rid,
+                        "Retire:   kb-release retire %s --reason \"<why>\" --actor <lead>" % rid)
         return done("cancelled", "none", "CANCELLED: never promoted or resumed; it is not retire-eligible yet.",
                     *["retire unmet: " + r for r in unmet])
     if cur == "PROD":
