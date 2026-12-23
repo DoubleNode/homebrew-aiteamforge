@@ -343,6 +343,26 @@ check_brew_updates() {
     return
   fi
 
+  # XACA-1854: fetch the tap BEFORE probing `brew outdated`. `brew outdated` reads the
+  # local tap checkout and never auto-updates it, so a tag pushed since the last fetch
+  # was invisible: the run reported "Homebrew formula is up to date" and "Upgrade
+  # Complete" while the box stayed on the old version (seen on ai-sol in the
+  # 0.21.25 -> 0.21.26 rollout). Skipped under --dry-run (changes nothing) and under the
+  # caller marker: auto-upgrade.sh runs `brew update` itself (its Step 3) before
+  # `brew upgrade`, and cellar-watch-trigger.sh fires only after brew already installed
+  # a keg. A failed fetch WARNS and continues on the cached index, matching
+  # auto-upgrade.sh Step 3; the no-advance checks still catch a box that stays behind.
+  if [ "$DRY_RUN" = true ]; then
+    print_info "Would run: brew update (dry run; probing the cached tap index)"
+  elif [ "${AITEAMFORGE_BREW_UPGRADE_DONE:-}" = "1" ]; then
+    print_info "Skipping brew update (AITEAMFORGE_BREW_UPGRADE_DONE=1: the caller already fetched and upgraded)"
+  else
+    print_info "Fetching the tap (brew update)..."
+    if ! brew update; then
+      print_warning "brew update failed — checking against a possibly stale formula index"
+    fi
+  fi
+
   # Check for updates. XACA-0702 fix: `brew outdated <formula>` exits 0 when the
   # formula is UP-TO-DATE and 1 when it is OUTDATED (verified on Homebrew 6.x),
   # and prints the formula name to stdout ONLY when outdated. The exit code is the
