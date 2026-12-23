@@ -713,29 +713,94 @@ function parseArgs(argv) {
     return opts;
 }
 
-async function main(argv) {
+// ── Process deadline (XACA-1330) ─────────────────────────────────────────────
+//
+// VAULT_FETCH_DEADLINE_MS bounds the WHOLE run (keychain read, fetch, body
+// read, decrypt), not only the fetch. It exists for callers that run under a
+// hard cap of their own: LCARS resolves credentials under a 2.0s kill, and the
+// 10s FETCH_TIMEOUT_MS above outlived it on slow links, so the caller's
+// fallback tiers never got a turn. Exiting 4 (unreachable) on the deadline
+// hands control back in time for those tiers to run.
+//
+// Accepted only as a plain positive integer of milliseconds, capped at
+// FETCH_TIMEOUT_MS. Empty, unset, zero or malformed means "no deadline" —
+// the pre-XACA-1330 behaviour, which is what an interactive `cc` launch gets.
+//
+// VAULT_FETCH_DEADLINE_AT_MS is the same deadline as an absolute epoch time
+// in ms (the caller's clock when its budget runs out). A relative deadline
+// only starts counting once node is up, so node startup and module load are
+// spent outside it. The absolute one charges them to the budget. When both
+// are set, the earlier wins. A deadline already in the past returns 0, and
+// main() then exits 4 without contacting the vault at all.
+function deadlineFromEnv(env, nowMs) {
+    const e = env || {};
+    let ms = null;
+    const raw = e.VAULT_FETCH_DEADLINE_MS;
+    if (typeof raw === 'string' && /^[0-9]{1,7}$/.test(raw)) {
+        const rel = parseInt(raw, 10);
+        if (rel > 0) ms = Math.min(rel, FETCH_TIMEOUT_MS);
+    }
+    const rawAt = e.VAULT_FETCH_DEADLINE_AT_MS;
+    if (typeof rawAt === 'string' && /^[0-9]{10,16}$/.test(rawAt)) {
+        const now = nowMs === undefined ? Date.now() : nowMs;
+        const left = Math.max(0, Math.min(parseInt(rawAt, 10) - now, FETCH_TIMEOUT_MS));
+        ms = ms === null ? left : Math.min(ms, left);
+    }
+    return ms;
+}
+
+async function main(argv, env, deps) {
+    // deps (tests only): vaultFetch, out(str), err(str). Defaults are the
+    // real implementation and the real process streams.
+    deps = deps || {};
+    const out = deps.out || ((s) => process.stdout.write(s));
+    const err = deps.err || ((s) => process.stderr.write(s));
     let opts;
     try {
         opts = parseArgs(argv);
-    } catch (err) {
-        process.stderr.write(`Error: ${err.message}\n\n${HELP}\n`);
+    } catch (e) {
+        err(`Error: ${e.message}\n\n${HELP}\n`);
         return EXIT_USAGE;
     }
 
     if (opts.help) {
-        process.stdout.write(HELP + '\n');
+        out(HELP + '\n');
         return EXIT_OK;
     }
 
-    const result = await vaultFetch({
-        ...opts,
-        log: (m) => process.stderr.write(m + '\n'),
+    const deadlineMs = deadlineFromEnv(env === undefined ? process.env : env);
+    if (deadlineMs === 0) {
+        err('[vault-fetch] Deadline (VAULT_FETCH_DEADLINE_AT_MS) had already ' +
+            'passed at startup — treating the vault as unreachable. Retryable.\n');
+        return EXIT_UNREACHABLE;
+    }
+    let deadlineTimer = null;
+    let deadlineHit = null;
+    const deadline = deadlineMs === null ? null : new Promise((resolve) => {
+        deadlineTimer = setTimeout(() => {
+            deadlineHit = deadlineMs;
+            resolve({ exitCode: EXIT_UNREACHABLE, plaintext: null });
+        }, deadlineMs);
     });
+    if (deadlineMs !== null && (opts.timeoutMs === undefined || opts.timeoutMs > deadlineMs)) {
+        opts.timeoutMs = deadlineMs;
+    }
+
+    const fetchRun = (deps.vaultFetch || vaultFetch)({
+        ...opts,
+        log: (m) => err(m + '\n'),
+    });
+    const result = deadline === null ? await fetchRun : await Promise.race([fetchRun, deadline]);
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    if (deadlineHit !== null) {
+        err(`[vault-fetch] Deadline of ${deadlineHit}ms (VAULT_FETCH_DEADLINE_MS) ` +
+            `exceeded — treating the vault as unreachable. Retryable.\n`);
+    }
 
     if (result.plaintext !== null) {
         // stdout carries ONLY the plaintext — no trailing newline manipulation,
         // since the plaintext itself may or may not include one.
-        process.stdout.write(result.plaintext);
+        out(result.plaintext);
     }
 
     return result.exitCode;
@@ -777,5 +842,6 @@ module.exports = {
     vaultFetch,
     // cli
     parseArgs,
+    deadlineFromEnv,
     main,
 };

@@ -1056,16 +1056,23 @@
     // look at.
     // ─────────────────────────────────────────────────────────────
 
-    /** Human label for a resolver `mode` value. Mirrors claude_code_cc_aliases.sh's
-     *  own chain vocabulary (vault | cache | env-failover | env-legacy) plus the
+    /** Human label for a resolver `mode` value. Mirrors the chain vocabulary in
+     *  scripts/cc-account-routing.sh (vault | cache | env-failover |
+     *  env-vault-unavailable | env-legacy | env-secrets-file) plus the
      *  server-side "env-direct" fallback mode (XACA-1246-003) — never invents a
-     *  mode the resolver doesn't actually report. */
+     *  mode the resolver doesn't actually report.
+     *
+     *  XACA-1330: env-vault-unavailable is a RESOLVED key. The vault was slow,
+     *  unreachable or could not decrypt, so the declared env var was used. It
+     *  is reported as a working fallback, never as a fault. */
     function _credentialModeLabel(mode) {
         switch (mode) {
             case 'vault': return 'sealed vault';
             case 'cache': return 'offline vault cache';
             case 'env-failover': return 'env-var fallback (vault reachable, no key sealed there)';
+            case 'env-vault-unavailable': return 'env-var fallback (vault could not supply the key: slow, unreachable or misconfigured; the account env var was used)';
             case 'env-legacy': return 'account env var (normal on this machine)';
+            case 'env-secrets-file': return 'account env var from ~/.zshrc.secrets (normal on this machine)';
             case 'env-direct': return 'direct environment read — no vault/cache chain installed here';
             default: return mode || 'the credential chain';
         }

@@ -4497,6 +4497,15 @@ _CC_ALIASES_SCRIPT = UI_DIR.parent / "claude_code_cc_aliases.sh"
 # vault fetch's whole process group is killed (SIGKILL via os.killpg, see
 # _invoke_credential_resolver) well before it would naturally time out on
 # its own; that is the point (approval condition 3), not a bug.
+#
+# XACA-1330: the cap alone starved the fallback. On a slow link the vault
+# round trip outlived 2.0s, the kill landed before the env-var tier ran, and
+# a valid key was reported missing. The resolver now gives the vault tier its
+# OWN budget well inside this cap (_cc_resolve_credential_for_team,
+# CC_VAULT_TIER_BUDGET_MS, default 800ms), enforced by vault-fetch.js as a
+# hard deadline that exits 4 = "unreachable, continue to cache/env". This cap
+# stays the watchdog backstop; it should now fire only for a stall OUTSIDE
+# the vault tier, and the timeout fault names the tier that stalled.
 _CC_CREDENTIAL_RESOLVE_TIMEOUT = 2.0  # seconds
 
 # XACA-1246 [Review] finding: the post-timeout REAP (waiting for the
@@ -4531,6 +4540,34 @@ _CC_TEAM_SLUG_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*\Z')
 # Must match claude_code_cc_aliases.sh's _cc_resolve_credential_for_team
 # sentinel exactly.
 _CC_TOKEN_SENTINEL = "===AITF-CRED-TOKEN==="
+
+
+def _cc_stalled_tier(stderr_text: "str | None"):
+    """XACA-1330-004: name the tier a killed credential resolve stalled in.
+
+    Under the resolver, _cc_resolve_credential_for_team prints
+    "⏱ tier=<name> start ..." / "⏱ tier=<name> done ..." lines on stderr
+    (scripts/cc-account-routing.sh, _cc_cred_timing). When the 2.0s cap kills
+    the process group, whatever reached the pipe before the kill is still
+    readable during the reap. The LAST tier with a `start` and no matching
+    `done` is the one that stalled. Returns (tier_or_None, timing_lines).
+    Timing lines carry tier names, exit codes and ms counts only, never a
+    token, so they are safe to log.
+    """
+    lines = [ln.strip() for ln in (stderr_text or '').splitlines() if ln.startswith('⏱ ')]
+    open_tiers = []
+    for ln in lines:
+        m = re.match(r'^⏱ tier=([a-z0-9_-]+) (start|done)\b', ln)
+        if not m:
+            continue
+        tier, phase = m.group(1), m.group(2)
+        if phase == 'start':
+            open_tiers.append(tier)
+        elif tier in open_tiers:
+            # Remove the most recent unmatched start of this tier.
+            idx = len(open_tiers) - 1 - open_tiers[::-1].index(tier)
+            open_tiers.pop(idx)
+    return (open_tiers[-1] if open_tiers else None), lines
 
 
 def lcars_runtime_target_path() -> Path:
@@ -21206,18 +21243,33 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             # this pair's worst case at 0.5s -- see that constant's own
             # comment for why the normal post-SIGKILL reap needs nowhere
             # near 5s, and why 0.25s is still generous margin.
+            # XACA-1330-004: keep the stderr the reap drains. It holds the
+            # resolver's "⏱ tier=..." lines, which name the tier that stalled.
+            # stdout is discarded unread: in value mode it may hold a token.
+            reaped_stderr = ''
             try:
-                proc.communicate(timeout=_CC_CREDENTIAL_REAP_TIMEOUT)
+                _, reaped_stderr = proc.communicate(timeout=_CC_CREDENTIAL_REAP_TIMEOUT)
             except subprocess.TimeoutExpired:
                 try:
                     proc.kill()
                 except ProcessLookupError:
                     pass
                 try:
-                    proc.communicate(timeout=_CC_CREDENTIAL_REAP_TIMEOUT)
+                    _, reaped_stderr = proc.communicate(timeout=_CC_CREDENTIAL_REAP_TIMEOUT)
                 except subprocess.TimeoutExpired:
                     pass  # give up on reaping; do not block the request thread further
-            result['fault'] = 'credential resolution timed out'
+            stalled, timing_lines = _cc_stalled_tier(reaped_stderr or '')
+            print(f"[LCARS] WARNING: credential resolution for team '{team}' timed out after "
+                  f"{_CC_CREDENTIAL_RESOLVE_TIMEOUT}s (stalled in: {stalled or 'unknown'}); "
+                  f"tier timings: {' | '.join(timing_lines) or 'none reported'}")
+            if stalled == 'chain':
+                # The vault tier finished (or never started); the time went
+                # elsewhere in the chain (registry read, env tier, ...).
+                result['fault'] = 'credential resolution timed out (stalled outside the vault tier)'
+            elif stalled:
+                result['fault'] = f'credential resolution timed out (stalled in the {stalled} tier)'
+            else:
+                result['fault'] = 'credential resolution timed out'
             return result
 
         stdout = stdout or ''
@@ -21287,7 +21339,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         os.environ directly — a presence answer and a value answer drawn
         from different sources is XACA-1246 itself, one level up (design
         §5). credential_source mirrors the resolver's `mode` (vault | cache
-        | env-failover | env-legacy | env-direct | null) -- env-direct means
+        | env-failover | env-vault-unavailable | env-legacy |
+        env-secrets-file | env-direct | null; env-vault-unavailable is
+        XACA-1330: the vault was slow, down or broken and the declared env
+        var supplied the key -- a resolved key, not a fault) -- env-direct means
         the resolver chain (claude_code_cc_aliases.sh) is not installed on
         this machine at all and this fell back to a direct os.environ read
         (see _invoke_credential_resolver's docstring: the tap ships this

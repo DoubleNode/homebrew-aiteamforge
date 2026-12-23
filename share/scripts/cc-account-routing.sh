@@ -163,6 +163,107 @@ _cc_resolve_vault_fetch() {
     print -r -- "$_vault_fetch"
 }
 
+# ─────────────────────────────────────────────────────────────────────────────
+# XACA-1330: vault-tier budget, negative cache and per-tier timing.
+#
+# WHY: LCARS asks "does team X have a working key" through
+# _cc_resolve_credential_for_team under a HARD 2.0s cap (lcars-ui/server.py
+# _CC_CREDENTIAL_RESOLVE_TIMEOUT, sized against the XACA-0889 3s watchdog).
+# Tier 1 (vault-fetch -> node -> Fly.io) has its OWN 10s network timeout, so
+# on a slow link (measured: Starbucks Wi-Fi / hotspot, 2026-09-24) the vault
+# round trip alone outlived the 2s cap. The whole process group was SIGKILLed
+# and a key that WOULD have resolved from the env-var tier was reported as
+# missing. The tier being fallen back FROM starved the fallback.
+#
+# All three knobs below are OPT-IN and read through zsh dynamic scope. Only
+# _cc_resolve_credential_for_team sets them, so a real `cc` launch (where a
+# human is waiting and 10s is fine) keeps its behaviour byte for byte:
+#   _CC_VAULT_TIER_BUDGET_MS — wall-clock budget for the WHOLE vault tier,
+#       across every candidate. Each vault-fetch call gets the REMAINING
+#       budget as VAULT_FETCH_DEADLINE_MS, plus the tier's absolute end as
+#       VAULT_FETCH_DEADLINE_AT_MS (epoch ms, so node startup is charged to
+#       the budget too). vault-fetch.js enforces the earlier of the two as a
+#       hard process deadline that exits 4 (unreachable). Exit 4 already
+#       means "continue to the stale-cache, then the env-var tier", so a slow
+#       vault now degrades exactly like a down one instead of killing the
+#       chain.
+#   _CC_VAULT_NEGCACHE_TTL_S — remember an AUTHORITATIVE not-found (exit 7)
+#       for this many seconds, so a repeat lookup does not pay the network
+#       trip just to hear "not sealed here" again. Past the TTL, one lookup
+#       refreshes at most ONE marker; others (up to 24h old) still stand in
+#       until a later lookup, so markers never expire in lockstep and starve
+#       the shared budget (XACA-1330-014).
+#   _CC_CRED_TIMING=1 — print "⏱ tier=<name> start|done ..." lines on
+#       stderr. When the caller kills a stalled resolve, the last `start`
+#       with no matching `done` names the tier that stalled.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# _cc_now_ms — milliseconds since the epoch (zsh/datetime EPOCHREALTIME).
+# Prints nothing when the module cannot be loaded; every caller treats an
+# empty value as "timing unavailable" and skips the budget, it never fails.
+_cc_now_ms() {
+    emulate -L zsh
+    zmodload -F zsh/datetime p:EPOCHREALTIME 2>/dev/null || return 0
+    [[ -n "${EPOCHREALTIME:-}" ]] || return 0
+    print -r -- $(( ${EPOCHREALTIME%.*} * 1000 + 10#${${EPOCHREALTIME#*.}[1,3]} ))
+}
+
+# _cc_cred_timing <message> — one "⏱ ..." diagnostic line, ONLY under
+# _CC_CRED_TIMING=1. Never carries a token: every caller passes tier names,
+# exit codes and millisecond counts only.
+_cc_cred_timing() {
+    [[ "${_CC_CRED_TIMING:-0}" == "1" ]] || return 0
+    print -u2 -r -- "⏱ $*"
+}
+
+# _cc_vault_negcache_path <machine> <engine> <account> — the not-found marker
+# for one (machine, engine, account) triple. Kept OUT of vault-fetch.js's own
+# vault-cache/ tree on purpose: that tree holds plaintext and is read by
+# vault-fetch's TTL logic, and a marker there could be mistaken for an entry.
+# Every component must be a canonical slug (vault-fetch.js SLUG_RE), so none
+# can carry a path separator; prints nothing (= "do not cache") otherwise.
+_cc_vault_negcache_path() {
+    emulate -L zsh
+    local _c
+    for _c in "$1" "$2" "$3"; do
+        [[ "$_c" =~ ^[a-z][a-z0-9-]*$ && ${#_c} -le 64 ]] || return 1
+    done
+    print -r -- "${HOME}/.aiteamforge/vault-negcache/$1/$2/$3"
+}
+
+# _cc_vault_negcache_age <marker> <ttl_s> — print the marker's age in seconds
+# and return 0 when it exists and is younger than the TTL; return 1 otherwise.
+# A marker dated in the future (clock moved back) counts as stale, never as
+# fresh forever.
+_cc_vault_negcache_age() {
+    emulate -L zsh
+    local _f="$1" _ttl="$2"
+    [[ -f "$_f" && "$_ttl" =~ ^[0-9]+$ && "$_ttl" -gt 0 ]] || return 1
+    zmodload -F zsh/stat b:zstat 2>/dev/null || return 1
+    zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null || return 1
+    local -a _m
+    zstat -A _m +mtime -- "$_f" 2>/dev/null || return 1
+    local _age=$(( EPOCHSECONDS - ${_m[1]} ))
+    (( _age >= 0 && _age < _ttl )) || return 1
+    print -r -- "$_age"
+}
+
+# _cc_vault_negcache_record <marker> — create/refresh the marker. 0700 dirs,
+# 0600 file. The marker carries no secret, only the fact "the vault said no".
+_cc_vault_negcache_record() {
+    local _f="$1"
+    [[ -n "$_f" ]] || return 0
+    ( umask 077; mkdir -p -- "${_f:h}" 2>/dev/null && : >| "$_f" ) 2>/dev/null
+    return 0
+}
+
+# _cc_vault_negcache_clear <marker> — the vault produced a key for this
+# triple, so any remembered not-found is wrong now.
+_cc_vault_negcache_clear() {
+    [[ -n "$1" && -f "$1" ]] && command rm -f -- "$1" 2>/dev/null
+    return 0
+}
+
 # _cc_vault_candidates <team> <account_slug> — fill the global array
 # _CC_VAULT_CANDIDATES with the account slugs to ask the vault for, most
 # specific first, printing the router's operator warnings to stderr. The
@@ -320,8 +421,8 @@ _cc_vault_probe_plan() {
 # _cc_run_claude_with_auth (XACA-0977-011).
 #
 # Also writes ~/.aiteamforge/secret-source-mode/<team>.json with the resolution
-# mode (vault|cache|env-failover|env-legacy) for LCARS display. Never writes the
-# token there.
+# mode (vault|cache|env-failover|env-vault-unavailable|env-legacy|
+# env-secrets-file) for LCARS display. Never writes the token there.
 #
 # XACA-0972-004 — why the "no key anywhere" path writes NO mode signal:
 # every one of the four documented modes asserts "a token was resolved from
@@ -742,7 +843,8 @@ except Exception:
 
     # --- Helper: write launcher mode signal for LCARS (XACA-0539-003) -------
     # Writes ~/.aiteamforge/secret-source-mode/<team>.json.
-    # mode values: vault | cache | env-failover | env-legacy
+    # mode values: vault | cache | env-failover | env-vault-unavailable |
+    #              env-legacy | env-secrets-file
     # NEVER writes the token. Safe to call from any tier.
     _cc_write_mode_signal() {
         local _mode="$1"
@@ -926,6 +1028,10 @@ print(h[:64])
     # growing `[[ $x -eq 4 || $x -eq 8 || ... ]]` condition, so each new code has
     # to state its own intent at the point it is classified.
     local _vault_cache_ok=0
+    # XACA-1330: set when exit 4 came from the vault-tier BUDGET (the vault
+    # was too slow to answer in time), not from a refused/failed connection.
+    # Changes only the operator-facing reason; the handling is exit 4's.
+    local _vault_budget_exhausted=0
     # Human-readable reason for a fail-closed message. "Vault inaccessible" is
     # wrong for exit 8 — it sends an operator to check a server that is fine.
     local _vault_fault="vault inaccessible"
@@ -1028,14 +1134,79 @@ print(h[:64])
         # candidate leaves that candidate's exit code as the final verdict, which
         # the case below classifies exactly as it did when there was one call.
         local _cand
+        # XACA-1330: tier budget + negative cache (see the block ahead of
+        # _cc_now_ms for the why). Both stay inert unless the caller set the
+        # knob, so a `cc` launch runs this loop exactly as before.
+        # _vf_deadline is passed to EVERY call, empty when there is no budget,
+        # so a VAULT_FETCH_DEADLINE_MS left in an operator's shell can never
+        # leak a deadline into a real launch.
+        local _vt_budget="${_CC_VAULT_TIER_BUDGET_MS:-}"
+        [[ "$_vt_budget" =~ ^[0-9]+$ && "$_vt_budget" -gt 0 ]] || _vt_budget=""
+        local _vt_start="" _vt_deadline="" _vf_deadline="" _vt_now=""
+        local _negcache_ttl="${_CC_VAULT_NEGCACHE_TTL_S:-}" _negcache_file="" _negcache_age=""
+        local -i _vt_calls=0 _vt_negcache_hits=0
+        _vt_start="$(_cc_now_ms)"
+        [[ -n "$_vt_budget" && -n "$_vt_start" ]] && _vt_deadline=$(( _vt_start + _vt_budget ))
+        _cc_cred_timing "tier=vault start candidates=${#_vault_accounts[@]} budget_ms=${_vt_budget:-none}"
         for _cand in "${_vault_accounts[@]}"; do
             _vault_account="$_cand"
+
+            # Negative cache: a fresh "the vault said no" for this exact triple
+            # stands in for the call. Exit 7 is the ONLY code ever remembered,
+            # so a hit can only advance the loop or end it on 7 -- never on a
+            # code that would change what a miss would have done.
+            _negcache_file=""
+            if [[ "$_negcache_ttl" =~ ^[0-9]+$ && "$_negcache_ttl" -gt 0 ]]; then
+                _negcache_file="$(_cc_vault_negcache_path "$_machine_slug" "$_vault_engine" "$_cand")"
+                if [[ -n "$_negcache_file" ]] && _negcache_age="$(_cc_vault_negcache_age "$_negcache_file" "$_negcache_ttl")"; then
+                    _vault_token=""
+                    _vault_exit=7
+                    _vault_stderr="[vault-fetch] Not found (remembered ${_negcache_age}s ago, TTL ${_negcache_ttl}s): no secret ${_vault_engine}/${_cand} sealed for machine \"${_machine_slug}\". Skipped the network round trip."
+                    (( _vt_negcache_hits++ ))
+                    continue
+                fi
+                # XACA-1330-014: stale-while-revalidate, ONE network refresh per
+                # lookup. Markers recorded in the same lookup expire together,
+                # so without this a two-candidate vault on a ~0.45s/call link
+                # re-asks BOTH after every TTL, the 2nd call runs out of the
+                # shared budget, and LCARS reports "vault too slow" for a
+                # healthy vault. Once this lookup has paid for one call, an
+                # expired (but < _CC_VAULT_NEGCACHE_STALE_MAX_S old) marker
+                # still stands in; the next lookup refreshes it. The markers
+                # then drift apart and stop expiring in lockstep. A newly
+                # sealed key is seen at most one lookup per candidate later.
+                if (( _vt_calls > 0 )) && [[ -n "$_negcache_file" ]] \
+                    && _negcache_age="$(_cc_vault_negcache_age "$_negcache_file" "${_CC_VAULT_NEGCACHE_STALE_MAX_S:-86400}")"; then
+                    _vault_token=""
+                    _vault_exit=7
+                    _vault_stderr="[vault-fetch] Not found (remembered ${_negcache_age}s ago, past TTL ${_negcache_ttl}s; refreshed on a later lookup so one lookup makes one network call): no secret ${_vault_engine}/${_cand} sealed for machine \"${_machine_slug}\"."
+                    (( _vt_negcache_hits++ ))
+                    continue
+                fi
+            fi
+
+            # Budget: give this call whatever is left. Under 100ms there is no
+            # realistic chance of a round trip, so do not start one -- report
+            # the vault as unreachable (exit 4) and let the cache/env tiers run.
+            _vf_deadline=""
+            if [[ -n "$_vt_deadline" ]]; then
+                _vt_now="$(_cc_now_ms)"
+                if [[ -z "$_vt_now" ]] || (( _vt_deadline - _vt_now < 100 )); then
+                    _vault_token=""
+                    _vault_exit=4
+                    _vault_stderr=""
+                    _vault_budget_exhausted=1
+                    break
+                fi
+                _vf_deadline=$(( _vt_deadline - _vt_now ))
+            fi
+            (( _vt_calls++ ))
             _vault_err_file="$(mktemp "${TMPDIR:-/tmp}/cc-vault-err.XXXXXX" 2>/dev/null)"
             if [[ -n "$_vault_err_file" ]]; then
                 trap '[[ -n "$_vault_err_file" ]] && command rm -- "$_vault_err_file" 2>/dev/null; :' EXIT HUP TERM
                 trap '[[ -n "$_vault_err_file" ]] && command rm -- "$_vault_err_file" 2>/dev/null; trap - INT; kill -INT $$' INT
 
-                _vault_token=$(VAULT_FETCH_NO_AUTO_INSTALL=1 "$_vault_fetch" "$_vault_engine" "$_cand" 2>"$_vault_err_file")
+                _vault_token=$(VAULT_FETCH_NO_AUTO_INSTALL=1 VAULT_FETCH_DEADLINE_MS="$_vf_deadline" VAULT_FETCH_DEADLINE_AT_MS="${_vf_deadline:+$_vt_deadline}" "$_vault_fetch" "$_vault_engine" "$_cand" 2>"$_vault_err_file")
                 _vault_exit=$?
                 _vault_stderr="$(cat "$_vault_err_file" 2>/dev/null)"
 
@@ -1047,12 +1218,32 @@ print(h[:64])
                 trap - EXIT HUP TERM INT
             else
                 # mktemp unavailable: prefer losing the diagnostics to breaking launch.
-                _vault_token=$(VAULT_FETCH_NO_AUTO_INSTALL=1 "$_vault_fetch" "$_vault_engine" "$_cand" 2>/dev/null)
+                _vault_token=$(VAULT_FETCH_NO_AUTO_INSTALL=1 VAULT_FETCH_DEADLINE_MS="$_vf_deadline" VAULT_FETCH_DEADLINE_AT_MS="${_vf_deadline:+$_vt_deadline}" "$_vault_fetch" "$_vault_engine" "$_cand" 2>/dev/null)
                 _vault_exit=$?
                 _vault_stderr=""
             fi
+            # An exit 4 that vault-fetch itself tagged as a deadline, or that
+            # ran (nearly) to the tier deadline, is the budget firing, not a
+            # refused connection. Same exit-4 handling either way; only the
+            # operator-facing reason differs. The clock check covers the
+            # no-mktemp path, where stderr is discarded.
+            if [[ "$_vault_exit" -eq 4 && -n "$_vf_deadline" ]]; then
+                _vt_now="$(_cc_now_ms)"
+                if [[ "$_vault_stderr" == *"[vault-fetch] Deadline"* ]] \
+                    || { [[ -n "$_vt_now" ]] && (( _vt_now >= _vt_deadline - 50 )); }; then
+                    _vault_budget_exhausted=1
+                fi
+            fi
+            if [[ -n "$_negcache_file" ]]; then
+                case $_vault_exit in
+                    7)   _cc_vault_negcache_record "$_negcache_file" ;;
+                    0|5) _cc_vault_negcache_clear "$_negcache_file" ;;
+                esac
+            fi
             [[ "$_vault_exit" -eq 7 ]] || break
         done
+        _vt_now="$(_cc_now_ms)"
+        _cc_cred_timing "tier=vault done elapsed_ms=$(( ${_vt_now:-0} - ${_vt_start:-0} )) exit=${_vault_exit} calls=${_vt_calls} negcache_hits=${_vt_negcache_hits} budget_exhausted=${_vault_budget_exhausted}"
 
         case $_vault_exit in
             0|5)
@@ -1098,6 +1289,9 @@ print(h[:64])
                 _vault_configured=1
                 _vault_cache_ok=1
                 _vault_fault="vault inaccessible"
+                if [[ "$_vault_budget_exhausted" -eq 1 ]]; then
+                    _vault_fault="vault too slow to answer within the ${_vt_budget}ms tier budget"
+                fi
                 ;;
             8)
                 # XACA-0972-018: keypair EXISTS but no fleet server URL could be
@@ -1360,10 +1554,19 @@ print(h[:64])
         # the exit-7 route would re-conflate "no secret sealed" with "server
         # down" — the exact confusion this subitem exists to remove — and would
         # send an operator chasing a phantom outage.
-        _cc_write_mode_signal "env-failover"
+        #
+        # XACA-1330: the two routes now write DIFFERENT modes. env-failover
+        # used to cover both, and LCARS labels it "vault reachable, no key
+        # sealed there" -- false when the vault was slow, down or broken.
+        # env-vault-unavailable = "the vault could not supply a key (slow,
+        # unreachable, unconfigured URL, decrypt failure), so the declared
+        # env var was used". A key DID resolve on both routes, so neither is
+        # a fault.
         if [[ "$_vault_not_found" -eq 1 ]]; then
+            _cc_write_mode_signal "env-failover"
             print -u2 "⚠ Using env-var fallback for team '${team}' (no key sealed in vault; server is reachable)"
         else
+            _cc_write_mode_signal "env-vault-unavailable"
             print -u2 "⚠ Using env-var fallback for team '${team}' (${_vault_fault})"
         fi
     else
@@ -1865,7 +2068,8 @@ for line in reversed(sys.stdin.readlines()):
 # --- stdout contract (and ONLY stdout carries structured output) ---------
 #   line 1: a single-line JSON object --
 #     {"available": bool, "mode": "vault"|"cache"|"env-failover"|
-#      "env-legacy"|null, "fault": <str>|null, "chain_rc": 0|1}
+#      "env-vault-unavailable"|"env-legacy"|"env-secrets-file"|null,
+#      "fault": <str>|null, "chain_rc": 0|1}
 #   `mode` is non-null only when available is true.
 #   `fault` carries a LOCAL diagnosis this function itself made (currently:
 #   only the secrets-file permission-enforcement failing); it is null
@@ -2017,8 +2221,39 @@ if mode & 0o077:
     # dropped -- see the NOTE at that function's tier-1 success path.
     local _CC_RESOLVED_TOKEN=""
     local _CC_RESOLVED_AUTH_TYPE=""
+
+    # --- XACA-1330: opt into the vault-tier budget, negative cache and
+    # per-tier timing (see the block ahead of _cc_now_ms). Declared `local`
+    # HERE so they reach _cc_export_account_credentials through dynamic
+    # scope and vanish when this function returns -- a `cc` launch never
+    # sees them.
+    #
+    # Budget arithmetic against the caller's 2.0s cap: the rest of the chain
+    # (registry read, slug derivation, secrets file, env tier, JSON emit)
+    # measured ~0.8s on M3Pro, a healthy vault-fetch 0.43-0.52s. 800ms gives
+    # a healthy vault ~300ms of slack while 0.8s + 0.8s + ~0.15s node start
+    # still lands under 2.0s. CC_VAULT_TIER_BUDGET_MS overrides it within
+    # 100..1900; anything else falls back to 800.
+    local _CC_VAULT_TIER_BUDGET_MS="${CC_VAULT_TIER_BUDGET_MS:-800}"
+    if [[ ! "$_CC_VAULT_TIER_BUDGET_MS" =~ ^[0-9]+$ ]] \
+        || (( _CC_VAULT_TIER_BUDGET_MS < 100 || _CC_VAULT_TIER_BUDGET_MS > 1900 )); then
+        _CC_VAULT_TIER_BUDGET_MS=800
+    fi
+    # 300s matches vault-fetch.js's positive-cache TTL. A key sealed during
+    # that window shows up at most 5 minutes late in LCARS; a real `cc`
+    # launch never reads this cache, so it is never delayed. 0 disables.
+    local _CC_VAULT_NEGCACHE_TTL_S="${CC_VAULT_NEGCACHE_TTL_S:-300}"
+    [[ "$_CC_VAULT_NEGCACHE_TTL_S" =~ ^[0-9]+$ ]] || _CC_VAULT_NEGCACHE_TTL_S=300
+    local _CC_CRED_TIMING=1
+
+    local _chain_start
+    _chain_start="$(_cc_now_ms)"
+    _cc_cred_timing "tier=chain start"
     _cc_export_account_credentials
     local _cc_rc=$?
+    local _chain_end
+    _chain_end="$(_cc_now_ms)"
+    _cc_cred_timing "tier=chain done elapsed_ms=$(( ${_chain_end:-0} - ${_chain_start:-0} )) rc=${_cc_rc}"
 
     local _resolved_mode=""
     if [[ -n "$_CC_RESOLVED_TOKEN" ]]; then

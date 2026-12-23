@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1330: LCARS vault tier gets its own budget so a valid env-var key resolves on slow links (XACA-1330)
+- Tap files updated in this publish: `share/lcars-ui/index.html`,`share/lcars-ui/js/lcars-team-account.js` `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_xaca1330_credential_tier_timing.py` `share/scripts/cc-account-routing.sh`,`share/scripts/package.json` `share/scripts/vault-fetch.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1871: Install every team's connect/disconnect scripts on every machine (XACA-1871)
 - Tap files updated in this publish: `share/scripts/teams/dns-connect.sh`,`share/scripts/teams/dns-disconnect.sh` `share/templates/team-connect-parametric.sh.template`,`share/templates/team-connect.sh.template` `share/templates/team-disconnect-parametric.sh.template`,`share/templates/team-disconnect.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1916: Refresh ~/aiteamforge/docs on upgrade and guard tap doc pointers (XACA-1916)
