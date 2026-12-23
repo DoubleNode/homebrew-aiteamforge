@@ -1,11 +1,11 @@
 {
   "permissions": {
     "deny": [
-      "Bash(rm -rf /*:*)",
-      "Bash(rm -rf ~/*:*)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~/*)",
       "Bash(sudo rm -rf:*)",
       "Bash(mkfs:*)",
-      "Bash(dd if=* of=/dev/*:*)"
+      "Bash(dd if=* of=/dev/*)"
     ],
     "ask": [
       "Bash(git push --force:*)",

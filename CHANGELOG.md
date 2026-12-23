@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1227: Repair deny rules that never matched in templates (XACA-1227)
+- XACA-2110 correct host-helper probe verdict, status gate and hint paths
+- Tap files updated in this publish: `share/scripts/kb-host-helper.sh`,`share/scripts/kb-host-ready.sh` `share/templates/claude/settings.json.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1330: LCARS vault tier gets its own budget so a valid env-var key resolves on slow links (XACA-1330)
 - Tap files updated in this publish: `share/lcars-ui/index.html`,`share/lcars-ui/js/lcars-team-account.js` `share/lcars-ui/server.py`,`share/lcars-ui/tests/test_xaca1330_credential_tier_timing.py` `share/scripts/cc-account-routing.sh`,`share/scripts/package.json` `share/scripts/vault-fetch.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1871: Install every team's connect/disconnect scripts on every machine (XACA-1871)

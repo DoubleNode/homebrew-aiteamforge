@@ -179,6 +179,256 @@ _hr_resolve_tmux() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# XACA-2110: start teams through the AITeamForge Host Helper app.
+#
+# macOS privacy (TCC) judges a process by its RESPONSIBLE process. A tmux
+# server started straight from this LaunchAgent is responsible for itself, so
+# no Full Disk Access / iCloud Drive grant applies to anything in it, and every
+# agent in a restored team gets EPERM under ~/Library/Mobile Documents (Team
+# Transfer intake broke after every reboot). Launching the startup script via
+# `open` on the helper app makes the APP the responsible process for the script
+# and the tmux server it forks. The user grants the app Full Disk Access once
+# (scripts/kb-host-helper.sh install; docs/host-ready-runbook.md).
+#
+# Measured on ai-sol (XACA-2110-001): the attribution lasts only while the app
+# is alive, so the helper stays up while the team's tmux socket accepts
+# connections (--hold-socket). That is why this does NOT use `open -W` (it would
+# block until the server exits): the helper writes the startup script's exit
+# code to a result file and we poll it, bounded by the restore deadline. The
+# helper also enforces the deadline itself (--deadline) because we cannot kill
+# a process LaunchServices started.
+#
+# Helper absent, disabled or unlaunchable (e.g. no GUI session) -> the old
+# direct exec, with a WARN that names the consequence and the fix. Restore must
+# never get WORSE than before this change.
+#
+#   KB_HOST_READY_HELPER_APP  app path (default: $AITF_HOST_HELPER_APP, else
+#                             ~/Applications/AITeamForgeHostHelper.app)
+#   KB_HOST_READY_HELPER=off  escape hatch: always exec directly
+#   KB_HOST_READY_OPEN        the `open` binary (test seam)
+#   KB_HOST_READY_HELPER_DIR  result/log dir (default: <state dir>/host-helper)
+# ─────────────────────────────────────────────────────────────────────────────
+KB_HOST_READY_HELPER_APP="${KB_HOST_READY_HELPER_APP:-${AITF_HOST_HELPER_APP:-$HOME/Applications/AITeamForgeHostHelper.app}}"
+KB_HOST_READY_HELPER="${KB_HOST_READY_HELPER:-on}"
+KB_HOST_READY_OPEN="${KB_HOST_READY_OPEN:-open}"
+KB_HOST_READY_HELPER_EXE="aitf-host-helper"
+
+# Absolute path of kb-host-helper.sh, which ships in the same directory as this
+# script (repo scripts/ and installed ~/aiteamforge/scripts/ alike). A symlink to
+# this script is followed first: the helper sits next to the real file.
+_hr_helper_script_path() {
+    local self="${BASH_SOURCE[0]}" target
+    while [ -L "$self" ]; do
+        target="$(readlink "$self")"
+        case "$target" in
+            /*) self="$target" ;;
+            *) self="$(dirname -- "$self")/$target" ;;
+        esac
+    done
+    printf '%s/kb-host-helper.sh' "$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)"
+}
+# Resolved once, at load, while a relative BASH_SOURCE still means something.
+_HR_HELPER_SCRIPT="$(_hr_helper_script_path)"
+
+# _hr_helper_cmd <subcommand> — the command to paste to run the helper script:
+# full path (it is not on PATH), shell-quoted. An upgraded machine can have this
+# script without the helper script; say so rather than name a file that is absent.
+_hr_helper_cmd() {
+    printf '%q %s' "$_HR_HELPER_SCRIPT" "$1"
+    [ -f "$_HR_HELPER_SCRIPT" ] || printf ' (that script is MISSING on this machine: update AITeamForge first)'
+}
+
+# 0 = route through the helper; 1 = exec directly (reason on stdout).
+_hr_helper_route() {
+    case "$KB_HOST_READY_HELPER" in
+        off|0|false|no) printf 'disabled (KB_HOST_READY_HELPER=%s)' "$KB_HOST_READY_HELPER"; return 1 ;;
+    esac
+    if [ ! -x "${KB_HOST_READY_HELPER_APP}/Contents/MacOS/${KB_HOST_READY_HELPER_EXE}" ]; then
+        printf 'not installed at %s' "$KB_HOST_READY_HELPER_APP"
+        return 1
+    fi
+    return 0
+}
+
+# The tmux server's socket path for -L <label>, as tmux computes it.
+_hr_tmux_socket_path() {
+    local base="${TMUX_TMPDIR:-/tmp}"
+    base="${base%/}"
+    printf '%s/tmux-%s/%s' "${base:-/tmp}" "$(id -u)" "$1"
+}
+
+# _hr_kill_late_helper <result-file> — kill a helper that started after we gave
+# up on it, AND the startup child it already forked (kill the child by parent
+# pid: nothing puts it in a process group of its own). SIGSTOP first so the
+# helper cannot fork between listing its children and dying.
+_hr_kill_late_helper() {
+    local pids p
+    pids="$(pgrep -f -- "--result ${1} " 2>/dev/null)" || return 0
+    for p in $pids; do kill -STOP "$p" 2>/dev/null; done
+    for p in $pids; do
+        pkill -KILL -P "$p" >/dev/null 2>&1
+        kill -KILL "$p" 2>/dev/null
+    done
+    return 0
+}
+
+# _hr_run_via_helper <deadline_epoch> <team> <socket> <script> [args...]
+# Returns the startup script's exit code (124 = deadline). When the helper could
+# not be launched at all it sets _HR_HELPER_LAUNCH_FAILED=1 and returns 1: the
+# caller falls back to direct exec. The sentinel is a variable, not an exit
+# code, so no startup-script exit code can be mistaken for it (XACA-2110-013).
+_HR_HELPER_LAUNCH_FAILED=0
+_HR_HELPER_FAIL_WHY=""
+_hr_run_via_helper() {
+    local deadline_epoch="$1" team="$2" socket="$3"; shift 3
+    local dir res out line
+    _HR_HELPER_LAUNCH_FAILED=0
+    _HR_HELPER_FAIL_WHY=""
+    dir="${KB_HOST_READY_HELPER_DIR:-$(_hr_state_dir)/host-helper}"
+    mkdir -p "$dir" 2>/dev/null || { _HR_HELPER_LAUNCH_FAILED=1; return 1; }
+    res="${dir}/${team}.result"
+    out="${dir}/${team}.log"
+    rm -f "$res"
+    # Every run starts with an empty log (the previous one is kept as .prev):
+    # a "starting" line left by an EARLIER restore must never satisfy this
+    # run's start check (XACA-2110-012). Cannot clear it -> do not trust it.
+    if [ -e "$out" ]; then
+        mv -f "$out" "${out}.prev" 2>/dev/null || rm -f "$out" 2>/dev/null
+    fi
+    if [ -e "$out" ]; then
+        warn "restore: $team — cannot clear the previous host helper log $out"
+        _HR_HELPER_LAUNCH_FAILED=1
+        return 1
+    fi
+
+    # An app started by LaunchServices gets launchd's environment, not ours:
+    # pass what the startup scripts rely on explicitly.
+    local envs=(--env "AITF_NO_ITERM_GUI=1" --env "PATH=${PATH}" --env "HOME=${HOME}")
+    local v
+    for v in AITEAMFORGE_DIR TMUX_TMPDIR TMPDIR USER LOGNAME SHELL LANG LC_ALL LC_CTYPE; do
+        if [ -n "${!v:-}" ]; then
+            envs+=(--env "${v}=${!v}")
+        fi
+    done
+
+    if ! "$KB_HOST_READY_OPEN" -g -n -a "$KB_HOST_READY_HELPER_APP" "${envs[@]}" \
+            --stdout "$out" --stderr "$out" \
+            --args --result "$res" --cwd "$PWD" --deadline "$deadline_epoch" \
+            --hold-socket "$(_hr_tmux_socket_path "$socket")" -- "$@" >/dev/null 2>&1; then
+        _HR_HELPER_LAUNCH_FAILED=1
+        return 1
+    fi
+
+    # `open` returning 0 does not prove the helper ran (LaunchServices can be
+    # slow or wedged right at login). The helper logs "aitf-host-helper[<pid>]:
+    # starting ..." before it does anything else; no such line within
+    # KB_HOST_READY_HELPER_START_TIMEOUT seconds -> treat it as a launch
+    # failure so the caller falls back, instead of the whole restore budget
+    # draining into a helper that never started. Kill any late starter and its
+    # startup child first, or they and the direct exec would both run the
+    # startup script (XACA-2110-014).
+    local start_by=$(( $(date +%s) + ${KB_HOST_READY_HELPER_START_TIMEOUT:-20} ))
+    if [ "$start_by" -gt $(( deadline_epoch + 10 )) ]; then
+        start_by=$(( deadline_epoch + 10 ))
+    fi
+    while [ ! -f "$res" ] && ! grep -q 'aitf-host-helper\[[0-9]*\]: starting' "$out" 2>/dev/null; do
+        # A helper built for another result directory refuses --result and
+        # writes nothing (XACA-2110 review round 3): fall back now, not at
+        # the start timeout. It ran nothing, so this cannot double-start.
+        if grep -q 'aitf-host-helper\[[0-9]*\]: refusing' "$out" 2>/dev/null; then
+            warn "restore: $team — the host helper refused: $(grep -m 1 'refusing' "$out" 2>/dev/null | sed 's/^.*refusing/refusing/')"
+            _HR_HELPER_FAIL_WHY="refused the startup script (built for another directory)"
+            _HR_HELPER_LAUNCH_FAILED=1
+            return 1
+        fi
+        if [ "$(date +%s)" -ge "$start_by" ]; then
+            _hr_kill_late_helper "$res"
+            warn "restore: $team — the host helper did not start within ${KB_HOST_READY_HELPER_START_TIMEOUT:-20}s of open"
+            _HR_HELPER_LAUNCH_FAILED=1
+            return 1
+        fi
+        sleep 1
+    done
+
+    # The helper kills its child at the deadline and still reports, so allow a
+    # short grace for that report before giving up on it.
+    while [ ! -f "$res" ]; do
+        if [ "$(date +%s)" -ge $(( deadline_epoch + 10 )) ]; then
+            warn "restore: $team — the host helper never reported a result (log: $out)"
+            return 124
+        fi
+        sleep 1
+    done
+    line="$(head -n 1 "$res" 2>/dev/null)"
+    case "$line" in
+        "rc "*[!0-9]*|"rc ") warn "restore: $team — unreadable helper result '$line'"; return 1 ;;
+        "rc "*) return "${line#rc }" ;;
+        refused)
+            # The helper only runs <team>-startup.sh directly inside the
+            # directory it was built for (XACA-2110-016). It ran nothing, so
+            # falling back to direct exec cannot double-start the team.
+            warn "restore: $team — the host helper refused $1 (built for a different directory than ${KB_HOST_READY_WORKING_DIR}; rebuild it: $(_hr_helper_cmd install), then re-grant Full Disk Access)"
+            _HR_HELPER_FAIL_WHY="refused the startup script (built for another directory)"
+            _HR_HELPER_LAUNCH_FAILED=1
+            return 1
+            ;;
+        *) warn "restore: $team — unreadable helper result '$line'"; return 1 ;;
+    esac
+}
+
+# _hr_start_team <deadline_epoch> <team> <socket> <script> [args...]
+# Starts one team, through the helper when possible. Return = script exit code.
+_hr_start_team() {
+    local deadline_epoch="$1" team="$2" socket="$3"; shift 3
+    local why rc
+    if why="$(_hr_helper_route)"; then
+        rc=0
+        _hr_run_via_helper "$deadline_epoch" "$team" "$socket" "$@" || rc=$?
+        if [ "$_HR_HELPER_LAUNCH_FAILED" -ne 1 ]; then
+            if [ "$rc" -eq 0 ]; then
+                log "restore: $team started via the host helper (TCC responsible app: $(basename "$KB_HOST_READY_HELPER_APP"))"
+            fi
+            return "$rc"
+        fi
+        why="${_HR_HELPER_FAIL_WHY:-could not be launched with $KB_HOST_READY_OPEN (no GUI login session?)}"
+    fi
+    warn "restore: host helper ${why} — starting $team directly. Its tmux server will have NO macOS privacy (TCC) responsible app, so agents in $team get EPERM on iCloud Drive / Full Disk Access paths (Team Transfer intake). Fix: $(_hr_helper_cmd install), grant it Full Disk Access, then restart $team (docs/host-ready-runbook.md)."
+    AITF_NO_ITERM_GUI=1 _hr_run_with_deadline "$deadline_epoch" "$@"
+}
+
+# _hr_helper_report <warn-prefix> <ok-prefix> — one line per finding, for
+# check/status. Each prefix names the host helper, so the text after it must not.
+# Read-only: never launches the helper (a probe can put a consent dialog on
+# screen; `kb-host-helper.sh probe` is the deliberate, human-run grant test).
+# Returns 0 when the helper is installed, 1 when it is missing or disabled.
+_hr_helper_report() {
+    local warn_prefix="$1" ok_prefix="$2" why
+    if why="$(_hr_helper_route)"; then
+        log "${ok_prefix} installed at ${KB_HOST_READY_HELPER_APP}; restored teams start under it. Verify its Full Disk Access grant with: $(_hr_helper_cmd probe)"
+        return 0
+    fi
+    warn "${warn_prefix} ${why} — restored teams start with NO macOS privacy (TCC) responsible app, so their agents get EPERM on iCloud Drive (Team Transfer intake). Fix: $(_hr_helper_cmd install), then grant it Full Disk Access (docs/host-ready-runbook.md)"
+    return 1
+}
+
+# _hr_server_attribution <tmux_bin> <socket> — "<server pid> <responsible pid>
+# <responsible comm>" for a live server, or nothing. Needs the helper binary
+# (it carries the responsibility lookup); prints nothing without it.
+_hr_server_attribution() {
+    local tmux_bin="$1" socket="$2" spid line rpid comm
+    local bin="${KB_HOST_READY_HELPER_APP}/Contents/MacOS/${KB_HOST_READY_HELPER_EXE}"
+    [ -x "$bin" ] || return 0
+    # First line via parameter expansion, never '| head' (XACA-1404 pipefail SIGPIPE).
+    spid="$("$tmux_bin" -L "$socket" display-message -p '#{pid}' 2>/dev/null)"; spid="${spid%%$'\n'*}"
+    case "$spid" in ''|*[!0-9]*) return 0 ;; esac
+    line="$("$bin" --responsible "$spid" 2>/dev/null)"; line="${line%%$'\n'*}"
+    rpid="${line##* }"
+    case "$rpid" in ''|*[!0-9-]*) return 0 ;; esac
+    comm="$(ps -o comm= -p "$rpid" 2>/dev/null)"; comm="${comm%%$'\n'*}"
+    printf '%s %s %s\n' "$spid" "$rpid" "${comm:-?}"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Output helpers. No internal log file: the plist's StandardOutPath /
 # StandardErrorPath already fix the log location (§1.2 rejects a config
 # `log_path` field for exactly this reason — one artifact, one place to look).
@@ -1559,11 +1809,13 @@ cmd_restore() {
                 # wrong session, unattended, at login. Reachable as configured
                 # today: bare `mainevent` is a key in team-paths.json, so it passes
                 # gate 1 AND gate 2 and `check` reports all-clear. Branch on count.
+                # XACA-2110: _hr_start_team routes through the host helper app
+                # (TCC responsible process) and falls back to the direct exec.
                 local rc=0
                 if [ ${#args[@]} -gt 0 ]; then
-                    AITF_NO_ITERM_GUI=1 _hr_run_with_deadline "$deadline_epoch" "$script_path" "${args[@]}" || rc=$?
+                    _hr_start_team "$deadline_epoch" "$team" "$socket" "$script_path" "${args[@]}" || rc=$?
                 else
-                    AITF_NO_ITERM_GUI=1 _hr_run_with_deadline "$deadline_epoch" "$script_path" || rc=$?
+                    _hr_start_team "$deadline_epoch" "$team" "$socket" "$script_path" || rc=$?
                 fi
                 if [ "$rc" -eq 0 ]; then
                     log "restore: $team started"
@@ -2423,7 +2675,7 @@ cmd_status() {
     log "  state file:         $KB_HOST_READY_STATE_FILE"
 
     local resolved state="" lock_configured="false" registry_state="" restore_source="" restore_source_detail=""
-    local unmarked_live=""
+    local unmarked_live="" live_sockets="" ok_entries=0
     resolved="$(_hr_resolve "")"
     # A truncated stream must NOT be rendered as a complete picture (XACA-1066,
     # fifth shape). Without this, status printed a one-row table and
@@ -2453,9 +2705,14 @@ cmd_status() {
             ENTRY)
                 local idx="$f1" st="$f2" team="$f3" args_packed="$f4" prefix="$f5" gate1="$f6" gate2="$f7"
                 local live="n/a"
+                [ "$st" = "OK" ] && ok_entries=$((ok_entries + 1))
                 if [ "$st" = "OK" ] && [ -n "$tmux_bin" ]; then
                     if _hr_team_already_up "$tmux_bin" "$team" "$prefix"; then
                         live="up"
+                        case " $live_sockets " in
+                            *" $team "*) ;;
+                            *) live_sockets="${live_sockets}${team} " ;;
+                        esac
                     else
                         live="down"
                     fi
@@ -2475,6 +2732,22 @@ cmd_status() {
     fi
     log "  registry state:     ${registry_state:-n/a}"
     log "  restore source:     ${restore_source:-n/a} (${restore_source_detail:-})"
+    # XACA-2110: is each live team server attributed to a GUI/helper app?
+    # Same gate as check: a host that restores nothing does not need the helper.
+    if [ "$state" = "ok" ] && [ "$ok_entries" -gt 0 ]; then
+        _hr_helper_report "status: host helper" "  host helper:       " || true
+    fi
+    local sock attr spid rpid rcomm
+    for sock in $live_sockets; do
+        attr="$(_hr_server_attribution "$tmux_bin" "$sock")"
+        [ -n "$attr" ] || continue
+        spid="${attr%% *}"; rpid="${attr#* }"; rcomm="${rpid#* }"; rpid="${rpid%% *}"
+        if [ "$rpid" = "$spid" ] || [ "$rpid" = "-1" ]; then
+            warn "status: tmux server '$sock' (pid $spid) has NO TCC responsible app — its agents get EPERM on iCloud Drive / Full Disk Access paths. Restart it (stop the team, then: kb-host-ready.sh restore --team $sock) or start it from iTerm2."
+        else
+            log "  tmux '$sock':        server pid $spid, TCC responsible: pid $rpid ($rcomm)"
+        fi
+    done
     if [ -n "$unmarked_live" ]; then
         warn "status: running with NO run-marker: ${unmarked_live% } — these will NOT be restored after a power loss until restarted once (XACA-1380-019)"
     fi
@@ -2500,7 +2773,7 @@ cmd_status() {
 cmd_check() {
     local problems=0
     local resolved state="" lock_configured="false" registry_state="" restore_source=""
-    local chk_tmux=""
+    local chk_tmux="" ok_entries=0
 
     # A path that EXISTS but is not a regular file (classically a directory) is
     # NOT "absent": _hr_resolve reports malformed_json for it and cmd_lock then
@@ -2556,6 +2829,7 @@ cmd_check() {
                 ;;
             ENTRY)
                 local idx="$f1" st="$f2" team="$f3" reason="$f8"
+                [ "$st" = "OK" ] && ok_entries=$((ok_entries + 1))
                 if [ "$st" = "SKIP" ]; then
                     err "check: FAIL — entry $idx ($team): $reason"
                     problems=$((problems + 1))
@@ -2594,6 +2868,12 @@ cmd_check() {
             err "check: FAIL — config exists but no LaunchAgent plist at $KB_HOST_READY_PLIST; this config will never run automatically (subitem 006/upgrade installs the mandatory-set plist)"
             problems=$((problems + 1))
         fi
+    fi
+
+    # XACA-2110: non-failing (like the run-marker warning) so a host that has
+    # not done the one-time helper setup is told, not turned red.
+    if [ "$state" = "ok" ] && [ "$ok_entries" -gt 0 ]; then
+        _hr_helper_report "check: host helper" "check: OK — host helper" || true
     fi
 
     if [ "$state" = "ok" ] && _hr_seeded_unconfigured_notice; then
