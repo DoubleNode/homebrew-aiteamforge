@@ -35,12 +35,14 @@ AGENTS=(command bugbay testing build refactor apidesign docs)
 # ============================================================================
 # Usage / host argument
 # ============================================================================
-if [[ $# -lt 1 ]]; then
+# zsh: inside a function $0 is the FUNCTION name, so capture it at top level.
+SCRIPT_NAME="$(basename "$0")"
+usage() {
     echo ""
-    echo "  Usage: $(basename "$0") <host>"
+    echo "  Usage: ${SCRIPT_NAME} <host>"
     echo ""
     echo "  <host>   Tailscale MagicDNS name or SSH-reachable hostname"
-    echo "           Example: $(basename "$0") darren-m1pro"
+    echo "           Example: ${SCRIPT_NAME} darren-m1pro"
     echo ""
     echo "  Opens an iTerm2 window connected to ${TEAM_NAME} running on <host>."
     echo "  The team must already be running on the remote machine."
@@ -49,6 +51,24 @@ if [[ $# -lt 1 ]]; then
     echo "  DNS is single-instance — there is NO project argument. Its sub-repos"
     echo "  (DNSProtocols, DNSCore, …) are kanban routing, not separate cockpits."
     echo ""
+}
+
+# XACA-1871: -h/--help prints usage (exit 0). Any other leading "-" is an
+# unknown option, never a host name: before this, `--help` went to ssh as a host.
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    -*)
+        echo "  Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if [[ $# -lt 1 ]]; then
+    usage
     exit 2
 fi
 

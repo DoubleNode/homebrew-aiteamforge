@@ -48,6 +48,31 @@ if [[ -z "$LCARS_PORT" ]] && typeset -f resolve_lcars_port_fallback >/dev/null 2
     LCARS_PORT="$(resolve_lcars_port_fallback "dns-framework" 8180 20)"
 fi
 
+# XACA-1871: -h/--help prints usage (exit 0); any other leading "-" is an
+# unknown option, never a host filter.
+SCRIPT_NAME="$(basename "$0")"
+usage() {
+    echo ""
+    echo "  Usage: ${SCRIPT_NAME} [<host>]"
+    echo ""
+    echo "  (no host)  Close ALL ${TEAM_NAME} @ * connect windows"
+    echo "  <host>     Close only the windows for <host>"
+    echo ""
+    echo "  Purely local: the remote team keeps running."
+    echo ""
+}
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    -*)
+        echo "  Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
 HOST_FILTER="${1:-}"
 
 echo ""

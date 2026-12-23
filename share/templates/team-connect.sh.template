@@ -4,15 +4,13 @@
 # Opens an iTerm2 window pointed at a REMOTE machine's running team via SSH.
 # Pure viewer — no remote mutations, no startup, no cleanup, no port forwards.
 #
-# CANONICAL-HOME DECISION (XACA-1006-003): this template is TAP-ONLY —
-# tracked exclusively inside homebrew-tap/, no dev-team canonical copy.
-# Verified empirically: `find` across dev-team (excluding tap checkouts)
-# returns no team-connect.sh.template; only the two PARAMETRIC templates
-# (scripts/templates/team-connect{,-disconnect}-parametric.sh.template)
-# have a dev-team canonical source, mirrored by sync-tap.sh. sync-tap.sh's
-# XACA-0845 block states outright that this flat template "is NOT a
-# substitute for" the parametric ones — it exists for the opposite case
-# (TEAM_HAS_PROJECTS=false teams). Ships as: Tap-Only-Edit: intentional.
+# CANONICAL HOME (XACA-1871): scripts/templates/team-connect.sh.template in
+# dev-team, mirrored to the tap's share/templates/ by sync-tap.sh (it was
+# tap-only from XACA-1006-003 until XACA-1871 adopted it: share/ is
+# publisher-staged, so a tap-only edit there is refused). Edit it in dev-team,
+# never in the tap. It serves TEAM_HAS_PROJECTS=false teams; the parametric
+# team-connect-parametric.sh.template serves the project teams (sync-tap.sh's
+# XACA-0845 block explains why the two are not substitutes).
 
 # ============================================================================
 # Configuration
@@ -52,17 +50,37 @@ AGENTS=({{TEAM_TERMINAL_LIST}})
 # ============================================================================
 # Usage / host argument
 # ============================================================================
-if [[ $# -lt 1 ]]; then
+# zsh: inside a function $0 is the FUNCTION name, so capture it at top level.
+SCRIPT_NAME="$(basename "$0")"
+usage() {
     echo ""
-    echo "  Usage: $(basename "$0") <host>"
+    echo "  Usage: ${SCRIPT_NAME} <host>"
     echo ""
     echo "  <host>   Tailscale MagicDNS name or SSH-reachable hostname"
-    echo "           Example: $(basename "$0") darren-m1pro"
+    echo "           Example: ${SCRIPT_NAME} darren-m1pro"
     echo ""
     echo "  Opens an iTerm2 window connected to ${TEAM_NAME} running on <host>."
     echo "  The team must already be running on the remote machine."
     echo "  To start it: ssh <host> && ${TEAM_ID}-startup.sh"
     echo ""
+}
+
+# XACA-1871: -h/--help prints usage (exit 0). Any other leading "-" is an
+# unknown option, never a host name: before this, `--help` went to ssh as a host.
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    -*)
+        echo "  Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if [[ $# -lt 1 ]]; then
+    usage
     exit 2
 fi
 

@@ -314,6 +314,20 @@ usage() {
     echo ""
 }
 
+# XACA-1871: -h/--help prints usage (exit 0). Any other leading "-" is an
+# unknown option, never a host name: before this, `--help` went to ssh as a host.
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    -*)
+        echo "  Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
 if [[ $# -lt 1 ]]; then
     usage
     exit 2
