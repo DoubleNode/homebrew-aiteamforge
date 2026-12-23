@@ -87,6 +87,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -138,6 +147,16 @@
             "command": "python3 {{CLAUDE_CONFIG_DIR}}/hooks/block-icloud-paths.py"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -157,6 +176,104 @@
             "type": "command",
             "command": "python3 {{AITEAMFORGE_DIR}}/kanban-hooks/subagent-track.py stop",
             "timeout": 3
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Elicitation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
           }
         ]
       }
@@ -183,6 +300,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -194,6 +320,15 @@
             "timeout": 3
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -203,6 +338,15 @@
             "type": "command",
             "command": "{{CLAUDE_CONFIG_DIR}}/hooks/inject-time-context.sh",
             "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{AITEAMFORGE_DIR}}/scripts/kb-agent-wait-state.sh",
+            "timeout": 5
           }
         ]
       }
