@@ -156,6 +156,27 @@ if [ "$rc1" -ne 0 ] && [ "$rc2" -ne 0 ] && [ -d "$D/dir" ] && [ -L "$D/dlink" ] 
    && [ "$(_leftovers "$D" "$D/dir" "$D/real")" = "0" ]; then test_pass
 else test_fail "rc1=$rc1 rc2=$rc2 dir=[$(ls -A "$D/dir")] real=[$(ls -A "$D/real")]"; fi
 
+# ── GNU stat under set -e: re-render over an existing file survives (XACA-1871) ─
+# GNU stat reads -f as --file-system (no format), so `stat -f '%Lp' FILE` exits
+# 1. Without `|| true` that killed a `set -e` caller on every re-render on Linux
+# (CI shard 5/5, PR #1539). The fake stat below behaves like GNU on both OSes.
+_fresh; mkdir "$D/gnubin"
+cat > "$D/gnubin/stat" <<'GNUSTAT'
+#!/bin/sh
+case "$1" in
+    -c) [ "$2" = "%a" ] && [ -e "$3" ] && { echo 640; exit 0; }; exit 1 ;;
+    *)  exit 1 ;;   # -f is --file-system on GNU: '%Lp' is a missing file
+esac
+GNUSTAT
+chmod +x "$D/gnubin/stat"
+printf 'old\n' > "$D/g.sh"; chmod 640 "$D/g.sh"
+g_out="$( set -e; umask 022; PATH="$D/gnubin:$PATH"
+          _aitf_atomic_write_script "$D/g.sh" printf 'new\n'; echo reached )"; g_rc=$?
+test_start "GNU stat + set -e: write over an existing file returns 0, keeps its mode (640, +x under umask 022 = 751)"
+if [ "$g_rc" -eq 0 ] && [ "$g_out" = "reached" ] && [ "$(cat "$D/g.sh")" = "new" ] \
+   && [ "$(_mode "$D/g.sh")" = "751" ] && [ "$(_leftovers "$D")" = "0" ]; then test_pass
+else test_fail "rc=$g_rc out=[$g_out] mode=$(_mode "$D/g.sh") content=[$(cat "$D/g.sh")]"; fi
+
 if [ "$_STANDALONE" = true ]; then
     echo "Results: ${_PASS_COUNT} passed, ${_FAIL_COUNT} failed"
     [ "$_FAIL_COUNT" -eq 0 ]

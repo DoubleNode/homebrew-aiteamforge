@@ -48,8 +48,12 @@ _aitf_atomic_write_script() {
         rm -f "$tmp"; return 1
     fi
     if [ -f "$dst" ]; then
-        mode="$(stat -f '%Lp' "$dst" 2>/dev/null)"        # BSD / macOS
-        case "$mode" in ''|*[!0-7]*) mode="$(stat -c '%a' "$dst" 2>/dev/null)" ;; esac  # GNU
+        # `|| true` on both probes: GNU stat reads -f as --file-system (no
+        # format argument), treats '%Lp' as a missing FILE and exits 1, which
+        # under a caller's `set -e` killed every re-render over an existing
+        # script on Linux (XACA-1871). A failed probe just falls through.
+        mode="$(stat -f '%Lp' "$dst" 2>/dev/null || true)"        # BSD / macOS
+        case "$mode" in ''|*[!0-7]*) mode="$(stat -c '%a' "$dst" 2>/dev/null || true)" ;; esac  # GNU
         case "$mode" in ''|*[!0-7]*) mode="" ;; esac
     fi
     if ! chmod "${mode:-755}" "$tmp" || ! chmod +x "$tmp" || ! mv -f "$tmp" "$dst"; then
