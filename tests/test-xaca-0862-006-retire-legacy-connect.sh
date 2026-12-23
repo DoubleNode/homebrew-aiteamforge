@@ -189,7 +189,13 @@ R4_OK=true
 [ "$R4_REMAINING" = "$(printf 'finance-connect.sh\nfinance-disconnect.sh')" ] || R4_OK=false
 [ "${R4_BACKUP_COUNT:-0}" -eq 2 ] || R4_OK=false
 echo "$R4_DOCTOR_OUT" | grep -qi "orphan\|matches no installed instance" && R4_OK=false
-echo "$R4_DOCTOR_OUT" | grep -qE "Warnings:[[:space:]]*0" || R4_OK=false
+# XACA-1871: the doctor now also reports every OTHER shipped template whose
+# pair is absent (this sandbox renders only finance), one warning each. Clean
+# for finance means: no finance row warns, and those per-template rows are
+# the ONLY warnings.
+R4_TPL_OTHERS=$(( $(find "$TAP_ROOT/share/teams" -maxdepth 1 -name '*.conf' | wc -l | tr -d ' ') - 1 ))
+echo "$R4_DOCTOR_OUT" | grep -qF "Team template 'finance'" && R4_OK=false
+echo "$R4_DOCTOR_OUT" | grep -qE "Warnings:[[:space:]]*${R4_TPL_OTHERS}([^0-9]|\$)" || R4_OK=false
 if [ "$R4_OK" = true ]; then
     test_pass
 else

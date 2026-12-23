@@ -284,7 +284,7 @@ fi
 # F2 — SKIP-ABSENT: a team whose connect script was never rendered on this
 # machine must NOT be materialized on upgrade.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "F2: a team with no existing connect script is skipped (not materialized)"
+test_start "F2: a shipped template with no connect script on disk is CREATED (XACA-1871: every machine gets every template's pair)"
 F2_FRAMEWORK="$(_next_sandbox)"
 F2_WORKING="$(_next_sandbox)"
 mkdir -p "$F2_FRAMEWORK/share/teams"
@@ -299,10 +299,14 @@ else
     STUB_CALL_LOG="$F2_CALL_LOG" STUB_INSTANCE_ID="" STUB_FAIL=false \
     FRAMEWORK_DIR="$F2_FRAMEWORK" WORKING_DIR="$F2_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
         AITEAMFORGE_CONFIG="$XACA0814_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-    if [ ! -s "$F2_CALL_LOG" ] && [ ! -f "$F2_WORKING/ios-connect.sh" ]; then
+    # XACA-1871 flipped this case: it used to pin "never materialised", which
+    # is exactly the ai-sol field bug (no freelance-connect.sh on a box that
+    # does not host freelance). Source (d) now renders every shipped template.
+    if grep -qx "ios" "$F2_CALL_LOG" && [ -f "$F2_WORKING/ios-connect.sh" ] \
+        && [ "$(grep -c . "$F2_CALL_LOG")" = "1" ]; then
         test_pass
     else
-        test_fail "installer must NOT be invoked for a never-installed team; call_log=$(cat "$F2_CALL_LOG" 2>/dev/null); ios-connect.sh exists=$([ -f "$F2_WORKING/ios-connect.sh" ] && echo yes || echo no)"
+        test_fail "installer must be invoked exactly once for a shipped template with no script; call_log=$(cat "$F2_CALL_LOG" 2>/dev/null); ios-connect.sh exists=$([ -f "$F2_WORKING/ios-connect.sh" ] && echo yes || echo no)"
     fi
 fi
 

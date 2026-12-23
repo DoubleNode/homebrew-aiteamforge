@@ -2744,8 +2744,39 @@ PYEOF
     work_list="${work_list}${_tp_instances}"$'\n'
   fi
 
+  # ── Source (d): EVERY shipped team template (XACA-1871) ─────────────────
+  #
+  # Sources (a)-(c) only ever cover teams this box HOSTS (or once had a script
+  # for). A cockpit script is the other half: it is how this box reaches a
+  # team hosted somewhere else, so every machine needs one for every template,
+  # hosted locally or not (field case: freelance lives only on M4Mini, so
+  # ai-sol had no freelance-connect.sh and `freelance-connect.sh <host> ...`
+  # was "no such file"). Each template id goes in BARE: install-team.sh's
+  # --connect-only renders a team-scoped pair for a bare parameterised id
+  # without naming an instance and without allocating a port or touching
+  # team-paths.json / lcars-ports (XACA-1871), so this source cannot make a box
+  # look like any team's host (XACA-1063 / XACA-1857).
+  #
+  # The ids are the conf basenames themselves, so every one matches its own
+  # template below; nothing is globbed into existence beyond the shipped set.
+  local _tpl_conf
+  for _tpl_conf in "$teams_conf_dir"/*.conf; do
+    [ -f "$_tpl_conf" ] || continue
+    work_list="${work_list}$(basename "$_tpl_conf" .conf)"$'\n'
+  done
+
   # De-duplicate, preserving first-seen order, and drop blank lines.
   work_list="$(printf '%s' "$work_list" | awk 'NF && !seen[$0]++')"
+
+  # XACA-1871: render ONCE PER TEMPLATE. The script is team-scoped (XACA-0862),
+  # so a second instance of the same team only re-renders the same file. When a
+  # team appears both as a concrete instance and bare, the concrete instance
+  # must win: its --project is the renderer's fallback default when the
+  # registry yields no unique live match. A stable partition (dash-bearing ids
+  # first, bare ids after) puts every concrete instance ahead of the bare
+  # source-(d) entries; the per-template guard in the loop then drops the rest.
+  work_list="$(printf '%s\n' "$work_list" | awk 'NF && index($0, "-") > 0'; printf '%s\n' "$work_list" | awk 'NF && index($0, "-") == 0')"
+  local _rendered_templates=" "
 
   # Iterate line-by-line (XACA-0845-012). `for instance_id in $work_list` was an
   # UNQUOTED expansion: subject to word splitting AND pathname expansion, so an
@@ -2805,6 +2836,13 @@ PYEOF
     # the existence check below name/check the file that will actually exist.
     base="${best_team}-connect.sh"
 
+    # XACA-1871: once per template (see the partition above the loop).
+    case "$_rendered_templates" in
+      *" ${best_team} "*)
+        continue
+        ;;
+    esac
+
     # Split the remainder into client/project according to the template's own
     # parameterisation, mirroring compute_instance_id(). Components never
     # contain a dash, so these splits are unambiguous.
@@ -2818,11 +2856,11 @@ PYEOF
     project=""
     if [ "$has_projects" = "true" ]; then
       if [ -z "$remainder" ]; then
-        print_warning "Skipping instance '${instance_id}' — template '${best_team}' is parameterised but instance carries no project component"
-        skipped=$((skipped + 1))
-        continue
-      fi
-      if [ "$requires_client" = "true" ]; then
+        # XACA-1871: a bare parameterised id is a TEAM-scoped render (no
+        # --client/--project). install-team.sh --connect-only renders the
+        # pair without naming an instance; see source (d) above.
+        :
+      elif [ "$requires_client" = "true" ]; then
         client="${remainder%%-*}"
         project="${remainder#*-}"
         if [ -z "$client" ] || [ -z "$project" ] || [ "$client" = "$remainder" ] || [ "$project" != "${project#*-}" ]; then
@@ -2862,6 +2900,8 @@ PYEOF
       _action="Creating missing"
       _action_done="Created missing"
     fi
+
+    _rendered_templates="${_rendered_templates}${best_team} "
 
     if [ "$DRY_RUN" = true ]; then
       echo "Would render ${instance_id} connect/disconnect scripts (template ${best_team}, $(printf '%s' "$_action" | tr '[:upper:]' '[:lower:]'))"

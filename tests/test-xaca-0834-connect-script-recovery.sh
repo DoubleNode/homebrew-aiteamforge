@@ -541,7 +541,15 @@ fi
 # recovers the filename by appending "-connect.sh" — the same transform the
 # code itself uses. See aiteamforge-upgrade.sh lines ~1244-1256.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T3 [SYNTHETIC]: med-only template never cross-matches medical-general; med is never invoked or materialised"
+# XACA-1871: update_connect_scripts' source (d) renders EVERY shipped template
+# BARE ("<team>|client=|project=" in the stub call log), so "the installer is
+# never invoked" became "the installer is never invoked for an INSTANCE". This
+# prints only the calls that carry a client or project component; an empty
+# result keeps each case below asserting what it always meant: an unmatched or
+# malformed instance never drives a guessed render.
+_x1871_instance_calls() { grep -vE '^[^|]+\|client=\|project=$' "$1" 2>/dev/null || true; }
+
+test_start "T3 [SYNTHETIC]: med-only template never cross-matches medical-general; med gets only its bare template render (XACA-1871)"
 T3_FRAMEWORK="$(_next_sandbox)"
 T3_WORKING="$(_next_sandbox)"
 mkdir -p "$T3_FRAMEWORK/share/teams"
@@ -569,9 +577,8 @@ T3_CALL_LOG="$WORK_DIR/t3-calls.txt"; : > "$T3_CALL_LOG"
 STUB_CALL_LOG="$T3_CALL_LOG" STUB_TEAMS_CONF_DIR="$T3_FRAMEWORK/share/teams" STUB_FAIL=false \
 FRAMEWORK_DIR="$T3_FRAMEWORK" WORKING_DIR="$T3_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-if [ ! -s "$T3_CALL_LOG" ] \
-    && ! grep -qE '^med\|' "$T3_CALL_LOG" \
-    && [ ! -f "$T3_WORKING/med-connect.sh" ] \
+if [ -z "$(_x1871_instance_calls "$T3_CALL_LOG")" ] \
+    && grep -qxF 'med|client=|project=' "$T3_CALL_LOG" \
     && ! find "$T3_WORKING" -maxdepth 1 -name 'med-*-connect.sh' -print -quit | grep -q . \
     && grep -qi "no team template matches" "$_STUB_LOG" \
     && grep -qF "instance 'medical-general'" "$_STUB_LOG"; then
@@ -599,7 +606,7 @@ T4_CALL_LOG="$WORK_DIR/t4-calls.txt"; : > "$T4_CALL_LOG"
 STUB_CALL_LOG="$T4_CALL_LOG" STUB_TEAMS_CONF_DIR="$T4_FRAMEWORK/share/teams" STUB_FAIL=false \
 FRAMEWORK_DIR="$T4_FRAMEWORK" WORKING_DIR="$T4_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-if [ ! -s "$T4_CALL_LOG" ] \
+if [ -z "$(_x1871_instance_calls "$T4_CALL_LOG")" ] \
     && grep -qF "ghost-team" "$_STUB_LOG" \
     && grep -qi "no team template matches" "$_STUB_LOG" \
     && grep -qi "Skipped 1 unrecognised" "$_STUB_LOG"; then
@@ -642,7 +649,7 @@ STUB_CALL_LOG="$T5_CALL_LOG" STUB_TEAMS_CONF_DIR="$T5_FRAMEWORK/share/teams" STU
 FRAMEWORK_DIR="$T5_FRAMEWORK" WORKING_DIR="$T5_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
 if grep -qF "ops-west|client=|project=project1" "$T5_CALL_LOG" \
-    && ! grep -qE '^ops\|' "$T5_CALL_LOG" \
+    && ! grep -qE '^ops\|.*project=.' "$T5_CALL_LOG" \
     && ! grep -qi "takes no parameters" "$_STUB_LOG"; then
     test_pass
 else
@@ -679,7 +686,7 @@ for T6_NULLGLOB_MODE in unset set; do
             update_connect_scripts
         echo "SURVIVED_${T6_NULLGLOB_MODE}"
     ) >"$WORK_DIR/t6-stdout-${T6_NULLGLOB_MODE}.log" 2>&1 || T6_RC=$?
-    if [ "$T6_RC" != "0" ] || ! grep -q "SURVIVED_${T6_NULLGLOB_MODE}" "$WORK_DIR/t6-stdout-${T6_NULLGLOB_MODE}.log" || [ -s "$T6_CALL_LOG" ]; then
+    if [ "$T6_RC" != "0" ] || ! grep -q "SURVIVED_${T6_NULLGLOB_MODE}" "$WORK_DIR/t6-stdout-${T6_NULLGLOB_MODE}.log" || [ -n "$(_x1871_instance_calls "$T6_CALL_LOG")" ]; then
         T6_OK=false
         T6_FAIL_DETAIL="mode=$T6_NULLGLOB_MODE rc=$T6_RC stdout=$(cat "$WORK_DIR/t6-stdout-${T6_NULLGLOB_MODE}.log") call_log=$(cat "$T6_CALL_LOG" 2>/dev/null)"
     fi
@@ -712,7 +719,7 @@ T7_CALL_LOG="$WORK_DIR/t7-calls.txt"; : > "$T7_CALL_LOG"
 STUB_CALL_LOG="$T7_CALL_LOG" STUB_TEAMS_CONF_DIR="$T7_FRAMEWORK/share/teams" STUB_FAIL=false \
 FRAMEWORK_DIR="$T7_FRAMEWORK" WORKING_DIR="$T7_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-if [ ! -s "$T7_CALL_LOG" ] && grep -qi "contains a dash" "$_STUB_LOG"; then
+if [ -z "$(_x1871_instance_calls "$T7_CALL_LOG")" ] && grep -qi "contains a dash" "$_STUB_LOG"; then
     test_pass
 else
     test_fail "expected the installer never invoked + a 'contains a dash' skip warning; call_log=$(cat "$T7_CALL_LOG" 2>/dev/null); stub_log=$(cat "$_STUB_LOG")"
@@ -740,7 +747,7 @@ T8_CALL_LOG="$WORK_DIR/t8-calls.txt"; : > "$T8_CALL_LOG"
 STUB_CALL_LOG="$T8_CALL_LOG" STUB_TEAMS_CONF_DIR="$T8_FRAMEWORK/share/teams" STUB_FAIL=false \
 FRAMEWORK_DIR="$T8_FRAMEWORK" WORKING_DIR="$T8_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-if [ ! -s "$T8_CALL_LOG" ] && grep -qi "cannot split" "$_STUB_LOG"; then
+if [ -z "$(_x1871_instance_calls "$T8_CALL_LOG")" ] && grep -qi "cannot split" "$_STUB_LOG"; then
     test_pass
 else
     test_fail "expected the installer never invoked + a 'cannot split' skip warning; call_log=$(cat "$T8_CALL_LOG" 2>/dev/null); stub_log=$(cat "$_STUB_LOG")"
@@ -768,7 +775,7 @@ T9_CALL_LOG="$WORK_DIR/t9-calls.txt"; : > "$T9_CALL_LOG"
 STUB_CALL_LOG="$T9_CALL_LOG" STUB_TEAMS_CONF_DIR="$T9_FRAMEWORK/share/teams" STUB_FAIL=false \
 FRAMEWORK_DIR="$T9_FRAMEWORK" WORKING_DIR="$T9_WORKING" LIBEXEC_DIR="$STUB_LIBEXEC" DRY_RUN=false \
     AITEAMFORGE_CONFIG="$XACA0834_EMPTY_REGISTRY" update_connect_scripts >/dev/null 2>&1
-if [ ! -s "$T9_CALL_LOG" ] \
+if [ -z "$(_x1871_instance_calls "$T9_CALL_LOG")" ] \
     && grep -qi "empty instance id after suffix-stripping" "$_STUB_LOG" \
     && grep -qi "Skipped 1 unrecognised" "$_STUB_LOG"; then
     test_pass

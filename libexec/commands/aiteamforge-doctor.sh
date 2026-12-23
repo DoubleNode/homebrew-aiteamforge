@@ -115,7 +115,7 @@ Components:
   config          Configuration files and validity
   board           Kanban board resolution + template/stub-collision detection (XACA-0655)
   terminal-routing  Boards with no dispatchable / no coordinator-capable terminal (XACA-1865)
-  connect         Cockpit connect scripts vs installed team instances (XACA-0845)
+  connect         Cockpit connect scripts: every shipped team template + installed instances (XACA-0845, XACA-1871)
   services        Running services + LCARS server durability (XACA-0655)
   lcars-port-drift  LCARS server bound to a non-canonical port (XACA-0706/0613)
   lcars-python-runtime  LCARS python >=3.10 floor + launchd-context resolver + server.py 3.9-safety (XACA-0713)
@@ -1801,16 +1801,46 @@ PYEOF
   local _profile
   _profile="$(_connect_scripts_install_profile "$_working_dir")"
 
+  # Direction 0 (XACA-1871): EVERY shipped template needs its cockpit pair on
+  # EVERY machine, hosted here or not, because the pair is how this box reaches
+  # a team hosted elsewhere. One row per template that is missing either half.
+  # A warning, not a failure: the box still works for every team it does
+  # have, and `aiteamforge upgrade` recreates the missing scripts.
+  local _templates="" _tpl_conf _tpl _tpl_missing=0 _tpl_count=0 _tpl_absent
+  for _tpl_conf in "${_framework_dir}"/share/teams/*.conf; do
+    [ -f "$_tpl_conf" ] || continue
+    _tpl="$(basename "$_tpl_conf" .conf)"
+    _templates="${_templates}${_tpl}"$'\n'
+    _tpl_count=$((_tpl_count + 1))
+    _tpl_absent=""
+    [ -f "${_working_dir}/${_tpl}-connect.sh" ] || _tpl_absent="${_tpl}-connect.sh"
+    if [ ! -f "${_working_dir}/${_tpl}-disconnect.sh" ]; then
+      _tpl_absent="${_tpl_absent:+${_tpl_absent} and }${_tpl}-disconnect.sh"
+    fi
+    if [ -n "$_tpl_absent" ]; then
+      _tpl_missing=$((_tpl_missing + 1))
+      check_result warn "Team template '${_tpl}' is missing ${_tpl_absent}" \
+        "Run: aiteamforge upgrade (renders connect/disconnect scripts for every shipped team)"
+    fi
+  done
+  if [ "$_tpl_count" -gt 0 ] && [ "$_tpl_missing" -eq 0 ]; then
+    check_result pass "Connect/disconnect scripts present for all ${_tpl_count} shipped team template(s)"
+  fi
+
   if [ -z "$_installed" ] && [ -z "$_on_disk" ]; then
     check_result pass "No installed team instances to cross-check"
     return
   fi
 
-  # Direction 1: installed but no script — the actionable failure.
+  # Direction 1: installed but no script — the actionable failure. A missing
+  # TEMPLATE-named script was already reported by direction 0, so only an
+  # instance-scoped name (a non-parametric base with a project) warns here.
   while IFS= read -r _inst; do
     [ -n "$_inst" ] || continue
     if [ -f "${_working_dir}/${_inst}-connect.sh" ]; then
       check_result pass "Connect script present for ${_inst}"
+    elif printf '%s' "$_templates" | grep -qx -- "$_inst"; then
+      _missing=$((_missing + 1))
     else
       _missing=$((_missing + 1))
       check_result warn "Installed instance '${_inst}' has no connect script" \
@@ -1851,6 +1881,12 @@ PYEOF
   else
     while IFS= read -r _inst; do
       [ -n "$_inst" ] || continue
+      # XACA-1871: a template's own script is expected on every machine
+      # (direction 0), so it is never an orphan. Only non-template names
+      # (legacy per-instance files, conf-default leftovers) are checked.
+      if printf '%s' "$_templates" | grep -qx -- "$_inst"; then
+        continue
+      fi
       if ! printf '%s\n' "$_installed" | grep -qx -- "$_inst"; then
         _orphans=$((_orphans + 1))
         # XACA-0862: give a more specific, actionable hint when this orphan is
@@ -1877,7 +1913,7 @@ PYEOF
     done <<< "$_on_disk"
   fi
 
-  if [ "$_missing" -eq 0 ] && [ "$_orphans" -eq 0 ] && [ "$_profile" != "cockpit" ]; then
+  if [ "$_missing" -eq 0 ] && [ "$_orphans" -eq 0 ] && [ "$_tpl_missing" -eq 0 ] && [ "$_profile" != "cockpit" ]; then
     check_result pass "Connect scripts match installed instances exactly"
   fi
 }

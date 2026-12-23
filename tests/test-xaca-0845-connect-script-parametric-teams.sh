@@ -838,7 +838,30 @@ fi
 # command, firebase, ios, finance-personal, legal-coparenting, medical-general
 # all match a template, so all 8 WOULD have been materialised pre-fix).
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6B [XACA-0845-008]: a wizard-populated team-paths.json alone materialises NOTHING (registry is not proof of setup)"
+# XACA-1871: update_connect_scripts' source (d) renders EVERY shipped template's
+# TEAM-scoped pair on every box, hosted locally or not. "Materialises nothing"
+# therefore became "materialises exactly the template set, and NO instance-
+# scoped file": the registry still never proves an INSTANCE into existence.
+# _x1871_expected: the sorted "<team>-connect.sh" set for the shipped confs.
+# _x1871_made <dir>: the sorted *-connect.sh set actually on disk.
+_x1871_expected() {
+    find "$TAP_ROOT/share/teams" -maxdepth 1 -name '*.conf' -exec basename {} .conf \; \
+        | sed 's/$/-connect.sh/' | LC_ALL=C sort | tr '\n' ' '
+}
+_x1871_made() {
+    find "$1" -maxdepth 1 -name '*-connect.sh' -exec basename {} \; 2>/dev/null \
+        | LC_ALL=C sort | tr '\n' ' '
+}
+# A parametric pair rendered from no proven instance bakes EMPTY defaults.
+_x1871_no_baked_default() {
+    local f
+    for f in finance legal medical freelance; do
+        [ -f "$1/${f}-connect.sh" ] || return 1
+        grep -qx 'DEFAULT_PROJECT=""' "$1/${f}-connect.sh" || return 1
+    done
+}
+
+test_start "T6B [XACA-0845-008]: a wizard-populated team-paths.json alone materialises NO INSTANCE, only the template set (XACA-1871)"
 T6B_SBX="$(_new_install_sandbox)"
 T6B_REGISTRY="$T6B_SBX/home/.aiteamforge/team-paths.json"
 _write_registry "$T6B_REGISTRY" \
@@ -853,11 +876,13 @@ AITEAMFORGE_CONFIG="$T6B_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6b-upgrade.log" 2>&1
 T6B_COUNT=$(find "$T6B_SBX/aiteamforge" -maxdepth 1 -name '*-connect.sh' 2>/dev/null | wc -l | tr -d ' ')
 T6B_DIS_COUNT=$(find "$T6B_SBX/aiteamforge" -maxdepth 1 -name '*-disconnect.sh' 2>/dev/null | wc -l | tr -d ' ')
-if [ "$T6B_COUNT" -eq 0 ] && [ "$T6B_DIS_COUNT" -eq 0 ] \
-    && grep -qi "No installed team connect scripts to refresh" "$_STUB_LOG"; then
+T6B_TPL_COUNT=$(find "$TAP_ROOT/share/teams" -maxdepth 1 -name '*.conf' | wc -l | tr -d ' ')
+if [ "$(_x1871_made "$T6B_SBX/aiteamforge")" = "$(_x1871_expected)" ] \
+    && [ "$T6B_DIS_COUNT" -eq "$T6B_TPL_COUNT" ] \
+    && _x1871_no_baked_default "$T6B_SBX/aiteamforge"; then
     test_pass
 else
-    test_fail "expected ZERO scripts materialised from a registry-only box; connect=$T6B_COUNT disconnect=$T6B_DIS_COUNT; created=$(find "$T6B_SBX/aiteamforge" -maxdepth 1 -name '*connect.sh' -exec basename {} \; 2>/dev/null | tr '\n' ' '); stub_log=$(cat "$_STUB_LOG")"
+    test_fail "expected exactly the template set (no instance-scoped file, no baked default) from a registry-only box; expected=$(_x1871_expected); connect=$T6B_COUNT disconnect=$T6B_DIS_COUNT; created=$(find "$T6B_SBX/aiteamforge" -maxdepth 1 -name '*connect.sh' -exec basename {} \; 2>/dev/null | tr '\n' ' '); stub_log=$(cat "$_STUB_LOG")"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -869,7 +894,7 @@ fi
 # scopes to what was installed, not to what the wizard catalogued. This is the
 # case that would have shipped 7 unwanted cockpit scripts.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6C [XACA-0845-008]: full registry + .aiteamforge-config listing only academy materialises ONLY academy"
+test_start "T6C [XACA-0845-008]: full registry + .aiteamforge-config listing only academy materialises no INSTANCE beyond the template set (XACA-1871)"
 T6C_SBX="$(_new_install_sandbox)"
 T6C_REGISTRY="$T6C_SBX/home/.aiteamforge/team-paths.json"
 _write_registry "$T6C_REGISTRY" \
@@ -884,11 +909,12 @@ AITEAMFORGE_CONFIG="$T6C_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6c-upgrade.log" 2>&1
 T6C_MADE=$(find "$T6C_SBX/aiteamforge" -maxdepth 1 -name '*-connect.sh' -exec basename {} \; 2>/dev/null | sort | tr '\n' ' ')
 T6C_UNWANTED=0
-for _t6c_bad in android-connect.sh command-connect.sh firebase-connect.sh ios-connect.sh \
+for _t6c_bad in android-connect.sh firebase-connect.sh ios-connect.sh \
                 finance-personal-connect.sh legal-coparenting-connect.sh medical-general-connect.sh; do
     [ -e "$T6C_SBX/aiteamforge/$_t6c_bad" ] && T6C_UNWANTED=$((T6C_UNWANTED + 1))
 done
-if [ -s "$T6C_SBX/aiteamforge/academy-connect.sh" ] && [ "$T6C_UNWANTED" -eq 0 ]; then
+if [ -s "$T6C_SBX/aiteamforge/academy-connect.sh" ] && [ "$T6C_UNWANTED" -eq 0 ] \
+    && [ "$T6C_MADE" = "$(_x1871_expected)" ]; then
     test_pass
 else
     test_fail "expected ONLY academy-connect.sh; unwanted_count=$T6C_UNWANTED; materialised='$T6C_MADE'; stub_log=$(cat "$_STUB_LOG")"
@@ -1042,7 +1068,7 @@ fi
 # same directory-existence gate that excludes never-installed teams also
 # excludes mainevent's sentinel, since "null" is never a real directory.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6F [XACA-0862-005]: mainevent's working_dir=\"null\" sentinel materialises nothing (no special case needed)"
+test_start "T6F [XACA-0862-005]: mainevent's working_dir=\"null\" sentinel materialises nothing beyond the template set (no special case needed)"
 T6F_SBX="$(_new_install_sandbox)"
 T6F_REGISTRY="$T6F_SBX/home/.aiteamforge/team-paths.json"
 _write_registry "$T6F_REGISTRY" "mainevent::null"
@@ -1053,7 +1079,8 @@ FRAMEWORK_DIR="$TAP_ROOT" WORKING_DIR="$T6F_SBX/aiteamforge" LIBEXEC_DIR="$TAP_R
 AITEAMFORGE_CONFIG="$T6F_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6f-upgrade.log" 2>&1
 T6F_COUNT=$(find "$T6F_SBX/aiteamforge" -maxdepth 1 -name '*-connect.sh' 2>/dev/null | wc -l | tr -d ' ')
-if [ "$T6F_COUNT" -eq 0 ]; then
+if [ "$(_x1871_made "$T6F_SBX/aiteamforge")" = "$(_x1871_expected)" ] \
+    && [ ! -e "$T6F_SBX/aiteamforge/mainevent-connect.sh" ]; then
     test_pass
 else
     test_fail "expected mainevent's null-sentinel entry to materialise nothing; found $T6F_COUNT connect script(s)"
@@ -1069,7 +1096,7 @@ fi
 # (TEAM_AGENTS, AGENT_WINDOWS_*) this ticket does not have. This test pins
 # "skipped, not silently dropped, not guessed at" as the current behaviour.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6G [XACA-0862-005]: dns registry entry (real working_dir + kanban_dir, no shipped conf) is skipped, not silently dropped"
+test_start "T6G [XACA-0862-005]: dns registry entry (real working_dir + kanban_dir) renders the dns pair exactly once (dns.conf ships since XACA-0853; XACA-1871)"
 T6G_SBX="$(_new_install_sandbox)"
 T6G_REGISTRY="$T6G_SBX/home/.aiteamforge/team-paths.json"
 T6G_WORKDIR="$T6G_SBX/home/dns-framework"
@@ -1086,10 +1113,12 @@ FRAMEWORK_DIR="$TAP_ROOT" WORKING_DIR="$T6G_SBX/aiteamforge" LIBEXEC_DIR="$TAP_R
 AITEAMFORGE_CONFIG="$T6G_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6g-upgrade.log" 2>&1
 T6G_COUNT=$(find "$T6G_SBX/aiteamforge" -maxdepth 1 -name '*-connect.sh' 2>/dev/null | wc -l | tr -d ' ')
-if [ "$T6G_COUNT" -eq 0 ] && grep -qi "no team template matches instance 'dns'" "$_STUB_LOG"; then
+if [ "$(_x1871_made "$T6G_SBX/aiteamforge")" = "$(_x1871_expected)" ] \
+    && [ "$(grep -c "dns connect/disconnect scripts" "$_STUB_LOG" | tr -d ' ')" -le 2 ] \
+    && ! grep -qi "no team template matches instance 'dns'" "$_STUB_LOG"; then
     test_pass
 else
-    test_fail "expected dns to be recovered then skipped with a 'no team template matches' warning (not silently dropped, not fatal); connect_count=$T6G_COUNT; stub_log=$(cat "$_STUB_LOG")"
+    test_fail "expected the template set with dns rendered once (one Creating/Created pair of lines); connect_count=$T6G_COUNT; stub_log=$(cat "$_STUB_LOG")"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1108,7 +1137,7 @@ fi
 # fails regardless of gate strength. T6H is the narrower "path exists but was
 # never installed" case those two do not reach.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6H [XACA-0862-021]: registry entry with an existing working_dir but NO kanban_dir (coincidental path, never installed) materialises NOTHING"
+test_start "T6H [XACA-0862-021]: registry entry with an existing working_dir but NO kanban_dir (coincidental path, never installed) materialises no INSTANCE (XACA-1871: template set only)"
 T6H_SBX="$(_new_install_sandbox)"
 T6H_REGISTRY="$T6H_SBX/home/.aiteamforge/team-paths.json"
 T6H_WORKDIR="$T6H_SBX/home/finance/personal"
@@ -1123,7 +1152,8 @@ FRAMEWORK_DIR="$TAP_ROOT" WORKING_DIR="$T6H_SBX/aiteamforge" LIBEXEC_DIR="$TAP_R
 AITEAMFORGE_CONFIG="$T6H_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6h-upgrade.log" 2>&1
 T6H_COUNT=$(find "$T6H_SBX/aiteamforge" -maxdepth 1 -name '*-connect.sh' 2>/dev/null | wc -l | tr -d ' ')
-if [ "$T6H_COUNT" -eq 0 ] && grep -qi "No installed team connect scripts to refresh" "$_STUB_LOG"; then
+if [ "$(_x1871_made "$T6H_SBX/aiteamforge")" = "$(_x1871_expected)" ] \
+    && _x1871_no_baked_default "$T6H_SBX/aiteamforge"; then
     test_pass
 else
     test_fail "expected ZERO scripts materialised from a working_dir-only (no kanban_dir) registry entry — a coincidentally-existing path is not proof of install; connect_count=$T6H_COUNT; stub_log=$(cat "$_STUB_LOG")"
@@ -1210,7 +1240,7 @@ fi
 # removes — this asserts both halves of that contract in one run so neither
 # can regress without the other being exercised.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T6K [XACA-0862-020]: dns is downgraded + excluded from the skipped tally, but a genuine unknown still warns and counts"
+test_start "T6K [XACA-0862-020]: a genuine unknown registry id still warns and counts; dns now matches its shipped conf (XACA-1871)"
 T6K_SBX="$(_new_install_sandbox)"
 T6K_REGISTRY="$T6K_SBX/home/.aiteamforge/team-paths.json"
 T6K_DNS_WORKDIR="$T6K_SBX/home/dns-framework"
@@ -1229,7 +1259,7 @@ AITEAMFORGE_CONFIG="$T6K_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t6k-upgrade.log" 2>&1
 T6K_OK=true
 # dns: downgraded to print_info, its "known scoped-out id" marker present.
-grep -qi "no team template matches instance 'dns' (known scoped-out id" "$_STUB_LOG" || T6K_OK=false
+grep -qi "no team template matches instance 'dns'" "$_STUB_LOG" && T6K_OK=false
 # genuine unknown: still a print_warning, no "known scoped-out" marker.
 grep -qi "no team template matches instance 'ferengi-latinum'" "$_STUB_LOG" || T6K_OK=false
 grep -qi "'ferengi-latinum' (known scoped-out id" "$_STUB_LOG" && T6K_OK=false
@@ -1238,14 +1268,14 @@ grep -qi "Skipped 1 unrecognised connect-script instance(s)" "$_STUB_LOG" || T6K
 if [ "$T6K_OK" = true ]; then
     test_pass
 else
-    test_fail "expected dns downgraded+uncounted and ferengi-latinum still warned+counted (skipped=1 total); stub_log=$(cat "$_STUB_LOG")"
+    test_fail "expected dns matched (no skip line) and ferengi-latinum still warned+counted (skipped=1 total); stub_log=$(cat "$_STUB_LOG")"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 # T7 — Case 6 (union, half): empty registry + empty WORKING_DIR creates
 # NOTHING — "never materialise for a team this box didn't set up" preserved.
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T7 [Case 6]: empty registry + empty WORKING_DIR creates nothing"
+test_start "T7 [Case 6]: empty registry + empty WORKING_DIR creates exactly the template set (XACA-1871)"
 T7_SBX="$(_new_install_sandbox)"
 T7_REGISTRY="$T7_SBX/home/.aiteamforge/team-paths.json"
 _write_registry "$T7_REGISTRY"
@@ -1256,10 +1286,14 @@ FRAMEWORK_DIR="$TAP_ROOT" WORKING_DIR="$T7_SBX/aiteamforge" LIBEXEC_DIR="$TAP_RO
 AITEAMFORGE_CONFIG="$T7_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t7-upgrade.log" 2>&1
 T7_FILE_COUNT=$(find "$T7_SBX/aiteamforge" -maxdepth 1 -name '*connect.sh' 2>/dev/null | wc -l | tr -d ' ')
-if [ "$T7_FILE_COUNT" -eq 0 ] && grep -qi "No installed team connect scripts to refresh" "$_STUB_LOG"; then
+T7_TPL_COUNT=$(find "$TAP_ROOT/share/teams" -maxdepth 1 -name '*.conf' | wc -l | tr -d ' ')
+if [ "$T7_FILE_COUNT" -eq $((T7_TPL_COUNT * 2)) ] \
+    && [ "$(_x1871_made "$T7_SBX/aiteamforge")" = "$(_x1871_expected)" ] \
+    && [ ! -e "$T7_SBX/home/.aiteamforge/lcars-ports" ] \
+    && [ "$(cat "$T7_REGISTRY")" = '{"teams": {}}' ]; then
     test_pass
 else
-    test_fail "expected 0 files created + 'No installed team connect scripts to refresh'; file_count=$T7_FILE_COUNT; stub_log=$(cat "$_STUB_LOG")"
+    test_fail "expected exactly one connect+disconnect pair per shipped template and an untouched registry; file_count=$T7_FILE_COUNT; stub_log=$(cat "$_STUB_LOG")"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1306,7 +1340,7 @@ fi
 # comment states this explicitly: "upgrade must never materialise cockpit
 # scripts for a team this box didn't set up."
 # ═══════════════════════════════════════════════════════════════════════════
-test_start "T9 [Case 8]: medical-general (declared in the catalog, not live on this box) gets nothing materialised"
+test_start "T9 [Case 8]: medical-general (declared in the catalog, not live on this box) gets only the team-scoped medical pair (XACA-1871)"
 T9_SBX="$(_new_install_sandbox)"
 T9_REGISTRY="$T9_SBX/home/.aiteamforge/team-paths.json"
 _write_registry "$T9_REGISTRY"   # empty — medical-general is not registered
@@ -1318,8 +1352,9 @@ AITEAMFORGE_CONFIG="$T9_REGISTRY" \
     update_connect_scripts >"$WORK_DIR/t9-upgrade.log" 2>&1
 T9_MEDICAL_FILE_COUNT=$(find "$T9_SBX/aiteamforge" -maxdepth 1 -name 'medical*' 2>/dev/null | wc -l | tr -d ' ')
 if [ -f "$TAP_ROOT/share/teams/medical.conf" ] \
-    && [ "$T9_MEDICAL_FILE_COUNT" -eq 0 ] \
-    && grep -qi "No installed team connect scripts to refresh" "$_STUB_LOG"; then
+    && [ "$T9_MEDICAL_FILE_COUNT" -eq 2 ] \
+    && [ ! -e "$T9_SBX/aiteamforge/medical-general-connect.sh" ] \
+    && grep -qx 'DEFAULT_PROJECT=""' "$T9_SBX/aiteamforge/medical-connect.sh"; then
     test_pass
 else
     test_fail "expected medical.conf to exist in the catalog (declared) but zero medical* files materialised (not live); medical_conf_exists=$([ -f "$TAP_ROOT/share/teams/medical.conf" ] && echo yes || echo no); file_count=$T9_MEDICAL_FILE_COUNT; stub_log=$(cat "$_STUB_LOG")"
@@ -1580,7 +1615,10 @@ D3_OK=true
 grep -qi "Unknown component" "$D3_LOG" && D3_OK=false
 # The check must actually have run and produced all three verdicts.
 grep -qi "Connect Scripts" "$D3_LOG" || D3_OK=false
-grep -qF "Installed instance 'finance' has no connect script" "$D3_LOG" || D3_OK=false
+# XACA-1871: a missing TEMPLATE-named script is reported once, by the
+# per-template row (direction 0), not again as a missing installed instance.
+grep -qF "Team template 'finance' is missing finance-connect.sh" "$D3_LOG" || D3_OK=false
+grep -qF "Installed instance 'finance' has no connect script" "$D3_LOG" && D3_OK=false
 grep -qF "Connect script present for academy" "$D3_LOG" || D3_OK=false
 grep -qF "legal-default" "$D3_LOG" || D3_OK=false
 if [ "$D3_OK" = true ]; then

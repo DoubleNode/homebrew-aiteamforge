@@ -311,8 +311,34 @@ compute_instance_id() {
     echo "${template_id}-${resolved_client}-${resolved_project}"
 }
 
+# XACA-1871: BARE TEMPLATE RENDER. `--connect-only` with NO --project and NO
+# --client on a parameterised template (finance/freelance/legal/medical)
+# renders the TEAM-scoped <team>-connect.sh / <team>-disconnect.sh pair
+# (XACA-0862) without naming an instance. That is the shape every machine needs
+# for a team it does NOT host: the cockpit script connects to the remote host
+# and resolves group/project there, so this box has no instance to name.
+# Before XACA-1871 the call fell through to compute_instance_id(), which
+# required --client for freelance (and prompted on a tty), so a box that did
+# not host freelance could not get freelance-connect.sh at all.
+#
+# A bare render names no instance: INSTANCE_ID is the template id, the
+# resolved project/client stay EMPTY (the renderer then bakes empty defaults,
+# the same hermetic bake render-cockpit-scripts.sh commits, unless THIS box's
+# registry holds exactly one live instance), and the parametric port
+# allocation below is skipped. Explicit --project / --client keep the old
+# path, including its honest non-zero exit on a missing client.
+_XACA1871_BARE_RENDER=false
+if [[ "$CONNECT_ONLY" == "true" && "$TEAM_HAS_PROJECTS" == "true" \
+      && -z "$ARG_PROJECT" && -z "$ARG_CLIENT" ]]; then
+    _XACA1871_BARE_RENDER=true
+fi
+
 # Compute and validate instance id
-INSTANCE_ID="$(compute_instance_id "$TEAM_ID" "$ARG_CLIENT" "$ARG_PROJECT")"
+if [[ "$_XACA1871_BARE_RENDER" == "true" ]]; then
+    INSTANCE_ID="$TEAM_ID"
+else
+    INSTANCE_ID="$(compute_instance_id "$TEAM_ID" "$ARG_CLIENT" "$ARG_PROJECT")"
+fi
 
 # Reject extra flags for unparameterized templates (belt-and-suspenders;
 # compute_instance_id already errors, but be explicit here too)
@@ -349,7 +375,9 @@ fi
 # filenames — deliberately, so the two stay reversible.
 RESOLVED_PROJECT=""
 RESOLVED_CLIENT=""
-if [[ "$TEAM_HAS_PROJECTS" == "true" ]]; then
+# XACA-1871: a bare render has no instance components to recover (INSTANCE_ID
+# is the template id, so the prefix strip below would yield the team id itself).
+if [[ "$TEAM_HAS_PROJECTS" == "true" && "$_XACA1871_BARE_RENDER" != "true" ]]; then
     _instance_remainder="${INSTANCE_ID#"${TEAM_ID}-"}"
     if [[ "$TEAM_REQUIRES_CLIENT_ID" == "true" ]]; then
         # template-client-project (freelance): "<client>-<project>"
@@ -392,6 +420,14 @@ _XACA1237_RENDER_ONLY=false
 _XACA1237_SKIP_PORT=false
 case "$CONNECT_ONLY:$AGENT_SCRIPTS_ONLY" in *true*) _XACA1237_RENDER_ONLY=true ;; esac
 case "$AGENT_SCRIPTS_ONLY" in true) _XACA1237_SKIP_PORT=true ;; esac
+# XACA-1871: a --connect-only render of a PARAMETRIC team reads no allocated
+# port either. Its templates bake the band base (TEAM_LCARS_PORT_BASE) and the
+# script probes the real remote port at connect time, so allocating one here
+# would only make a box that does not host the team look up (and, through the
+# accessor, possibly materialise) registry state for it.
+if _is_parametric_team && [ "$CONNECT_ONLY" = "true" ]; then
+    _XACA1237_SKIP_PORT=true
+fi
 
 # XACA-1237: skipped for --agent-scripts-only (renderer reads no TEAM_LCARS_PORT)
 if [[ "$_XACA1237_SKIP_PORT" != "true" ]]; then
@@ -1078,7 +1114,18 @@ if [[ "$CONNECT_ONLY" == "true" ]]; then
     # teams a script wired to a non-existent tmux socket.
     _render_connect_disconnect
 
-    exit 0
+    # XACA-1871: honest exit status. The renderer only WARNS when a template is
+    # missing, so this early exit used to report success with no script on
+    # disk. Every caller (setup's passes, upgrade's sweep, a hand-typed
+    # regen) counts rc 0 as "rendered", so a missing half must fail here.
+    _xaca1871_rc=0
+    for _xaca1871_out in "$AITEAMFORGE_DIR/${TEAM_ID}-connect.sh" "$AITEAMFORGE_DIR/${TEAM_ID}-disconnect.sh"; do
+        if [[ ! -s "$_xaca1871_out" ]]; then
+            echo "❌ XACA-1871: connect-only render produced no $(basename "$_xaca1871_out")" >&2
+            _xaca1871_rc=1
+        fi
+    done
+    exit "$_xaca1871_rc"
 fi
 
 # ============================================================================
