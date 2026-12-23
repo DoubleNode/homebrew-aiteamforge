@@ -950,6 +950,12 @@ _render_connect_disconnect() {
     local connect_script="$AITEAMFORGE_DIR/${TEAM_ID}-connect.sh"
     local disconnect_script="$AITEAMFORGE_DIR/${TEAM_ID}-disconnect.sh"
     local connect_template disconnect_template
+    # XACA-1871: set true right after each half is WRITTEN in this run, so the
+    # connect-only early exit can tell a fresh render from a stale script left
+    # by an earlier run (a file-presence check alone cannot; under set -e a
+    # failed write aborts before the flag is set).
+    _XACA1871_WROTE_CONNECT=false
+    _XACA1871_WROTE_DISCONNECT=false
 
     # ---- XACA-0853: hand-authored connect/disconnect (checked FIRST) ----
     # Installed verbatim through the same path-rewrite every startup script
@@ -959,6 +965,7 @@ _render_connect_disconnect() {
     if _has_preauthored_connect; then
         _xaca0483_install_script \
             "$HOMEBREW_TAP_ROOT/share/scripts/teams/${TEAM_ID}-connect.sh" "$connect_script"
+        _XACA1871_WROTE_CONNECT=true
         echo "  ✓ ${TEAM_ID}-connect.sh (hand-authored, XACA-0853)"
 
         # The disconnect half is INDEPENDENT: warn rather than fail if a team
@@ -967,6 +974,7 @@ _render_connect_disconnect() {
         if [[ -f "$HOMEBREW_TAP_ROOT/share/scripts/teams/${TEAM_ID}-disconnect.sh" ]]; then
             _xaca0483_install_script \
                 "$HOMEBREW_TAP_ROOT/share/scripts/teams/${TEAM_ID}-disconnect.sh" "$disconnect_script"
+            _XACA1871_WROTE_DISCONNECT=true
             echo "  ✓ ${TEAM_ID}-disconnect.sh (hand-authored, XACA-0853)"
         else
             echo "  ⚠️  ${TEAM_ID} ships a hand-authored connect script but no matching disconnect script"
@@ -1016,6 +1024,7 @@ _render_connect_disconnect() {
                 -e "s|{{TEAM_SESSION_ORDER}}|$_session_order|g" \
                 -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
                 "$connect_template"
+            _XACA1871_WROTE_CONNECT=true
             echo "  ✓ ${TEAM_ID}-connect.sh (parametric, team-scoped, XACA-0862)"
         fi
 
@@ -1027,6 +1036,7 @@ _render_connect_disconnect() {
                 -e "s|{{TEAM_LCARS_PORT_BASE}}|${TEAM_LCARS_PORT_BASE:-$TEAM_LCARS_PORT}|g" \
                 -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
                 "$disconnect_template"
+            _XACA1871_WROTE_DISCONNECT=true
             echo "  ✓ ${TEAM_ID}-disconnect.sh (parametric, team-scoped, XACA-0862)"
         fi
         return 0
@@ -1069,6 +1079,7 @@ with open(dst, 'w') as f:
     f.write(content)
 PYEOF
         _aitf_atomic_write_script "$connect_script" cat "${connect_script}.tmp"
+        _XACA1871_WROTE_CONNECT=true
         rm -f "${connect_script}.tmp"
         # XACA-0862 cleanup: report the file actually written ($connect_script,
         # composed from TEAM_ID at line ~700), not INSTANCE_ID — the two only
@@ -1090,6 +1101,7 @@ PYEOF
             -e "s|{{TEAM_LCARS_PORT}}|$TEAM_LCARS_PORT|g" \
             -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
             "$disconnect_template"
+        _XACA1871_WROTE_DISCONNECT=true
         # XACA-0862 cleanup: see the matching note on the connect-script echo above.
         echo "  ✓ ${TEAM_ID}-disconnect.sh"
     else
@@ -1118,10 +1130,23 @@ if [[ "$CONNECT_ONLY" == "true" ]]; then
     # missing, so this early exit used to report success with no script on
     # disk. Every caller (setup's passes, upgrade's sweep, a hand-typed
     # regen) counts rc 0 as "rendered", so a missing half must fail here.
+    # The check is "written THIS run" (the renderer's flags), not "a file
+    # exists": a stale script from an earlier render must not mask a failed
+    # re-render. -s still guards an empty write.
     _xaca1871_rc=0
-    for _xaca1871_out in "$AITEAMFORGE_DIR/${TEAM_ID}-connect.sh" "$AITEAMFORGE_DIR/${TEAM_ID}-disconnect.sh"; do
-        if [[ ! -s "$_xaca1871_out" ]]; then
-            echo "❌ XACA-1871: connect-only render produced no $(basename "$_xaca1871_out")" >&2
+    for _xaca1871_half in connect disconnect; do
+        _xaca1871_out="$AITEAMFORGE_DIR/${TEAM_ID}-${_xaca1871_half}.sh"
+        if [[ "$_xaca1871_half" == "connect" ]]; then
+            _xaca1871_wrote="$_XACA1871_WROTE_CONNECT"
+        else
+            _xaca1871_wrote="$_XACA1871_WROTE_DISCONNECT"
+        fi
+        if [[ "$_xaca1871_wrote" != "true" || ! -s "$_xaca1871_out" ]]; then
+            if [[ -e "$_xaca1871_out" ]]; then
+                echo "❌ XACA-1871: connect-only render did not write $(basename "$_xaca1871_out") this run (the file on disk is from an earlier render)" >&2
+            else
+                echo "❌ XACA-1871: connect-only render produced no $(basename "$_xaca1871_out")" >&2
+            fi
             _xaca1871_rc=1
         fi
     done

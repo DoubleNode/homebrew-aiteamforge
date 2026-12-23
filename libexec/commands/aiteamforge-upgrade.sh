@@ -2901,9 +2901,8 @@ PYEOF
       _action_done="Created missing"
     fi
 
-    _rendered_templates="${_rendered_templates}${best_team} "
-
     if [ "$DRY_RUN" = true ]; then
+      _rendered_templates="${_rendered_templates}${best_team} "
       echo "Would render ${instance_id} connect/disconnect scripts (template ${best_team}, $(printf '%s' "$_action" | tr '[:upper:]' '[:lower:]'))"
       updated=$((updated + 1))
       continue
@@ -2925,6 +2924,10 @@ PYEOF
     if ( AITEAMFORGE_DIR="${WORKING_DIR}" AITEAMFORGE_CONNECT_REFRESH_SWEEP=true bash "$installer" "${install_args[@]}" </dev/null 2>&1 | sed 's/^/    /' ); then
       print_success "${_action_done} ${instance_id} connect/disconnect scripts"
       updated=$((updated + 1))
+      # XACA-1871: mark the template only once a render SUCCEEDED, so a failed
+      # concrete instance leaves the bare template entry later in the list free
+      # to retry the team-scoped render (the pair is team-scoped either way).
+      _rendered_templates="${_rendered_templates}${best_team} "
     else
       print_warning "Failed to render ${instance_id} connect/disconnect scripts (continuing)"
       failed=$((failed + 1))
