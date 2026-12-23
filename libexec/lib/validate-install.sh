@@ -242,6 +242,8 @@ _val_check_scripts() {
         "kb-lcars-port-drift-check.sh"
         "kb-live-config-drift-guard.sh"
         "kb-live-config-drift-check.sh"
+        # XACA-2156: registered for 14 events by the settings template.
+        "kb-agent-wait-state.sh"
     )
 
     for script in "${required_scripts[@]}"; do

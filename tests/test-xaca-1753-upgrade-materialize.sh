@@ -94,7 +94,8 @@ kb-team-registry-loss-check.py
 kb-knowledge-sync-health-check.sh
 kb-lcars-port-drift-check.sh
 kb-live-config-drift-guard.sh
-kb-live-config-drift-check.sh"
+kb-live-config-drift-check.sh
+kb-agent-wait-state.sh"
 N_NAMES="$(printf '%s\n' "$NAMES" | wc -l | tr -d ' ')"
 
 SANDBOX="$TEST_TMP_DIR/xaca1753"
@@ -325,7 +326,10 @@ _ok=true
 [ "$(jq '[.hooks.SessionStart[]?.hooks[]? | select(.command | endswith("/kb-where-refresh.sh"))] | length' "$SETTINGS")" = "1" ] || { _ok=false; echo "     guard not added (control)" >&2; }
 _nonguard="$(jq '[.. | objects | select(has("command")) | .command | select(test("damage-control|kanban-session-start|kanban-stop|subagent-track|inject-time-context"))] | length' "$SETTINGS")"
 [ "$_nonguard" = "0" ] || { _ok=false; echo "     non-guard template hooks were added: $_nonguard" >&2; }
-[ "$(jq '.hooks | has("PreToolUse")' "$SETTINGS")" = "false" ] || { _ok=false; echo "     PreToolUse re-added" >&2; }
+# the events added are exactly those the template registers a shipped scripts/ hook for (XACA-2158)
+_want="$(jq -r '.hooks | to_entries[] | select(any(.value[].hooks[]?.command; startswith("{{AITEAMFORGE_DIR}}/scripts/"))) | .key' "$TAP_ROOT/share/templates/claude/settings.json.template" | sort)"
+_got="$(jq -r '.hooks | keys[]' "$SETTINGS" | sort)"
+{ [ -n "$_want" ] && [ "$_got" = "$_want" ]; } || { _ok=false; echo "     events added: $(echo $_got) / expected: $(echo $_want)" >&2; }
 # every added hook command is under the rendered scripts/ prefix
 _outside="$(jq --arg p "$SW/scripts/" '[.hooks[][]?.hooks[]? | .command | select(startswith($p) | not)] | length' "$SETTINGS")"
 [ "$_outside" = "0" ] || { _ok=false; echo "     added hook outside $SW/scripts/: $_outside" >&2; }

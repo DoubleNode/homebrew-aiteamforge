@@ -3552,6 +3552,7 @@ kb-knowledge-sync-health-check.sh
 kb-lcars-port-drift-check.sh
 kb-live-config-drift-guard.sh
 kb-live-config-drift-check.sh
+kb-agent-wait-state.sh
 kb-theme
 theme_packs.py
 EOF

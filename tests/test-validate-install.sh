@@ -98,6 +98,7 @@ _write_scripts() {
         "kb-lcars-port-drift-check.sh"
         "kb-live-config-drift-guard.sh"
         "kb-live-config-drift-check.sh"
+        "kb-agent-wait-state.sh"
     )
     for s in "${names[@]}"; do
         touch "$scripts_dir/$s"
@@ -461,9 +462,10 @@ assert_equal "0" "$_VAL_FAIL"
 assert_equal "0" "$_VAL_WARN"
 # 8 required executables (4 original [XACA-1228 retired init-agent-panel-json.py]
 # + XACA-0796 fleet-reporter.sh, msg-client.sh + XACA-1225-002 msg-inbox-check.sh
-# + XACA-1184-008 team-account-display.sh + 14 XACA-1753 session-guard scripts) + 4 relay data files (msg-client.js,
-# vault-keygen.js, package.json, package-lock.json) + root copy = 27 passes
-assert_equal "27" "$_VAL_PASS"
+# + XACA-1184-008 team-account-display.sh + 14 XACA-1753 session-guard scripts
+# + XACA-2158 kb-agent-wait-state.sh) + 4 relay data files (msg-client.js,
+# vault-keygen.js, package.json, package-lock.json) + root copy = 28 passes
+assert_equal "28" "$_VAL_PASS"
 test_pass
 
 test_start "_val_check_scripts: warns for missing script file"

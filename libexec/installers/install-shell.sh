@@ -285,6 +285,7 @@ install_helper_scripts() {
                   kb-lcars-port-drift-check.sh \
                   kb-live-config-drift-guard.sh \
                   kb-live-config-drift-check.sh \
+                  kb-agent-wait-state.sh \
                   msg-client.sh msg-inbox-check.sh kb-api-key team-account-display.sh; do
         if [ -f "$scripts_src/$helper" ]; then
             cp "$scripts_src/$helper" "$scripts_dest/$helper"
