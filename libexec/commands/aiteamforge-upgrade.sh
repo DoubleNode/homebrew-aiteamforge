@@ -4251,6 +4251,64 @@ EOF
   return 0
 }
 
+# XACA-1916: refresh ${WORKING_DIR}/docs (~/aiteamforge/docs) from the keg's
+# ${FRAMEWORK_DIR}/docs. bin/aiteamforge-setup.sh copies libexec/docs/* there
+# ONCE, and nothing ever refreshed it, so every doc a consumer is pointed at
+# under ~/aiteamforge/docs/ froze at install time. libexec/docs itself is the
+# canonical copy (brew replaces it on every upgrade).
+#
+# Same per-file shape as update_template_dirs above (XACA-1028): compare
+# CONTENT with cmp -s (never mtime), create missing files including nested
+# ones, overwrite differing ones, leave identical ones alone. It NEVER deletes:
+# telling "removed upstream" from "user-added" would need a shipped manifest,
+# so a user's own notes in ~/aiteamforge/docs survive. A write failure warns
+# loudly and the upgrade carries on; no framework docs/ is a warned no-op.
+update_docs() {
+  print_section "Refreshing Documentation"
+
+  local src_root="${FRAMEWORK_DIR}/docs"
+  local dst_root="${WORKING_DIR}/docs"
+
+  if [ ! -d "$src_root" ]; then
+    print_warning "Framework docs/ not found (${src_root}) — skipping docs refresh"
+    return 0
+  fi
+
+  local touched=0 failed=0 f rel target
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rel="${f#"${src_root}"/}"
+    target="${dst_root}/${rel}"
+
+    if [ -f "$target" ] && cmp -s "$f" "$target"; then
+      continue
+    fi
+
+    if [ "$DRY_RUN" = true ]; then
+      echo "Would refresh docs/${rel}"
+      touched=$((touched + 1))
+      continue
+    fi
+
+    if mkdir -p "$(dirname "$target")" 2>/dev/null && cp "$f" "$target" 2>/dev/null; then
+      print_success "Refreshed docs/${rel}"
+      touched=$((touched + 1))
+    else
+      print_warning "Failed to write ${target} from ${f} — ~/aiteamforge/docs may be stale"
+      failed=$((failed + 1))
+    fi
+  done <<DOCS_EOF
+$(find "$src_root" -type f -not -name '.DS_Store' 2>/dev/null | LC_ALL=C sort)
+DOCS_EOF
+
+  if [ "$touched" -eq 0 ] && [ "$failed" -eq 0 ]; then
+    print_info "Docs already up to date"
+  elif [ "$DRY_RUN" != true ] && [ "$touched" -gt 0 ]; then
+    print_success "Refreshed ${touched} doc(s) in ${dst_root}"
+  fi
+  return 0
+}
+
 update_ttyd_bridge() {
   print_section "Terminal Bridge"
   local s="${WORKING_DIR}/scripts/kb-ttyd-bridge.sh"
@@ -7768,6 +7826,8 @@ update_msg_relay_reporter
 provision_host_ready_config
 update_template_dirs
 update_ttyd_bridge
+# XACA-1916: refresh ~/aiteamforge/docs. After the ttyd pair, which must stay adjacent.
+update_docs
 update_imgcat
 update_shell_helpers
 update_env_loader
