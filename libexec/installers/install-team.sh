@@ -451,7 +451,7 @@ except Exception:
         # terminal directly, where it is still visible on failure.
         if ! _xaca0463_allocated=$(aiteamforge_compute_instance_port "$TEAM_ID" "$_xaca0463_team_paths"); then
             echo "❌ XACA-0463 port allocator failed for template '$TEAM_ID' (see the message above)." >&2
-            echo "   See docs/architecture/team-id-contract.md §4.1 (Port allocation rule)." >&2
+            echo "   Port rule: the first port from TEAM_LCARS_PORT_BASE to BASE + RANGE - 1 that is not already an lcars_port in team-paths.json; none free is an error." >&2
             exit 1
         fi
         # XACA-1206: fail closed on anything but a bare positive integer. An exit-0
