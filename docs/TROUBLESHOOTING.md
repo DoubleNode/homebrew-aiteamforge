@@ -189,6 +189,27 @@ Error: Failed to install <package>
 
 ---
 
+### Issue: Docs in ~/aiteamforge/docs Look Out of Date
+
+**Where the docs live:**
+
+- `$(brew --prefix aiteamforge)/libexec/docs/` is the canonical copy. Homebrew
+  replaces it on every `brew upgrade aiteamforge`. (There is no `libexec/share/docs`.)
+- `~/aiteamforge/docs/` is a working copy. Setup creates it, and every
+  `aiteamforge upgrade` refreshes it from `libexec/docs`: a missing file is
+  restored and a changed file is overwritten. Files you added yourself are
+  never deleted.
+
+**Solution:**
+```bash
+# See what upgrade would refresh, then refresh it
+aiteamforge upgrade --dry-run
+aiteamforge upgrade
+
+# Anything still differing is a file you added
+diff -r "$(brew --prefix aiteamforge)/libexec/docs" ~/aiteamforge/docs
+```
+
 ## Service Issues
 
 ### LCARS Server Won't Start
