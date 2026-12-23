@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.39] - 2026-12-22
+
 - XACA-1350 G4 extractor validates flags after a quoted --reason (XACA-2003)
 - XACA-2003: XACA-1350 G4 extractor validates flags after a quoted --reason (XACA-2003)
 - Tap files updated in this publish: `share/kanban-hooks/release_resume.py`. Run `brew upgrade aiteamforge` to receive them.
@@ -27,6 +30,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Tap files updated in this publish: `share/kanban-hooks/orchestrator_monitor.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2108 activity-log placeholder never truncates (concurrent first writers keep every entry)
 - Tap files updated in this publish: `share/kanban-hooks/kanban_utils.py`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
+- XACA-1994 aiteamforge-paths self-bootstraps in snapshot shells (tap-only edit 8d4ce0b77f)
+- XACA-2001 doctor warns when no python can run release tests (tap-only edit 5e21ec49d9)
+- XACA-2001 doctor probe dedupes on provider identity, not name (tap-only edit fc5b7e8968)
+- XACA-1935 upgrade hands off to the new keg after in-process brew upgrade (tap-only edit aae96536f7)
+- XACA-1916 aiteamforge upgrade refreshes ~/aiteamforge/docs (tap-only edit 91ad37ad08)
 
 ## [0.21.38] - 2026-12-14
 
@@ -8489,7 +8497,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.38...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.39...HEAD
+[0.21.39]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.38...v0.21.39
 [0.21.38]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...v0.21.38
 [0.21.37]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...v0.21.37
 [0.21.36]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.35...v0.21.36
