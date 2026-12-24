@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1999: kb-tap-release --release records the DEV deploy (XACA-1999)
+- Tap files updated in this publish: `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2156: Record agent waiting state per tmux pane (XACA-2156)
 - Tap files updated in this publish: `share/kanban-hooks/agent-wait-state.py`,`share/scripts/kb-agent-wait-state.sh` `share/templates/claude/settings.json.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1227: Repair deny rules that never matched in templates (XACA-1227)

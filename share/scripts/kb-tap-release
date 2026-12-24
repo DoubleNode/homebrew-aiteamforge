@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # kb-tap-release — One-shot homebrew-tap release-cut command.
 #
-# Usage: kb-tap-release {patch|minor|major} [--dry-run] [--no-push] [--as-human] [--help]
+# Usage: kb-tap-release {patch|minor|major} [--dry-run] [--no-push] [--as-human]
+#                       [--release <REL-ID>] [--help]
 #        kb-tap-release --push-only [--as-human]
 #        kb-tap-release --push-tap-edit [--dry-run] [--as-human]
 #        kb-tap-release --record-tap-edit [--dry-run]
@@ -12,6 +13,9 @@
 #   Phase 1: Compute new version, edit CHANGELOG.md / VERSION / Formula
 #   Phase 2: Tap inner commit + tag + push (origin main)
 #   Phase 3: Outer pointer bump commit + push (<outer-remote>/develop)
+#   (XACA-1999, opt-in --release <REL-ID>) then record that push as the release's
+#            DEV deploy: kb-release deploy-dev <REL> --sha <outer bump commit>.
+#            Exit 6 = released, but the DEV deploy was NOT recorded (see --help).
 #
 # XACA-1170-041: --push-tap-edit is the sanctioned way to push an already-prepared
 # TAP-ONLY commit (a file with no dev-team canonical: tests/, libexec/, bin/, ...)
@@ -48,7 +52,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: kb-tap-release {patch|minor|major} [--dry-run] [--no-push] [--as-human]
-                       [--tap-ahead-release="<reason>"] [--help]
+                       [--tap-ahead-release="<reason>"] [--release <REL-ID>] [--help]
        kb-tap-release --push-only [--as-human]
        kb-tap-release --push-tap-edit [--dry-run] [--as-human]
        kb-tap-release --record-tap-edit [--dry-run]
@@ -149,7 +153,40 @@ Flags:
                 main. Pushes nothing to the tap and needs no release App credentials.
                 Only --dry-run combines with it (prints the commit, takes no lock).
                 Exit 0 recorded / nothing to do, 1 refused, 3 the develop push failed.
+  --release <REL-ID>  (also --release=<REL-ID>; XACA-1999)
+                Record this cut as the DEV deploy of release <REL-ID> (stageSha.DEV),
+                so `kb-release test <REL-ID>` can run without a manual step. Opt-in:
+                without it the cut is unchanged and never calls kb-release.
+                Before the tap-writer lock and before any commit, a READ-ONLY
+                preflight (kb-release resume <REL-ID> --json) refuses the whole cut
+                (exit 1, nothing written) unless the release exists, is at stage DEV,
+                has no stageSha.DEV yet, and its branch is develop (the branch Phase 3
+                pushes; a hotfix/<ver> release is refused). It does NOT check that you are
+                a release lead: only the server decides that, at write time. Run --release
+                as a lead (releaseConfig.leads); a non-lead's cut ships and ends in exit 6.
+                After the Phase 3 push it runs
+                  kb-release deploy-dev <REL-ID> --reason "..." --sha <outer bump commit>
+                the sanctioned, lead-only writer (actor = $USER). The server keeps every
+                guard: lead check, stage DEV, not already recorded, and the tip-only rule
+                (--sha must equal the remote develop tip). Nothing is bypassed.
+                If deploy-dev refuses or fails AFTER the push (not a lead, develop moved,
+                LCARS down), the release itself has succeeded: the banner prints, a
+                warning gives the exact manual command, and the script exits 6
+                ("released, DEV not recorded"). Do NOT re-run the cut; record by hand.
+                It never retries and never falls back to a bare deploy-dev.
+                --dry-run runs the preflight and prints the deploy-dev call.
+                Usage error (exit 2) with --no-push, --push-only, --push-tap-edit or
+                --record-tap-edit (none of them is a pushed cut), with a malformed id
+                (REL-YYYY-Qn-NNN) or when given twice.
+                Helpers: KB_TAP_RELEASE_HELPERS (default ~/aiteamforge/kanban-helpers.sh),
+                sourced in a zsh child that runs kb-release.
   -h, --help    Print this usage and exit 0.
+
+Exit codes:
+  0 released (and, with --release, the DEV deploy recorded)   1 refused / failed
+  2 usage error (--release combinations and ids)               3 --push-tap-edit /
+  --record-tap-edit: the develop record push failed            6 released, but the
+  DEV deploy was NOT recorded (--release; record it by hand, do not re-run)
 
 Release identity (XACA-1170-003) — one-time setup, per machine:
   The tap pushes authenticate as the `aiteamforge-release` GitHub App. Configure:
@@ -271,9 +308,43 @@ RECORD_TAP_EDIT=0
 PUSH_AS_HUMAN=0
 if [ "${TAP_RELEASE_PUSH_AS_HUMAN:-}" = "1" ]; then PUSH_AS_HUMAN=1; fi
 TAP_AHEAD_RELEASE_REASON=""
+RELEASE_ID=""          # XACA-1999: --release <REL-ID>
+RELEASE_ID_SEEN=0
+EXPECT_RELEASE_VALUE=0
+
+# set_release_id <value> — validate and store the --release id, or exit 2 (usage error).
+set_release_id() {
+  if [ "$RELEASE_ID_SEEN" -eq 1 ]; then
+    echo "Error: --release given more than once." >&2
+    exit 2
+  fi
+  RELEASE_ID_SEEN=1
+  # bash regex, not printf | grep -q: no pipeline, so no SIGPIPE under pipefail (XACA-1404 guard).
+  if ! [[ "$1" =~ ^REL-[0-9]{4}-Q[1-4]-[0-9]{3}$ ]]; then
+    echo "Error: --release needs a release id of the form REL-YYYY-Qn-NNN (got '${1}')." >&2
+    exit 2
+  fi
+  RELEASE_ID="$1"
+}
 
 for arg in "$@"; do
+  # XACA-1999: the token after a bare --release is its value. This loop walks "$@" one
+  # token at a time (see --tap-ahead-release below), so the pair is joined here.
+  if [ "$EXPECT_RELEASE_VALUE" -eq 1 ]; then
+    EXPECT_RELEASE_VALUE=0
+    case "$arg" in
+      -*) echo "Error: --release needs a release id (got the flag '${arg}')." >&2; exit 2 ;;
+    esac
+    set_release_id "$arg"
+    continue
+  fi
   case "$arg" in
+    --release)
+      EXPECT_RELEASE_VALUE=1
+      ;;
+    --release=*)
+      set_release_id "${arg#--release=}"
+      ;;
     patch|minor|major)
       LEVEL="$arg"
       ;;
@@ -324,6 +395,21 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ "$EXPECT_RELEASE_VALUE" -eq 1 ]; then
+  echo "Error: --release needs a release id: --release REL-YYYY-Qn-NNN" >&2
+  exit 2
+fi
+
+# XACA-1999: --release records the PUSHED cut's outer commit. --no-push leaves the remote tip
+# elsewhere, and --push-only / --push-tap-edit / --record-tap-edit are not cuts at all.
+if [ "$RELEASE_ID_SEEN" -eq 1 ]; then
+  if [ "$NO_PUSH" -eq 1 ] || [ "$PUSH_ONLY" -eq 1 ] || [ "$PUSH_TAP_EDIT" -eq 1 ] || [ "$RECORD_TAP_EDIT" -eq 1 ]; then
+    echo "Error: --release cannot be combined with --no-push, --push-only, --push-tap-edit or --record-tap-edit:" >&2
+    echo "       it records a pushed release cut as the DEV deploy, and none of those is one." >&2
+    exit 2
+  fi
+fi
 
 if [ "$PUSH_ONLY" -eq 1 ] && { [ -n "$LEVEL" ] || [ "$DRY_RUN" -eq 1 ] || [ "$NO_PUSH" -eq 1 ]; }; then
   echo "Error: --push-only cannot be combined with a bump level, --dry-run or --no-push." >&2
@@ -387,6 +473,84 @@ abort_on_failures() {
     echo "Preflight failed: $FAIL_COUNT check(s) did not pass. Aborting."
     exit 1
   fi
+}
+
+# ─── --release: record the DEV deploy (XACA-1999) ────────────────────────────
+# kb-release is a zsh function in the kanban helpers; this script is bash. Run it in a
+# zsh child that sources the helpers. Returns kb-release's own exit code (127 when the
+# helpers do not define it). Callers use it in an `if`/`||` so `set -e` never fires.
+KB_TAP_RELEASE_HELPERS="${KB_TAP_RELEASE_HELPERS:-${HOME}/aiteamforge/kanban-helpers.sh}"
+run_kb_release() {
+  if [ ! -f "$KB_TAP_RELEASE_HELPERS" ]; then
+    echo "kb-tap-release: kanban helpers not found at ${KB_TAP_RELEASE_HELPERS} (set KB_TAP_RELEASE_HELPERS)." >&2
+    return 1
+  fi
+  if ! command -v zsh >/dev/null 2>&1; then
+    echo "kb-tap-release: zsh not found; kb-release (a zsh helper) cannot run." >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016  # $1/$@ belong to the zsh child, not to this script
+  zsh -c 'source "$1" >/dev/null 2>&1; shift; kb-release "$@"' kb-tap-release "$KB_TAP_RELEASE_HELPERS" "$@"
+}
+
+# release_dev_preflight — READ-ONLY. Refuse the whole cut (before the lock, before any
+# commit) when the RELEASE RECORD already shows that deploy-dev would refuse: missing, not at DEV,
+# stageSha.DEV recorded, malformed, or not on develop. The server re-checks all of it at write time.
+# It does NOT check that the caller is a release lead: the lead roster and its matching rule live
+# only on the server (release_gate.actor_is_lead, fail-closed), and a second copy here could drift
+# and block a legitimate cut. A non-lead therefore ships the cut and gets exit 6 (403); the warning
+# prints the command for a lead to run. (XACA-1999 review advisory 1.)
+release_dev_preflight() {
+  echo ""
+  echo "=== Release DEV-record preflight (XACA-1999): ${RELEASE_ID} ==="
+  echo ""
+  local out="" rc=0 fields="" prc=0 stage sha branch row
+  out="$(run_kb_release resume "$RELEASE_ID" --json)" || rc=$?
+  if [ "$rc" -eq 4 ]; then
+    check_fail "Release ${RELEASE_ID} not found (kb-release resume exit 4). Check the id, or drop --release."
+  elif [ "$rc" -ne 0 ]; then
+    check_fail "Could not read release ${RELEASE_ID} (kb-release resume exit ${rc}). Nothing has been cut. Fix LCARS / helper access (KB_TAP_RELEASE_HELPERS) or drop --release."
+  else
+    fields="$(printf '%s' "$out" | python3 -I -c '
+import json, sys
+try:
+    p = json.loads(sys.stdin.read())
+    assert isinstance(p, dict)
+except Exception:
+    sys.exit(1)
+def s(v):
+    return v if isinstance(v, str) else ""
+print("	".join(s(p.get(k)).replace("	", " ") or "-" for k in ("stage", "stageSha", "branch", "row")))
+')" || prc=$?
+    if [ "$prc" -ne 0 ] || [ -z "$fields" ]; then
+      check_fail "Could not read release ${RELEASE_ID}: kb-release resume --json returned no readable plan. Nothing has been cut."
+    else
+      IFS=$'\t' read -r stage sha branch row <<<"$fields"
+      [ "$sha" = "-" ] && sha=""
+      [ "$branch" = "-" ] && branch=""
+      if [ "$row" = "malformed-record" ]; then
+        check_fail "Release ${RELEASE_ID} has a malformed stage record (resume row malformed-record). Repair it first (kb-release resume ${RELEASE_ID})."
+      elif [ "$stage" != "DEV" ]; then
+        check_fail "Release ${RELEASE_ID} is at stage ${stage}, not DEV: deploy-dev records the DEV deploy only at stage DEV."
+      else
+        check_pass "Release ${RELEASE_ID} is at stage DEV."
+        if [ -n "$sha" ]; then
+          check_fail "Release ${RELEASE_ID}: stageSha.DEV is already recorded (${sha}). deploy-dev never replaces it; the supersede path is kb-release new-sha (a lead decision)."
+        else
+          check_pass "stageSha.DEV is not recorded yet."
+        fi
+      fi
+      if [ -z "$branch" ]; then
+        check_fail "Release ${RELEASE_ID} records no branch: there is no branch tip for deploy-dev to record."
+      elif [ "$branch" != "develop" ]; then
+        check_fail "Release branch ${branch} is not develop, which this cut pushes. Record it with kb-release deploy-dev after deploying that branch's tip."
+      else
+        check_pass "Release branch is develop (the branch Phase 3 pushes)."
+      fi
+    fi
+  fi
+  echo ""
+  abort_on_failures
 }
 
 # bump_version CURRENT_VERSION LEVEL
@@ -1882,6 +2046,11 @@ if [ "$PUSH_TAP_EDIT" -eq 1 ]; then
   push_tap_edit_main
 fi
 
+# XACA-1999: read-only, BEFORE the tap-writer lock (no lock wait, no token, nothing written).
+if [ -n "$RELEASE_ID" ]; then
+  release_dev_preflight
+fi
+
 if [ "$DRY_RUN" -eq 0 ] && [ "$NO_PUSH" -eq 0 ] && [ "$PUSH_TAP_EDIT" -eq 0 ]; then
   if [ ! -f "$LOCK_LIB" ]; then
     # Same fact preflight #5 tests, read the same way: a gitlink is a FILE, so
@@ -2381,6 +2550,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     fi
     echo "[DRY-RUN] Would commit:  outer         \"chore: Bump homebrew-tap submodule to v${NEW_VERSION}\""
     echo "[DRY-RUN] Would push:    outer         ${OUTER_REMOTE} develop  (as the human admin)"
+    if [ -n "$RELEASE_ID" ]; then
+      echo "[DRY-RUN] Would record: kb-release deploy-dev ${RELEASE_ID} --reason \"tap v${NEW_VERSION} cut by kb-tap-release (outer <outer bump commit>)\" --sha <outer bump commit>  (stageSha.DEV; lead only; XACA-1999)"
+    fi
   fi
   echo ""
   echo "Dry run complete. No changes made."
@@ -2603,6 +2775,20 @@ echo ""
 echo "=== Phase 3 complete. ==="
 echo ""
 
+# ─── XACA-1999: record the DEV deploy (opt-in --release) ─────────────────────
+# The cut is public now and cannot be undone, so nothing here may fail it: the call sits behind
+# `||` (set -e cannot fire) and its result only decides the banner lines and exit 6. It passes the
+# cut's OWN outer commit, so a develop that moved since the push is a clean tip-only refusal,
+# never a recorded commit this release does not contain. No retry, no bare deploy-dev.
+DEV_RECORD_RC=0
+if [ -n "$RELEASE_ID" ] && [ "$NO_PUSH" -eq 0 ]; then
+  DEV_RECORD_REASON="tap v${NEW_VERSION} cut by kb-tap-release (outer ${OUTER_COMMIT_SHA})"
+  echo "=== Recording the DEV deploy on ${RELEASE_ID} (kb-release deploy-dev) ==="
+  echo ""
+  run_kb_release deploy-dev "$RELEASE_ID" --reason "$DEV_RECORD_REASON" --sha "$OUTER_COMMIT_SHA" || DEV_RECORD_RC=$?
+  echo ""
+fi
+
 # ─── success banner ──────────────────────────────────────────────────────────
 
 if [ "$NO_PUSH" -eq 0 ]; then
@@ -2626,3 +2812,27 @@ echo "  Tap tag:       v${NEW_VERSION} (${PUSHED_NOTE})"
 echo "  Outer commit:  ${OUTER_COMMIT_SHA}  on develop (${PUSHED_NOTE})"
 echo ""
 echo "  Compare: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v${CUR_VERSION}...v${NEW_VERSION}"
+
+if [ -n "$RELEASE_ID" ] && [ "$NO_PUSH" -eq 0 ]; then
+  echo ""
+  if [ "$DEV_RECORD_RC" -eq 0 ]; then
+    echo "  DEV deploy:    stageSha.DEV = ${OUTER_COMMIT_SHA} recorded on ${RELEASE_ID}"
+    echo "  Next: kb-release test ${RELEASE_ID}"
+  else
+    {
+      echo ""
+      echo "  ****************************************************************************"
+      echo "  *  WARNING: v${NEW_VERSION} IS RELEASED, but the DEV deploy was NOT recorded"
+      echo "  *  on ${RELEASE_ID} (kb-release deploy-dev exit ${DEV_RECORD_RC}; reason above)."
+      echo "  *  The release itself succeeded: tap main, tag and develop are pushed."
+      echo "  *  Do NOT re-run kb-tap-release. Record it by hand (a release lead):"
+      echo "  ****************************************************************************"
+      echo ""
+      echo "      kb-release deploy-dev ${RELEASE_ID} --reason \"${DEV_RECORD_REASON}\" --sha ${OUTER_COMMIT_SHA}"
+      echo ""
+      echo "  If develop has moved past ${OUTER_COMMIT_SHA}, deploy-dev refuses that --sha (tip-only"
+      echo "  rule): the lead decides which tip is the DEV build. Then: kb-release test ${RELEASE_ID}"
+    } >&2
+    exit 6
+  fi
+fi
