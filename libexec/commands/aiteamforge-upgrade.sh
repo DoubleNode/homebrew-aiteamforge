@@ -8004,11 +8004,132 @@ surface_managed_policy_status() {
   return 0
 }
 
+# XACA-1874: list team tmux panes whose shells still run the PRE-UPGRADE
+# kanban-helpers.sh. A shell keeps the functions it sourced, so after an upgrade
+# every open team pane runs old kb-* code until it is reloaded.
+#
+# Stamp contract (written by kanban-helpers.sh at source time, pid-guarded):
+#   pane option @kb_helpers_id   = v1:<mtime-epoch>:<size-bytes>
+#   pane option @kb_helpers_path = the path that shell sourced
+# Classes: STALE   = stamp present, path resolves to the installed file, id differs.
+#          PRE-FIX = no stamp and session_created < the installed file's mtime
+#                    (a shell from before XACA-1874 cannot self-detect).
+#          Anything else is current and NOT listed.
+#
+# READ-ONLY and rc-neutral: only list-panes probes, never kill-* or typed input
+# (USER DECISION 3: plain instructions, no copy-paste tmux one-liners). Every probe
+# is bounded so a dead or wedged socket cannot hang a nightly upgrade. bash 3.2.
+# Sockets: every socket in ${TMUX_TMPDIR:-/tmp}/tmux-<uid>/ (which is where the
+# default socket lives too), addressed with -S so $TMUX never redirects a probe.
+# Team list: the same sources as update_connect_scripts (*-connect.sh instance ids
+# plus .aiteamforge-config .teams[]), matched as a "<team>-" session-name prefix;
+# "<team>-lcars" sessions are servers, not helper shells, and are skipped.
+_rsts_bounded() { # <timeout-seconds> <command...>: stdout of command, killed after timeout
+  local _t="$1" _tmp _cpid _wpid _rc
+  shift
+  _tmp=$(mktemp "${TMPDIR:-/tmp}/aitf-tmux-probe.XXXXXX" 2>/dev/null) || return 1
+  "$@" >"$_tmp" 2>/dev/null &
+  _cpid=$!
+  # The watchdog traps TERM to take its own sleep down with it (no orphaned sleep).
+  ( _s=""; trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
+    sleep "$_t" & _s=$!; wait "$_s"; kill -KILL "$_cpid" 2>/dev/null ) >/dev/null 2>&1 &
+  _wpid=$!
+  wait "$_cpid" 2>/dev/null
+  _rc=$?
+  kill -TERM "$_wpid" 2>/dev/null
+  wait "$_wpid" 2>/dev/null
+  cat "$_tmp" 2>/dev/null
+  rm -f "$_tmp" 2>/dev/null
+  return "$_rc"
+}
+
+_rsts_resolve() { # <path>: physical path with every symlink resolved (bash 3.2, no realpath)
+  local _p="$1" _d _l _n=0
+  while [ -L "$_p" ] && [ "$_n" -lt 20 ]; do
+    _l=$(readlink "$_p" 2>/dev/null) || break
+    case "$_l" in /*) _p="$_l" ;; *) _p="$(dirname "$_p")/$_l" ;; esac
+    _n=$((_n + 1))
+  done
+  _d=$(cd -P "$(dirname "$_p")" 2>/dev/null && pwd -P) || { printf '%s\n' "$_p"; return 0; }
+  printf '%s/%s\n' "$_d" "$(basename "$_p")"
+}
+
+report_stale_team_sessions() {
+  local _file="${WORKING_DIR}/kanban-helpers.sh"
+  [ -f "$_file" ] || return 0
+  command -v tmux >/dev/null 2>&1 || return 0
+  local _stat _mtime _new_id _real _sockdir _sock _teams="" _f _t _line _hits=""
+  local _sess _created _pane _cmd _sid _spath _class _why _fix _match
+  # GNU first: GNU `stat -f` means --file-system and prints junk before failing.
+  _stat=$(stat -L -c '%Y:%s' "$_file" 2>/dev/null) || _stat=$(stat -L -f '%m:%z' "$_file" 2>/dev/null) || return 0
+  case "$_stat" in [0-9]*:[0-9]*) ;; *) return 0 ;; esac
+  _mtime="${_stat%%:*}"
+  _new_id="v1:${_stat}"
+  _real=$(_rsts_resolve "$_file")
+
+  for _f in "${WORKING_DIR}"/*-connect.sh; do
+    [ -f "$_f" ] || continue
+    _t=$(basename "$_f"); _t="${_t%-connect.sh}"
+    [ -n "$_t" ] && _teams="${_teams} ${_t}"
+  done
+  if [ -f "${WORKING_DIR}/.aiteamforge-config" ] && command -v python3 >/dev/null 2>&1; then
+    _teams="${_teams} $(python3 -c 'import json,sys
+try:
+    print(" ".join(str(t) for t in (json.load(open(sys.argv[1])).get("teams") or [])))
+except Exception:
+    pass' "${WORKING_DIR}/.aiteamforge-config" 2>/dev/null || true)"
+  fi
+  [ -n "${_teams// /}" ] || return 0
+
+  _sockdir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+  for _sock in "$_sockdir"/*; do
+    [ -S "$_sock" ] || continue
+    while IFS='|' read -r _sess _created _pane _cmd _sid _spath; do
+      [ -n "$_sess" ] || continue
+      case "$_sess" in *-lcars) continue ;; esac
+      _match=false
+      for _t in $_teams; do
+        case "$_sess" in "${_t}-"?*) _match=true; break ;; esac
+      done
+      [ "$_match" = true ] || continue
+      if [ -n "$_sid" ]; then
+        [ -n "$_spath" ] && [ "$(_rsts_resolve "$_spath")" != "$_real" ] && continue
+        [ "$_sid" = "$_new_id" ] && continue
+        _class="STALE"; _why="loaded ${_sid}, installed ${_new_id}"
+        case "$_cmd" in
+          claude*) _fix="exit claude, run kb-reload, then relaunch claude" ;;
+          *) _fix="in that pane run: kb-reload" ;;
+        esac
+      else
+        case "$_created" in ''|*[!0-9]*) continue ;; esac
+        [ "$_created" -lt "$_mtime" ] || continue
+        _class="PRE-FIX"; _why="no helpers stamp; session predates the installed helpers"
+        _fix="in that pane run: source ${_file}   (or restart the team session)"
+        case "$_cmd" in claude*) _fix="exit claude, run: source ${_file}, then relaunch claude (or restart the team session)" ;; esac
+      fi
+      _hits="${_hits}  ${_sess} pane ${_pane} [$(basename "$_sock")] (${_cmd:-?}): ${_class} -- ${_why}"$'\n'"      -> ${_fix}"$'\n'
+    done <<EOF
+$(_rsts_bounded 2 tmux -S "$_sock" list-panes -a -F '#{session_name}|#{session_created}|#{window_index}.#{pane_index}|#{pane_current_command}|#{@kb_helpers_id}|#{@kb_helpers_path}' 2>/dev/null || true)
+EOF
+  done
+
+  [ -n "$_hits" ] || return 0
+  echo ""
+  if [ "$DRY_RUN" = true ]; then
+    print_warning "Team sessions running pre-upgrade helpers (would be stale):"
+  else
+    print_warning "Team sessions running pre-upgrade helpers:"
+  fi
+  printf '%s' "$_hits"
+  return 0
+}
+
 # Summary
 print_section "Upgrade Complete"
 
 if [ "$DRY_RUN" = true ]; then
   print_info "Dry run complete - no changes made"
+  report_stale_team_sessions || true
   echo ""
   print_info "Run without --dry-run to apply changes"
 elif [ "$UPGRADE_BREW_FAILED" = true ]; then
@@ -8092,9 +8213,11 @@ else
   fi
   surface_managed_policy_status || true
   print_success "Dev-team has been upgraded successfully!"
+  report_stale_team_sessions || true
   echo ""
   print_info "Next steps:"
   echo "  • Reload your shell: source ~/.zshrc"
+  echo "  • Reload kb-* helpers in each open team pane: kb-reload (a pane running claude: exit claude, kb-reload, relaunch)"
   echo "  • Restart services: aiteamforge restart"
   echo "  • Run health check: aiteamforge doctor"
 fi
