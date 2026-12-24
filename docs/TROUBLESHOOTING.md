@@ -408,6 +408,38 @@ source ~/.zshrc
 alias | grep "^kb-"
 ```
 
+### kb-* Commands Missing or Old After an Upgrade
+
+**Symptoms:**
+- After `aiteamforge upgrade`, a long-lived team pane says `kb-terminals: command not found`, or `kb-run <REL-ID>` skips coordinator mode
+- `⚠ kb-run: this shell's kb-* helpers are stale: ... changed on disk since it was loaded`
+- `✗ kb-run: refusing a coordinator launch on stale helpers` (or `an orchestrated worker launch`)
+- `kb-dispatch` reports `DISPATCH_FAILED STALE_HELPERS`
+
+**Why:** a shell keeps the kb-* functions it loaded. The upgrade replaces `~/aiteamforge/kanban-helpers.sh` on disk, but every shell that loaded it earlier still runs the old copy until it reloads. A Claude Code session is worse off: it runs every command from a snapshot of the functions taken when claude started.
+
+**Solutions:**
+
+```bash
+# In the stale pane, at a shell prompt
+kb-reload
+
+# A pane running claude: exit claude, then
+kb-reload
+# ...and relaunch claude
+
+# A shell too old to have kb-reload
+source ~/aiteamforge/kanban-helpers.sh
+
+# Or restart the whole team session
+```
+
+`aiteamforge upgrade` ends with a **Team sessions running pre-upgrade helpers** list: each stale pane, what it is running and which of the commands above it needs. The upgrade never kills a session or types into a pane.
+
+Only shells that loaded helpers from this release onward can detect that they are stale. Shells loaded before it have no check, so use the upgrade summary for those.
+
+To launch anyway (not recommended, since the coordinator or worker runs the old code): `KB_ALLOW_STALE_HELPERS=1 kb-run ...`. A plain single-ticket `kb-run`, `kb-pr` and `kb-done` only warn.
+
 ### Prompt Not Showing
 
 **Symptoms:**

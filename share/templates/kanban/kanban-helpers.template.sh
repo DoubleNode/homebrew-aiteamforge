@@ -5733,6 +5733,7 @@ kb-pr() {
     if typeset -f kb_ensure_helpers_loaded >/dev/null 2>&1; then kb_ensure_helpers_loaded || return $?; fi  # XACA-1806
     _kb_require_live_cwd || return $?  # XACA-1867
     local _kb_pr_rc=0
+    _kb_helpers_check_fresh kb-pr || true  # XACA-1874: warn-only
     kb-status "pr_review" || _kb_pr_rc=$?
     # XACA-1479-003: apply a recorded manual CI priority to the (now existing) PR.
     # Never changes kb-pr's exit status - a failure here is a warning only.
@@ -10294,6 +10295,7 @@ kb-sweep() {
 kb-done() {
     if typeset -f kb_ensure_helpers_loaded >/dev/null 2>&1; then kb_ensure_helpers_loaded || return $?; fi  # XACA-1806
     _kb_require_live_cwd || return $?  # XACA-1867
+    _kb_helpers_check_fresh kb-done || true  # XACA-1874: warn-only
     local context team terminal window_name board_file window_id
     context=$(_kb_detect_context)
     team="${context%%:*}"
@@ -16047,6 +16049,15 @@ _kb_batch_run() {
         echo "  Without a terminal: kb-run ${csv} --plan-only, show the plan to the user, then kb-run ${csv} --approve-plan <PLAN-HASH>." >&2
         return 2
     fi
+    # XACA-1874: a batch is always a coordinator launch; a stale shell is refused before anything is minted. --plan-only
+    # writes nothing, so it only warns. _KB_HELPERS_GATED (dynamic scope) stops _kb_release_run from checking twice.
+    local _KB_HELPERS_GATED=0
+    if (( ! plan_only )); then
+        _kb_helpers_require_fresh kb-run "a coordinator (batch) launch" || return 1
+        _KB_HELPERS_GATED=1
+    else
+        _kb_helpers_check_fresh kb-run || true
+    fi
     # --plan-only starts no coordinator, so the coordinator-pane precondition does not apply to it.
     if (( ! plan_only )); then _kb_release_orch_precondition "$team" "$context" || return 1; fi
     _kb_release_stage_ctx || return 1
@@ -16178,6 +16189,14 @@ kb-run() {
             *) [[ -z "$selector" ]] && selector="$1"; shift ;;
         esac
     done
+    # XACA-1874: a stale shell must not start an orchestrated worker or planning lane (it would run old code nobody
+    # watches); refused here, before any board or worktree write. A plain kb-run only warns; a release selector is
+    # checked in _kb_release_run once it knows whether coordinator mode applies.
+    if [[ "$_kb_orch_flag" == "1" || -n "$_kb_plan_run" ]]; then
+        _kb_helpers_require_fresh kb-run "an orchestrated worker launch" || return 1
+    elif [[ "$selector" != REL-* ]]; then
+        _kb_helpers_check_fresh kb-run || true
+    fi
     if [[ -n "$_kb_plan_run" ]]; then
         # XACA-1873: a planning lane is its own path (no worktree, no points gate, no zero-subitem refusal).
         if [[ "$_kb_orch_flag" == "1" || "$_KB_ORCH_RESUME" == "1" || ${#_kb_rel_flags[@]} -gt 0 || -z "$selector" || "$selector" == REL-* ]]; then
@@ -17384,6 +17403,43 @@ _kb_orch_type() {
     tmux send-keys -t "${1-}" -l -- "${2-}" 2>/dev/null && tmux send-keys -t "${1-}" Enter 2>/dev/null
 }
 
+# _kb_orch_pane_helpers_current <pane_id> <helpers_path> <wait_secs>   (XACA-1874)
+# Polls the pane's @kb_helpers_id / @kb_helpers_path stamp (set by the pane shell when it sources the helpers; see
+# _kb_helpers_stamp_pane) until it names <helpers_path> (symlinks resolved), then compares the id with the file on
+# disk. When <helpers_path> is a wrapper that sources the real helpers (it does not define _kb_helpers_stamp_pane
+# itself, e.g. a startup script's shim), the stamp names the real file instead, so any stamped path is accepted and
+# the id is compared with THAT file. rc 0 = current, or KB_ALLOW_STALE_HELPERS=1. rc 1 + _KB_ORCH_OPEN_REASON "STALE_HELPERS: ..." otherwise, so
+# kb-dispatch reports DISPATCH_FAILED STALE_HELPERS (rc 4) and the window stays open with no kb-run line typed.
+_kb_orch_pane_helpers_current() {
+    local pane="${1-}" want="${2-}" limit="${3:-15}" REPLY disk="" got="" gpath="" waited=0 direct=1
+    grep -q '^_kb_helpers_stamp_pane() {' "$want" 2>/dev/null || direct=0
+    while :; do
+        gpath=$(tmux display-message -p -t "$pane" '#{@kb_helpers_path}' 2>/dev/null)
+        if [[ -n "$gpath" ]] && { [[ "${gpath:A}" == "${want:A}" ]] || (( ! direct )); }; then
+            got=$(tmux display-message -p -t "$pane" '#{@kb_helpers_id}' 2>/dev/null)
+            [[ -n "$got" ]] && break
+        fi
+        (( waited >= limit * 10 )) && break
+        sleep 0.1
+        (( waited++ ))
+    done
+    # Read the disk id AFTER the stamp arrived: an upgrade landing during the wait must not pass a stale worker.
+    _kb_helpers_file_id "${gpath:-$want}" && disk="$REPLY"
+    [[ -n "$disk" && "$got" == "$disk" ]] && return 0
+    local why
+    if [[ -z "$got" ]]; then
+        why="the pane never stamped @kb_helpers_id for ${want} within ${limit}s (it may have loaded a pre-XACA-1874 copy)"
+    else
+        why="the pane loaded ${got} but ${gpath:-$want} is ${disk:-unreadable}"
+    fi
+    if [[ "${KB_ALLOW_STALE_HELPERS-}" == "1" ]]; then
+        echo "  kb-dispatch: KB_ALLOW_STALE_HELPERS=1 is set, so the worker launches anyway: ${why}" >&2
+        return 0
+    fi
+    _KB_ORCH_OPEN_REASON="STALE_HELPERS: ${why}. Nothing was typed into ${pane}; fix the helpers, then re-dispatch (or set KB_ALLOW_STALE_HELPERS=1)"
+    return 1
+}
+
 # _kb_open_lane_window <session> <item> <run> <coordinator> <model>   (XACA-1544-003/-011)
 # Uses the _KB_ORCH_BOOT_* values from _kb_orch_startup_core. Creates the window DETACHED (-d: never steals the
 # user's focus; -n turns automatic-rename off so the name sticks), waits for its shell, then sends the core
@@ -17426,6 +17482,8 @@ _kb_open_lane_window() {
         _KB_ORCH_OPEN_REASON="SHELL_NOT_READY: the pane left its shell during bootstrap"
         return 1
     fi
+    # XACA-1874: the new pane must have loaded the CURRENT helpers before kb-run is typed (a stale worker runs old code).
+    _kb_orch_pane_helpers_current "$pane" "$_KB_ORCH_BOOT_HELPERS" "$limit" || return 1
     _kb_orch_type "$pane" "${launch}${resume_flag}" || {
         _KB_ORCH_OPEN_REASON="SEND_FAILED: kb-run line"
         return 1
@@ -35059,6 +35117,7 @@ _kb_release_orch_entry() {
         return 2
     fi
     if [[ -n "$active" ]]; then
+        _kb_release_orch_helpers_gate || return 1   # XACA-1874: before the first side effect of a resume
         _kb_release_orch_monitor_preflight || return 1
         _kb_release_orch_precondition "$team" "$context" || return 1
         echo "↻ $rel has an open orchestrated run ($active): resuming it, not starting another."
@@ -35120,6 +35179,8 @@ _kb_release_orch_entry() {
         echo "  Without a terminal: kb-run $rel --plan-only, show the plan to the user, then kb-run $rel --approve-plan <PLAN-HASH>." >&2
         return 2
     fi
+    # XACA-1874: coordinator mode is settled here; a stale shell is refused before Wave 0, the plan-hash check and the promote.
+    _kb_release_orch_helpers_gate || return 1
     _kb_release_orch_monitor_preflight || return 1
     _kb_release_orch_precondition "$team" "$context" || return 1
     # XACA-1873 Wave 0 (decision Q1 = b): tickets whose only refusals are planning gaps (UNESTIMATED, NO_SUBITEMS,
@@ -35704,6 +35765,11 @@ _kb_release_run() {
             11) return 0 ;;
             *) return $_o_rc ;;
         esac
+    fi
+    # XACA-1874: a coordinator launch was already gated inside _kb_release_orch_entry (_kb_release_orch_helpers_gate, before
+    # its first side effect); the legacy single-session path only warns.
+    if (( ! _o_orch )); then
+        _kb_helpers_check_fresh kb-run || true
     fi
     if (( _o_orch && ! _o_resume && ! _o_wave0 )) && [[ "$stage" == "PLANNED" ]]; then
         # The gated promote moved the release (and cut its branch): reload what the rest of this function reads.
@@ -40838,8 +40904,9 @@ kb-register() {
     _kb_register_team --verify
 }
 
-# Auto-initialize on source (when SESSION_TYPE is set)
-if [ -n "$SESSION_TYPE" ]; then
+# Auto-initialize on source (when SESSION_TYPE is set). ${SESSION_TYPE-}: a `set -u` caller (test suites) must not abort the
+# source here, before the later blocks (the XACA-1874 load id and dispatch check) are defined.
+if [ -n "${SESSION_TYPE-}" ]; then
     _kb_init_fleet_monitor
     _kb_register_team
 fi
@@ -41342,6 +41409,7 @@ kb-help() {
     echo ""
     echo "Shell:"
     echo "  kb-reload              Re-source kb-* helpers in this shell (after an upgrade/pull)"
+    echo "                         Stale helpers refuse coordinator/worker kb-run launches; KB_ALLOW_STALE_HELPERS=1 overrides"
     echo ""
     echo "Reporting / Analytics:"
     echo "  kb-variance [--json]   Estimate-vs-actual handicap report"
@@ -42308,6 +42376,7 @@ _kb_helpers_record_load() {
         _KB_HELPERS_LOADED_MTIME="$_kb_hr_m"
         _KB_HELPERS_NOTIFIED_MTIME=""
     fi
+    _kb_helpers_record_id "${1-}"   # XACA-1874
     return 0
 }
 
@@ -42411,6 +42480,169 @@ kb-reload() {
 
     printf '%s\n' "kb-reload: $_KB_HELPERS_LOADED_PATH mtime $(_kb_helpers_fmt_mtime "$_kb_rl_old") -> $(_kb_helpers_fmt_mtime "${_KB_HELPERS_LOADED_MTIME-}")"
     return 0
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# XACA-1874: loaded-helpers id, launch guard and tmux pane stamp
+#
+# PROBLEM: the XACA-1475 notice above only fires at an interactive prompt, so it
+# never runs inside Claude Code's Bash tool (a non-interactive shell rebuilt
+# from a function snapshot that drops the _KB_HELPERS_LOADED_* globals), and
+# nothing gated a launch. A stale coordinator or worker then ran old
+# orchestration code that nobody was watching (M4Mini, 2026-11-17).
+#
+# WHAT THIS ADDS (still NOTIFY, NEVER AUTO-RELOAD; user decision 2026-11-18):
+#   1. At load, an id `v1:<mtime>:<size>` of the sourced file goes into
+#      _KB_HELPERS_LOADED_ID AND into a generated function,
+#      _kb_helpers_loaded_identity. The function survives a function snapshot,
+#      so the check still works where the globals are gone.
+#   2. _kb_helpers_check_fresh <caller>: silent rc 0 on a match, on no recorded
+#      identity, or on an unreadable file. On a mismatch, one stderr warning
+#      naming the fix, rc 1. kb-pr, kb-done and a plain kb-run only warn.
+#   3. _kb_helpers_require_fresh <caller> <what>: the refusal for coordinator
+#      and orchestrated-worker launches. KB_ALLOW_STALE_HELPERS=1 overrides.
+#   4. When the loading shell IS a tmux pane's own shell (pane_pid == $$), the
+#      id and path go into the pane options @kb_helpers_id / @kb_helpers_path.
+#      kb-dispatch and `aiteamforge upgrade` read them; nothing is typed into a
+#      pane. The pid guard stops a child shell that inherited TMUX_PANE (Claude
+#      Code's Bash tool) from stamping its own fresh id over the pane's.
+#
+# GOTCHAS:
+#   * mtime + size, not a hash: this file is ~2.5 MB and the check runs at
+#     every guarded kb-* entry. Under zsh it is fork-free (zstat -H); under
+#     bash it costs one `stat` fork. The upgrade installs by mktemp + mv, so
+#     every real upgrade changes the mtime. A bare `touch` warns (fails safe).
+#   * Only shells that loaded a copy WITH this block can self-detect. Older
+#     shells are reached by the upgrade-time summary instead.
+#   * Same rules as the block above: bash 3.2 safe outside the zsh branches,
+#     and the load capture at the end of the file must stay top level.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# _kb_helpers_file_id <path>
+# Sets REPLY to `v1:<mtime>:<size>` for <path> and returns 0. Missing file or
+# unreadable stat => REPLY empty, rc 1. Callers declare `local REPLY` first.
+_kb_helpers_file_id() {
+    REPLY=""
+    if [[ -z "${1-}" || ! -f "${1-}" ]]; then
+        return 1
+    fi
+    local _kb_fi_m="" _kb_fi_s=""
+    if [[ -n "${ZSH_VERSION-}" ]]; then
+        zmodload -F zsh/stat b:zstat 2>/dev/null || return 1
+        local -A kb_fi_st
+        zstat -H kb_fi_st -- "$1" 2>/dev/null || return 1
+        _kb_fi_m="${kb_fi_st[mtime]-}"
+        _kb_fi_s="${kb_fi_st[size]-}"
+    else
+        local _kb_fi_j
+        # GNU first, as in _kb_helpers_mtime.
+        # -L: follow a symlinked helpers path to the real file, as zstat does (XACA-1874 test gate round 1).
+        _kb_fi_j="$(stat -L -c '%Y %s' -- "$1" 2>/dev/null || stat -L -f '%m %z' -- "$1" 2>/dev/null)"
+        _kb_fi_m="${_kb_fi_j%% *}"
+        _kb_fi_s="${_kb_fi_j#* }"
+    fi
+    case "$_kb_fi_m" in ''|*[!0-9]*) return 1 ;; esac
+    case "$_kb_fi_s" in ''|*[!0-9]*) return 1 ;; esac
+    REPLY="v1:${_kb_fi_m}:${_kb_fi_s}"
+    return 0
+}
+
+# _kb_helpers_record_id <path>
+# Called from _kb_helpers_record_load. Records _KB_HELPERS_LOADED_ID, defines
+# _kb_helpers_loaded_identity with the values baked in, and stamps the pane.
+# The static default below sets nothing, so _kb_helpers_check_fresh falls back to the globals. It is also what a
+# re-source whose id cannot be read leaves behind (never the previous load's identity), and it gives the undefined-refs
+# guard (XACA-1113) a static definition for the eval'd name.
+_kb_helpers_loaded_identity() { :; }
+_kb_helpers_record_id() {
+    local REPLY _kb_ri_id="" _kb_ri_def=""
+    if _kb_helpers_file_id "${1-}"; then
+        _kb_ri_id="$REPLY"
+    fi
+    if [[ -n "${ZSH_VERSION-}" ]]; then
+        typeset -g _KB_HELPERS_LOADED_ID="$_kb_ri_id"
+        _kb_ri_def="_kb_helpers_loaded_identity() { REPLY_PATH=${(q)1-}; REPLY_ID=${(q)_kb_ri_id}; }"
+    else
+        _KB_HELPERS_LOADED_ID="$_kb_ri_id"
+        _kb_ri_def="_kb_helpers_loaded_identity() { REPLY_PATH=$(printf '%q' "${1-}"); REPLY_ID=$(printf '%q' "$_kb_ri_id"); }"
+    fi
+    if [[ -n "${1-}" && -n "$_kb_ri_id" ]]; then
+        eval "$_kb_ri_def"
+        _kb_helpers_stamp_pane "$1" "$_kb_ri_id"
+    fi
+    return 0
+}
+
+# _kb_helpers_stamp_pane <path> <id>
+# Best effort, silent, never fails the source. Only the pane's own shell stamps.
+_kb_helpers_stamp_pane() {
+    local _kb_sp_pid="" _kb_sp_to="${KB_HELPERS_STAMP_TIMEOUT_CS:-150}"
+    if [[ -z "${TMUX_PANE-}" || -z "${1-}" || -z "${2-}" ]]; then
+        return 0
+    fi
+    command -v tmux >/dev/null 2>&1 || return 0
+    if [[ -n "${ZSH_VERSION-}" ]] && typeset -f _kb_tmux_bounded_probe >/dev/null 2>&1; then
+        _kb_sp_pid=$(_kb_tmux_bounded_probe "$_kb_sp_to" tmux display-message -p -t "$TMUX_PANE" '#{pane_pid}')
+        [[ "$_kb_sp_pid" == "$$" ]] || return 0
+        # Inside $(...) on purpose: the probe's background jobs would print job-control lines in an
+        # interactive pane if run in the current shell.
+        _kb_sp_pid=$(_kb_tmux_bounded_probe "$_kb_sp_to" tmux set-option -p -t "$TMUX_PANE" @kb_helpers_id "$2" \; \
+            set-option -p -t "$TMUX_PANE" @kb_helpers_path "$1" 2>/dev/null)
+    else
+        _kb_sp_pid=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_pid}' 2>/dev/null </dev/null)
+        [[ "$_kb_sp_pid" == "$$" ]] || return 0
+        tmux set-option -p -t "$TMUX_PANE" @kb_helpers_id "$2" \; \
+            set-option -p -t "$TMUX_PANE" @kb_helpers_path "$1" >/dev/null 2>&1 </dev/null
+    fi
+    return 0
+}
+
+# _kb_helpers_check_fresh <caller>
+# rc 0 silent: the loaded id matches the file on disk, or nothing is recorded,
+# or the file cannot be read. rc 1: one stderr warning naming the fix.
+_kb_helpers_check_fresh() {
+    local _kb_cf_caller="${1:-kb}" REPLY REPLY_PATH="" REPLY_ID=""
+    if typeset -f _kb_helpers_loaded_identity >/dev/null 2>&1; then
+        _kb_helpers_loaded_identity
+    fi
+    [[ -n "$REPLY_PATH" ]] || REPLY_PATH="${_KB_HELPERS_LOADED_PATH-}"
+    [[ -n "$REPLY_ID" ]] || REPLY_ID="${_KB_HELPERS_LOADED_ID-}"
+    if [[ -z "$REPLY_PATH" || -z "$REPLY_ID" ]]; then
+        return 0
+    fi
+    _kb_helpers_file_id "$REPLY_PATH" || return 0
+    if [[ "$REPLY" == "$REPLY_ID" ]]; then
+        return 0
+    fi
+    printf '%s\n' "⚠ ${_kb_cf_caller}: this shell's kb-* helpers are stale: ${REPLY_PATH} changed on disk since it was loaded (loaded ${REPLY_ID}, now ${REPLY})." \
+        "  Fix: run kb-reload (or: source '${REPLY_PATH}'), or restart the team session. Inside Claude Code: exit claude, run kb-reload, relaunch claude." >&2
+    return 1
+}
+
+# _kb_helpers_require_fresh <caller> <what>
+# The launch guard. rc 0 when fresh or when KB_ALLOW_STALE_HELPERS=1 overrides;
+# rc 1 (after the warning) when stale. Callers return before writing anything.
+_kb_helpers_require_fresh() {
+    local _kb_rf_caller="${1:-kb}" _kb_rf_what="${2:-this launch}"
+    if _kb_helpers_check_fresh "$_kb_rf_caller"; then
+        return 0
+    fi
+    if [[ "${KB_ALLOW_STALE_HELPERS-}" == "1" ]]; then
+        printf '%s\n' "  ${_kb_rf_caller}: KB_ALLOW_STALE_HELPERS=1 is set, so ${_kb_rf_what} goes ahead on the stale helpers." >&2
+        return 0
+    fi
+    printf '%s\n' "✗ ${_kb_rf_caller}: refusing ${_kb_rf_what} on stale helpers: it would run old orchestration code nobody is watching. Nothing was started." \
+        "  Reload first (see above), or set KB_ALLOW_STALE_HELPERS=1 to override." >&2
+    return 1
+}
+
+# _kb_release_orch_helpers_gate: the coordinator-launch guard, called by _kb_release_orch_entry right before its first
+# side effect (monitor preflight, precondition, Wave 0, the plan-hash check and the irreversible PLANNED -> DEV promote).
+# A batch launch already passed it at the top of _kb_batch_run (_KB_HELPERS_GATED=1, dynamically scoped), so it is not
+# asked twice (XACA-1874 review round 1: the guard used to sit in _kb_release_run, AFTER entry had promoted).
+_kb_release_orch_helpers_gate() {
+    [[ "${_KB_HELPERS_GATED-0}" == "1" ]] && return 0
+    _kb_helpers_require_fresh kb-run "a coordinator launch"
 }
 
 # ── Load-identity capture (TOP LEVEL — see gotchas above) ───────────────────
