@@ -1,0 +1,37 @@
+# XACA-1918: retired-persona manifest. The files a persona RECAST or RENAME retired from
+# a consumer's working dir (~/aiteamforge). `aiteamforge upgrade` prunes ONLY the paths
+# listed here (backup first, one log line per file); `aiteamforge doctor` reports any
+# that are still present, and reports unlisted orphans without touching them.
+# Anything NOT listed is never deleted: an unknown file may be the user's.
+#
+# Format: <ticket-id><TAB><path relative to the working dir>. One file per line.
+# '#' comment lines and blank lines are ignored. Allowed path shapes (anything else
+# makes the WHOLE manifest invalid, and upgrade prunes nothing):
+#   <team>/personas/agents/<name>.md
+#   <team>/personas/avatars/<name>.png
+#   avatars/<name>.png                      (the flat avatar pool)
+# <team> and <name> are [A-Za-z0-9_-] / [A-Za-z0-9._-] with no leading '.', no glob
+# character, no whitespace, no '..'.
+#
+# Shipped-name guard: a listed file whose name the Cellar still ships (share/personas,
+# share/terminals or share/themes) is KEPT and reported, never pruned. That is why the
+# XACA-1885 keeley avatars below stay on disk while the tap still ships
+# share/personas/richmond/avatars/richmond_keeley_avatar*.png (kept on purpose for
+# Claude Duet's Keeley, see sync-tap.sh's XACA-1885 note); they go once the tap stops.
+#
+# Canonical: dev-team tap-src/share/config/retired-persona-files.tsv, mirrored by
+# sync-tap.sh to the tap's share/config/. Recast checklist: every RETIRED_TAP_FILES entry
+# for a live team's share/personas/<team>/<sub>/<file> needs a line here
+# (tests/test-xaca-1918-retired-persona-drift.sh enforces it).
+XACA-1723	richmond/personas/agents/richmond_beard_architect_planner_persona.md
+XACA-1723	richmond/personas/agents/richmond_higgins_release_engineer_persona.md
+XACA-1723	richmond/personas/agents/richmond_keeley_documentation_lead_persona.md
+XACA-1723	richmond/personas/agents/richmond_roy_lead_tester_persona.md
+XACA-1723	richmond/personas/agents/richmond_sharon_bugfix_specialist_persona.md
+XACA-1723	richmond/personas/agents/richmond_ted_lead_feature_developer_persona.md
+XACA-1723	richmond/personas/agents/richmond_trent_code_reviewer_persona.md
+XACA-1885	richmond/personas/agents/richmond_keeley_communications_persona.md
+XACA-1885	richmond/personas/avatars/richmond_keeley_avatar.png
+XACA-1885	richmond/personas/avatars/richmond_keeley_avatar_thumb.png
+XACA-1885	avatars/richmond_keeley_avatar.png
+XACA-1885	avatars/richmond_keeley_avatar_thumb.png

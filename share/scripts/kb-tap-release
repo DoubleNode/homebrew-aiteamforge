@@ -1304,9 +1304,9 @@ KB_TAP_LOCK_ACQUIRED=0
 #       (libexec/ is the staged dir NOT refused wholesale, so this rule is what will refuse
 #       deletions in a tap-src/libexec group once it is owned).
 # `libexec/` is the ONE TAP_STAGE_PATHS directory NOT refused wholesale: sync-tap.sh
-# stages it whole (XACA-1568-024) but mirrors only libexec/lib/ci-runner-bundle.sh into
-# it - the other 39 files are tap-native and are exactly what this command exists for.
-# Its mirrored file is caught by (1). Paths are compared case-folded (a Linux publisher
+# stages it whole (XACA-1568-024) but mirrors only libexec/lib/ci-runner-bundle.sh and (XACA-1918) retired-persona-files.sh into
+# it - the other files are tap-native and are exactly what this command exists for.
+# Its mirrored files are caught by (1). Paths are compared case-folded (a Linux publisher
 # sees `Share/` and `share/` as different dirs; refusing both costs nothing).
 # Fail closed: sync-tap.sh missing/erroring (rc > 1), zero records, or an unparseable
 # TAP_STAGE_PATHS line = refuse. A malformed check must not return the reassuring answer.

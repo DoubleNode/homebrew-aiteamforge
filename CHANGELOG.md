@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1918: Upgrade prunes a recast persona's retired files via a tracked manifest (XACA-1918)
+- Tap files updated in this publish: `libexec/lib/retired-persona-files.sh`,`share/config/retired-persona-files.tsv` `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1985: kb-sync-branch hints at (or runs) git submodule update when a fast-forward moves a gitlink (XACA-1985)
 - Tap files updated in this publish: `share/scripts/kb-sync-branch`,`share/skills/Project Planner/SKILL.md`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1874: Guard kb-* launches against stale loaded helpers after an upgrade (XACA-1874)
