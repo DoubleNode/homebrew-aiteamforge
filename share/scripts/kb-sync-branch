@@ -33,20 +33,32 @@
 #   * --pr <N>: the PR must be MERGED into exactly this branch; its merge
 #     commit must then be on the synced branch. --expect <commit> does the
 #     same check for an explicit commit.
+#   * Submodules (XACA-1985): a fast-forward that moves one or more gitlinks
+#     (mode 160000 entries, old tip..new tip) leaves the submodule checkouts
+#     behind: git moves the gitlink, not the submodule, so `git status` shows
+#     ' M <path>' and a re-run on that branch then STOPS on the dirty tree.
+#     By default it only PRINTS a hint naming each moved path and the exact
+#     `git submodule update` command (on-branch: run it now; off-branch: run it
+#     after you check the branch out). --update-submodules runs that command
+#     itself, on-branch only, after refusing (rc 3) if a submodule has local
+#     changes or is not at the old gitlink; a failed update is rc 3. The hint
+#     never changes the exit code.
 #
 # Exit codes:
 #   0  synced (or already current)
 #   1  error (bad repo, unresolvable branch/remote, fetch failed, gh failed)
 #   2  usage error
 #   3  STOPPED for a human: dirty tree on the branch, diverged local branch,
-#      branch checked out in another worktree. Report it; never force past it.
+#      branch checked out in another worktree; with --update-submodules, a
+#      moved submodule that has local changes or whose update failed. Report
+#      it; never force past it.
 #   4  the expected / merge commit is NOT on the branch after syncing
 # ============================================================================
 
 usage() {
     cat <<'USAGE'
-Usage: kb-sync-branch <BRANCH>          [--pr <N>] [--expect <commit>] [--repo <dir>] [--remote <name>]
-       kb-sync-branch --item <ITEM-ID>  [--pr <N>] [--expect <commit>] [--repo <dir>] [--remote <name>]
+Usage: kb-sync-branch <BRANCH>          [--pr <N>] [--expect <commit>] [--repo <dir>] [--remote <name>] [--update-submodules]
+       kb-sync-branch --item <ITEM-ID>  [--pr <N>] [--expect <commit>] [--repo <dir>] [--remote <name>] [--update-submodules]
        kb-sync-branch -h | --help
 
 Fast-forward the main checkout's local <BRANCH> to <remote>/<BRANCH> after a merge.
@@ -60,12 +72,24 @@ Fast-forward the main checkout's local <BRANCH> to <remote>/<BRANCH> after a mer
                     resolves to the repository's MAIN checkout
   --remote <name>   remote to sync from (default: the branch's upstream remote, else
                     the repository's only remote; never assumes "origin")
+  --update-submodules
+                    after a fast-forward of the branch the main checkout is ON that
+                    moved submodule gitlinks, run
+                    `git -C <main> submodule update --init -- <paths>` for those
+                    paths (refuses with rc 3 if one has local changes; rc 3 if the
+                    update fails). Off-branch it only prints the hint.
+
+Submodules: when a fast-forward moves gitlinks, the submodule checkouts are left
+behind (`git status` shows ' M <path>'). By default it prints a hint naming each
+moved path and the `git submodule update` command to run; it does not run it and
+the exit code is unchanged.
 
 It never switches the main checkout's branch, never stashes, never resets, never
 creates a merge commit.
 
 Exit codes: 0 synced/current, 1 error, 2 usage, 3 stopped (dirty tree on the
-branch, diverged branch, branch checked out in another worktree), 4 expected
+branch, diverged branch, branch checked out in another worktree; with
+--update-submodules, a dirty moved submodule or a failed update), 4 expected
 commit missing after sync.
 
 Examples:
@@ -81,7 +105,7 @@ stop() { echo "kb-sync-branch: STOPPED: $*" >&2; exit 3; }
 # A hook or test harness that exported these would redirect every `git -C`.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
-BRANCH="" ITEM="" PR="" EXPECT="" REPO="" REMOTE=""
+BRANCH="" ITEM="" PR="" EXPECT="" REPO="" REMOTE="" UPDATE_SUBS=0
 need_val() { [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "kb-sync-branch: $1 needs a value" >&2; usage >&2; exit 2; }; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -91,6 +115,7 @@ while [ "$#" -gt 0 ]; do
         --expect)  need_val "$@"; EXPECT="$2"; shift ;;
         --repo)    need_val "$@"; REPO="$2"; shift ;;
         --remote)  need_val "$@"; REMOTE="$2"; shift ;;
+        --update-submodules) UPDATE_SUBS=1 ;;
         -*)        echo "kb-sync-branch: unknown option '$1'" >&2; usage >&2; exit 2 ;;
         *)
             [ -z "$BRANCH" ] || { echo "kb-sync-branch: more than one branch given" >&2; usage >&2; exit 2; }
@@ -180,13 +205,16 @@ EOF
 fi
 
 # --- fetch ------------------------------------------------------------------
+# --no-recurse-submodules (XACA-1985): git's on-demand submodule fetch would fail the
+# whole sync when a submodule remote is unreachable; `submodule update` fetches itself.
 RREF="refs/remotes/$REMOTE/$BRANCH"
-git -C "$MAIN" fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:$RREF" \
+git -C "$MAIN" fetch --quiet --no-recurse-submodules "$REMOTE" "+refs/heads/$BRANCH:$RREF" \
     || die "git fetch $REMOTE $BRANCH failed in '$MAIN'"
 RSHA=$(git -C "$MAIN" rev-parse --verify -q "$RREF^{commit}") || die "$REMOTE/$BRANCH not found after fetch"
 
 # --- fast-forward -----------------------------------------------------------
 LREF="refs/heads/$BRANCH"
+FF_FROM="" FF_TO="" FF_ONBRANCH=0     # set only when a fast-forward actually moved the branch
 LSHA=$(git -C "$MAIN" rev-parse --verify -q "$LREF^{commit}")
 
 if [ -n "$HOLDER" ] && [ "$HOLDER" != "$MAIN" ]; then
@@ -211,6 +239,7 @@ elif [ "$HOLDER" = "$MAIN" ]; then
         git -C "$MAIN" merge --ff-only --quiet "$RSHA" \
             || stop "fast-forward of '$BRANCH' in '$MAIN' failed (an untracked file in the way?); see git's message above"
         say "fast-forwarded '$BRANCH' ${LSHA:0:12} -> ${RSHA:0:12} in $MAIN"
+        FF_FROM="$LSHA" FF_TO="$RSHA" FF_ONBRANCH=1
     else
         stop "local '$BRANCH' and $REMOTE/$BRANCH have diverged in '$MAIN'; reconcile by hand (no merge commit is made here)"
     fi
@@ -230,8 +259,67 @@ else
         git -C "$MAIN" update-ref -m "kb-sync-branch: fast-forward to $REMOTE/$BRANCH" "$LREF" "$RSHA" "$LSHA" \
             || die "could not update '$BRANCH' (it moved while syncing?); re-run"
         say "fast-forwarded '$BRANCH' ${LSHA:0:12} -> ${RSHA:0:12} in $MAIN (main checkout stays on $CUR; working tree untouched)"
+        FF_FROM="$LSHA" FF_TO="$RSHA" FF_ONBRANCH=0
     else
         stop "local '$BRANCH' and $REMOTE/$BRANCH have diverged in '$MAIN'; reconcile by hand (no merge commit is made here)"
+    fi
+fi
+
+# --- submodules (XACA-1985) --------------------------------------------------
+# Gitlinks a fast-forward moved: diff-tree FF_FROM..FF_TO, keep entries whose NEW
+# mode is 160000 (moved or added; a removed gitlink needs no update). Read-only.
+# --ignore-submodules=none: submodule.<name>.ignore=all would otherwise hide the move.
+# -z: paths come back raw (no C-quoting), so a path with a quote, tab, newline or
+# backslash is not escaped twice by the %q below (PR #1548 test advisory). The output
+# goes to a temp file first: piped straight into a reader, a diff-tree failure is masked;
+# that failure is a stderr WARNING with no hint, never a changed exit code.
+# Parallel arrays SUB_PATHS / SUB_OLDS / SUB_NEWS; an added gitlink's old sha is 0s.
+SUB_PATHS=() SUB_OLDS=() SUB_NEWS=()
+if [ -n "$FF_FROM" ]; then
+    # The branch is already synced here, so a failure to LIST gitlinks is a warning
+    # (one stderr line, no hint), never a new exit code: the sync result stands.
+    DT_WARN="could not list gitlink changes ${FF_FROM:0:12}..${FF_TO:0:12} in '$MAIN'; no submodule hint (the sync itself succeeded). Check \`git -C $(printf '%q' "$MAIN") status\` for moved submodules."
+    # PR #1548 review advisory: with the flag, say the requested update did not run.
+    [ "$UPDATE_SUBS" -eq 1 ] && [ "$FF_ONBRANCH" -eq 1 ] \
+        && DT_WARN="$DT_WARN --update-submodules did NOT run: nothing was updated."
+    if ! DTF=$(mktemp "${TMPDIR:-/tmp}/kb-sync-branch.XXXXXX"); then
+        echo "kb-sync-branch: WARNING: $DT_WARN" >&2
+    else
+        trap 'rm -- "$DTF" 2>/dev/null' EXIT
+        if ! git -C "$MAIN" diff-tree -z -r --no-renames --no-commit-id --ignore-submodules=none "$FF_FROM" "$FF_TO" >"$DTF" 2>/dev/null; then
+            echo "kb-sync-branch: WARNING: $DT_WARN" >&2
+        else
+            # Each record: ":<oldmode> <newmode> <oldsha> <newsha> <status>" NUL "<path>" NUL.
+            while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+                IFS=' ' read -r _ newmode oldsha newsha _ <<EOF
+$meta
+EOF
+                [ "$newmode" = "160000" ] || continue
+                SUB_PATHS+=("$path"); SUB_OLDS+=("$oldsha"); SUB_NEWS+=("$newsha")
+            done <"$DTF"
+        fi
+    fi
+fi
+if [ "${#SUB_PATHS[@]}" -gt 0 ]; then
+    QPATHS=""
+    for p in "${SUB_PATHS[@]}"; do QPATHS="$QPATHS $(printf '%q' "$p")"; done
+    UPD_CMD="git -C $(printf '%q' "$MAIN") submodule update --init --$QPATHS"
+    say "the fast-forward moved ${#SUB_PATHS[@]} submodule gitlink(s) on '$BRANCH':"
+    i=0
+    while [ "$i" -lt "${#SUB_PATHS[@]}" ]; do
+        p="${SUB_PATHS[$i]}" o="${SUB_OLDS[$i]}" n="${SUB_NEWS[$i]}"; i=$((i + 1))
+        case "$o" in *[!0]*) echo "kb-sync-branch:   $p  ${o:0:12} -> ${n:0:12}" ;;
+                     *)      echo "kb-sync-branch:   $p  (new) -> ${n:0:12}" ;; esac
+    done
+    if [ "$FF_ONBRANCH" -eq 1 ]; then
+        if [ "$UPDATE_SUBS" -eq 0 ]; then
+            say "HINT: the submodule checkout(s) were NOT updated. An initialized one now shows as modified in \`git status\`, and a re-run of kb-sync-branch on '$BRANCH' stops on that dirty tree. Update them with:"
+            say "    $UPD_CMD"
+        fi
+    else
+        say "HINT: the main checkout is not on '$BRANCH', so no submodule checkout is out of date yet. After you check out '$BRANCH' there, run:"
+        say "    git submodule update --init --$QPATHS"
+        [ "$UPDATE_SUBS" -eq 0 ] || say "--update-submodules: skipped (only runs when the main checkout is on '$BRANCH')"
     fi
 fi
 
@@ -246,4 +334,33 @@ verify() {   # <commit> <label>
 }
 [ -z "$PR_SHA" ] || verify "$PR_SHA" "PR #$PR merge commit"
 [ -z "$EXPECT" ] || verify "$EXPECT" "expected commit"
+
+# --- --update-submodules (opt-in; after verify so rc 4 keeps its meaning) -----
+if [ "$UPDATE_SUBS" -eq 1 ] && [ "$FF_ONBRANCH" -eq 1 ] && [ "${#SUB_PATHS[@]}" -gt 0 ]; then
+    # Guard: an initialized submodule must be clean and still at the OLD gitlink
+    # (what the pre-ff tree pinned); anything else is someone's work. Never overwrite it.
+    i=0
+    while [ "$i" -lt "${#SUB_PATHS[@]}" ]; do
+        p="${SUB_PATHS[$i]}" o="${SUB_OLDS[$i]}"; i=$((i + 1))
+        [ -e "$MAIN/$p/.git" ] || continue          # not initialized: --init checks it out fresh
+        if [ -n "$(git -C "$MAIN/$p" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+            stop "submodule '$p' in '$MAIN' has local changes; not updating it. Commit or move them, then run: $UPD_CMD"
+        fi
+        head=$(git -C "$MAIN/$p" rev-parse -q --verify HEAD 2>/dev/null)
+        case "$o" in *[!0]*)
+            [ "$head" = "$o" ] || stop "submodule '$p' in '$MAIN' is at ${head:0:12}, not the old gitlink ${o:0:12}; not moving it. Check it, then run: $UPD_CMD" ;;
+        esac
+    done
+    say "--update-submodules: $UPD_CMD"
+    git -C "$MAIN" submodule update --init -- "${SUB_PATHS[@]}" \
+        || stop "git submodule update failed in '$MAIN' (see git's message above); the branch itself is synced. Fix it, then run: $UPD_CMD"
+    # Exit 0 is not proof: submodule.<name>.update=none skips a path and still succeeds.
+    i=0
+    while [ "$i" -lt "${#SUB_PATHS[@]}" ]; do
+        p="${SUB_PATHS[$i]}" n="${SUB_NEWS[$i]}"; i=$((i + 1))
+        head=$(git -C "$MAIN/$p" rev-parse -q --verify HEAD 2>/dev/null)
+        [ "$head" = "$n" ] || stop "submodule '$p' in '$MAIN' is at ${head:-no checkout}, not the new gitlink ${n:0:12}, after the update (submodule.<name>.update=none?); the branch itself is synced. Check it, then run: $UPD_CMD"
+    done
+    say "updated ${#SUB_PATHS[@]} submodule checkout(s) to the new gitlink(s)"
+fi
 exit 0

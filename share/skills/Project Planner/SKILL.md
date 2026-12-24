@@ -1,7 +1,7 @@
 ---
 name: project-planner
 description: Strategic project planning skill that creates kanban items, subitems, and plan documents WITHOUT executing any implementation. Enforces plan-and-delegate workflow with explicit handoff checkpoint.
-version: 1.13.0
+version: 1.14.0
 author: Captain Nahla Ake (Chancellor, Starfleet Academy)
 company: Starfleet Academy - Chancellor's Office
 project: Dev Team LCARS Infrastructure
@@ -979,6 +979,19 @@ Every code-related project MUST include a dedicated **"Sync Local Release Branch
 │    commit NOT present after sync.                                          │
 │  • On 3: STOP and report to the user. NEVER switch branches, stash,        │
 │    reset or force. On 4: investigate before proceeding.                    │
+│  • Submodules (XACA-1985): if the output says the fast-forward moved       │
+│    submodule gitlink(s) (this repo's homebrew-tap), the submodule          │
+│    checkout is left BEHIND (`git status` shows ' M homebrew-tap'; a        │
+│    re-run then exits 3 on the dirty tree). Act on the HINT:                │
+│    - main repo ON the branch: run the printed                              │
+│      `git -C <main> submodule update --init -- <paths>`. Do NOT re-run     │
+│      kb-sync-branch first: the moved submodule is now a local change, so   │
+│      a re-run (with or without --update-submodules) exits 3. To have the   │
+│      tool update them, pass --update-submodules on the FIRST sync (rc 3    │
+│      if a submodule has local changes or the update fails: STOP, report).  │
+│    - main repo on another branch: nothing to do now; the hint says to      │
+│      run `git submodule update` after that branch is checked out.          │
+│    The hint never changes the exit code.                                   │
 │                                                                             │
 │  Only after ALL THREE GATES pass:                                          │
 │  • Mark the kanban item as done:                                           │
@@ -2087,6 +2100,9 @@ Include enough detail that:
 ---
 
 ## Version History
+
+**v1.14.0** (December 24, 2026) — XACA-1985
+- Gate 3 acts on `kb-sync-branch`'s new submodule hint: when a fast-forward moves a gitlink (homebrew-tap), run the printed `git -C <main> submodule update --init -- <paths>`, or pass `--update-submodules` on the FIRST sync (a re-run after a hint-only sync exits 3 on the now-dirty submodule; on-branch only; rc 3 on a dirty submodule or failed update). Off-branch the hint is deferred to checkout. Exit codes are unchanged by the hint
 
 **v1.13.0** (November 24, 2026) — XACA-1851
 - **Sync Local Develop Branch is now "Sync Local Release Branch"** - tickets merge into their release branch (`scripts/kb-pr-base <ID>`), so syncing `develop` synced the wrong branch (REL-2026-Q4-071: six tickets marked Sync done, main clone 7 commits behind; the old gate also hard-coded the `origin` remote, but this repo's remote is `dev-team`)
