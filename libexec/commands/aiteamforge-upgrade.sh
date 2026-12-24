@@ -69,6 +69,15 @@ if [ -f "${LIBEXEC_DIR}/lib/managed-policy-status.sh" ]; then
   source "${LIBEXEC_DIR}/lib/managed-policy-status.sh" 2>/dev/null && _UPGRADE_MANAGED_POLICY_LIB_OK=true
 fi
 
+# XACA-1918: retired-persona manifest reader + prune (canonical in dev-team
+# tap-src/libexec/lib/, mirrored here). Guarded: a release that does not ship it
+# yet makes prune_retired_persona_files() a one-line skip, never an abort.
+_UPGRADE_RETIRED_PERSONA_LIB_OK=false
+if [ -f "${LIBEXEC_DIR}/lib/retired-persona-files.sh" ]; then
+  # shellcheck source=../lib/retired-persona-files.sh
+  source "${LIBEXEC_DIR}/lib/retired-persona-files.sh" 2>/dev/null && _UPGRADE_RETIRED_PERSONA_LIB_OK=true
+fi
+
 # Version — read from VERSION file (single source of truth)
 _find_version() { for p in "${LIBEXEC_DIR}/../VERSION" "${LIBEXEC_DIR}/../../VERSION"; do [ -f "$p" ] && cat "$p" | tr -d '[:space:]' && return; done; echo "unknown"; }
 VERSION="$(_find_version)"
@@ -5474,6 +5483,42 @@ _xaca1268_hosted_groups() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# XACA-1918: prune the working-dir files a persona recast/rename RETIRED.
+#
+# update_team_personas() below never deletes a working-dir persona the Cellar no
+# longer ships (it only counts it as an "orphan"): an unknown file may be the
+# user's. So a recast's old files (XACA-1885 Keeley, XACA-1723 renames) stayed
+# forever (M1Mini, 2026-11-19). The REVIEWED list share/config/
+# retired-persona-files.tsv names exactly those files; this step removes ONLY
+# them, backup first (~/aiteamforge-backups/retired-personas/<ts>/), one log line
+# per file. Everything else is the lib's rpf_prune contract (path allow-list,
+# shipped-name guard, symlink/outside-dir refusal, backup fail-closed, --dry-run).
+# Runs BEFORE update_team_personas so its orphan count reflects the prune.
+# Fail-soft like the persona steps: it never aborts the upgrade.
+# ---------------------------------------------------------------------------
+prune_retired_persona_files() {
+  print_section "Pruning Retired Persona Files"
+  if [ "$_UPGRADE_RETIRED_PERSONA_LIB_OK" != true ] || ! declare -F rpf_prune >/dev/null 2>&1; then
+    print_info "retired-persona-files.sh not shipped in this release — skipping (XACA-1918)"
+    return 0
+  fi
+  local rc=0
+  rpf_prune "${FRAMEWORK_DIR}/share/config/retired-persona-files.tsv" \
+            "$WORKING_DIR" "${FRAMEWORK_DIR}/share" \
+            "${HOME}/aiteamforge-backups/retired-personas" "$DRY_RUN" || rc=$?
+  # One summary line, always (R5): skipped = kept because still shipped + refused.
+  local _skipped=$(( ${RPF_KEPT_SHIPPED:-0} + ${RPF_REFUSED:-0} ))
+  if [ "$rc" -ne 0 ]; then
+    print_warning "Retired persona files: pruned ${RPF_PRUNED:-0}, skipped ${_skipped}, failed ${RPF_FAILED:-0} — did not complete (rc ${rc}), continuing; see 'aiteamforge doctor --check persona-orphans'"
+  elif [ "$DRY_RUN" = true ]; then
+    print_success "Retired persona files (dry run): would prune ${RPF_PLANNED:-0}, skipped ${_skipped}, failed 0"
+  else
+    print_success "Retired persona files: pruned ${RPF_PRUNED:-0}, skipped ${_skipped}, failed ${RPF_FAILED:-0}"
+  fi
+  return 0
+}
+
 update_team_personas() {
   print_section "Updating Team Personas"
 
@@ -7895,6 +7940,8 @@ update_docs
 update_imgcat
 update_shell_helpers
 update_env_loader
+# XACA-1918: before update_team_personas, so its orphan count reflects the prune.
+prune_retired_persona_files
 update_team_personas
 # XACA-1296-020: refreshes PROMPT_REFRESH_TEAMS' (spacedock-only)
 # scripts/prompts/*.txt content on an already-installed team. Sequenced

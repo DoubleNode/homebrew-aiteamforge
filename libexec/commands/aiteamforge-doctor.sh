@@ -61,6 +61,8 @@ source "${LIBEXEC_DIR}/lib/launchagents.sh"
 # bin/aiteamforge-doctor.sh). Defensive: absent => check_terminal_routing WARNs.
 # shellcheck source=/dev/null
 [ -f "${LIBEXEC_DIR}/lib/terminal-routing.sh" ] && source "${LIBEXEC_DIR}/lib/terminal-routing.sh" 2>/dev/null || true
+# XACA-1918: retired-persona manifest reader (canonical in dev-team tap-src/, mirrored).
+[ -f "${LIBEXEC_DIR}/lib/retired-persona-files.sh" ] && source "${LIBEXEC_DIR}/lib/retired-persona-files.sh" 2>/dev/null || true
 
 # XACA-1624-003: managed-policy status — the SAME lib bin/aiteamforge-doctor.sh and
 # `aiteamforge upgrade` source. Defensive: absent => WARN "cannot determine", never PASS.
@@ -125,6 +127,7 @@ Components:
   network         Network connectivity (Tailscale if configured)
   disk            Disk space for kanban backups
   mandatory-teams Missing/unprovisioned mandatory team fleet install (XACA-1070)
+  persona-orphans Retired persona files still in the working dir + unlisted orphans; report-only (XACA-1918)
   ci-capability   CI runner capability state: dormant|enabled|paused|pending|misconfigured + provision skew (XACA-1443-004)
   all             Run all checks (default)
 
@@ -2015,6 +2018,37 @@ $_mand_teams
 EOF
 }
 
+# XACA-1918: retired persona files left in the working dir. Renders
+# rpf_doctor_rows (lib/retired-persona-files.sh), which reads the Cellar's
+# share/config/retired-persona-files.tsv. REPORT-ONLY: WARN for a listed retired
+# file still present (aiteamforge upgrade prunes it, backup first); info rows for a
+# listed file kept because the release still ships its name, and for unlisted
+# orphans (never pruned: they may be the user's); one PASS row when clean.
+# Mirrored in bin/aiteamforge-doctor.sh (XACA-0807).
+check_persona_orphans() {
+  print_section "Checking Retired Persona Files"
+
+  if ! command -v rpf_doctor_rows >/dev/null 2>&1; then
+    check_result warn "retired-persona-files.sh not available — could not check for retired persona files" \
+      "Expected: ${LIBEXEC_DIR}/lib/retired-persona-files.sh (XACA-1918)"
+    return 0
+  fi
+
+  local _fw _wd _rows _sev _msg _detail
+  _fw="$(get_framework_dir)"
+  _wd="$(get_working_dir)"
+  _rows="$(rpf_doctor_rows "${_fw}/share/config/retired-persona-files.tsv" "$_wd" "${_fw}/share")" || true
+  while IFS="$(printf '\t')" read -r _sev _msg _detail; do
+    case "$_sev" in
+      pass|warn|fail) check_result "$_sev" "$_msg" "$_detail" ;;
+      info) print_info "$_msg" ;;
+    esac
+  done <<EOF
+$_rows
+EOF
+  return 0
+}
+
 # XACA-1865-009: can the release orchestrator route work on this machine's
 # boards? Renders aitf_terminal_routing_report (lib/terminal-routing.sh), which
 # renders terminal_roles.py `check --json` — see that lib's header. WARN (never
@@ -3000,6 +3034,9 @@ case "$CHECK_COMPONENT" in
   mandatory-teams)
     check_mandatory_teams
     ;;
+  persona-orphans)
+    check_persona_orphans
+    ;;
   ci-capability)
     check_ci_capability
     ;;
@@ -3043,6 +3080,7 @@ case "$CHECK_COMPONENT" in
     check_terminal_routing
     check_connect_scripts
     check_mandatory_teams
+    check_persona_orphans
     check_services
     check_lcars_port_drift
     check_lcars_python_runtime

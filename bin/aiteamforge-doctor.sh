@@ -94,6 +94,13 @@ if [ -f "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" ]; then
   . "$AITEAMFORGE_HOME/libexec/lib/terminal-routing.sh" && _TERMINAL_ROUTING_LIB_OK=true
 fi
 
+# XACA-1918: retired-persona manifest reader (shared with libexec/commands/aiteamforge-doctor.sh).
+_RETIRED_PERSONA_LIB_OK=false
+if [ -f "$AITEAMFORGE_HOME/libexec/lib/retired-persona-files.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$AITEAMFORGE_HOME/libexec/lib/retired-persona-files.sh" && _RETIRED_PERSONA_LIB_OK=true
+fi
+
 # Working directory
 AITEAMFORGE_DIR="${AITEAMFORGE_DIR:-$HOME/aiteamforge}"
 
@@ -131,6 +138,7 @@ Components:
   permissions     Check file permissions
   install         Validate post-install structure (teams, scripts, LCARS, venv)
   mandatory-teams Missing/unprovisioned mandatory team fleet install (XACA-1070)
+  persona-orphans Retired persona files still in the working dir + unlisted orphans; report-only (XACA-1918)
   terminal-routing  Boards with no dispatchable / no coordinator-capable terminal (XACA-1865)
   vault-readiness node + libsodium-wrappers + vault-fetch smoke for routed teams (XACA-1225-021)
   plugin-binaries LSP binaries for enabled Claude Code plugins + claude version floor (XACA-1599-007; in the default run since PR-B)
@@ -1164,6 +1172,40 @@ EOF
   echo ""
 }
 
+# XACA-1918: retired persona files left in the working dir. Renders
+# rpf_doctor_rows (libexec/lib/retired-persona-files.sh); report-only, see the
+# libexec copy's header. Mirrored in libexec/commands/aiteamforge-doctor.sh (XACA-0807).
+check_persona_orphans() {
+  echo -e "${CYAN}Checking retired persona files...${NC}"
+  echo ""
+
+  if [ "$_RETIRED_PERSONA_LIB_OK" != true ] || ! command -v rpf_doctor_rows >/dev/null 2>&1; then
+    check_result warn "retired-persona-files.sh not available — could not check for retired persona files" \
+      "Expected: ${AITEAMFORGE_HOME}/libexec/lib/retired-persona-files.sh (XACA-1918)"
+    echo ""
+    return 0
+  fi
+
+  local _rows _sev _msg _detail
+  _rows="$(rpf_doctor_rows "${AITEAMFORGE_HOME}/share/config/retired-persona-files.tsv" \
+    "$AITEAMFORGE_DIR" "${AITEAMFORGE_HOME}/share")" || true
+  while IFS="$(printf '\t')" read -r _sev _msg _detail; do
+    case "$_sev" in
+      pass|warn|fail)
+        check_result "$_sev" "$_msg"
+        if [ "$_sev" != pass ] && [ -n "$_detail" ]; then
+          echo "    $_detail"
+        fi
+        ;;
+      info) echo -e "  ${BLUE}i${NC} $_msg" ;;
+    esac
+  done <<EOF
+$_rows
+EOF
+  echo ""
+  return 0
+}
+
 # XACA-1865-009: can the release orchestrator route work on this machine's
 # boards? Renders aitf_terminal_routing_report (libexec/lib/terminal-routing.sh);
 # see that lib's header. WARN per board with no dispatchable / no
@@ -1390,6 +1432,9 @@ case "$CHECK_COMPONENT" in
   mandatory-teams)
     check_mandatory_teams
     ;;
+  persona-orphans)
+    check_persona_orphans
+    ;;
   terminal-routing)
     check_terminal_routing
     ;;
@@ -1412,6 +1457,7 @@ case "$CHECK_COMPONENT" in
     check_install
     check_mandatory_teams
     check_terminal_routing
+    check_persona_orphans
     check_vault_readiness
     check_plugin_binaries
     check_managed_policy
