@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.40] - 2026-12-24
+
 - XACA-1918: Upgrade prunes a recast persona's retired files via a tracked manifest (XACA-1918)
 - Tap files updated in this publish: `libexec/lib/retired-persona-files.sh`,`share/config/retired-persona-files.tsv` `share/scripts/kb-tap-release`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1985: kb-sync-branch hints at (or runs) git submodule update when a fast-forward moves a gitlink (XACA-1985)
@@ -27,6 +30,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Tap files updated in this publish: `share/scripts/teams/dns-connect.sh`,`share/scripts/teams/dns-disconnect.sh` `share/templates/team-connect-parametric.sh.template`,`share/templates/team-connect.sh.template` `share/templates/team-disconnect-parametric.sh.template`,`share/templates/team-disconnect.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1916: Refresh ~/aiteamforge/docs on upgrade and guard tap doc pointers (XACA-1916)
 - Tap files updated in this publish: `docs/TROUBLESHOOTING.md`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
+- Connect-only rc and upgrade retry ignore stale/failed renders (tap-only edit 22fe6c3ca5)
+- Install the agent wait-state hook on new and upgraded Macs (tap-only edit aaab99a2bc)
+- XACA-1854: aiteamforge upgrade runs brew update before brew outdated (XACA-1854) (tap-only edit 254d942a66)
 
 ## [0.21.39] - 2026-12-22
 
@@ -8518,7 +8524,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.39...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.40...HEAD
+[0.21.40]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.39...v0.21.40
 [0.21.39]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.38...v0.21.39
 [0.21.38]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...v0.21.38
 [0.21.37]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.36...v0.21.37
