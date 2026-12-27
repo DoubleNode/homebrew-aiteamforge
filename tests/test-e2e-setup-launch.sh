@@ -694,12 +694,19 @@ test_pass
 test_start "E2E Stop: Stop LCARS attempts termination when process is found"
 write_minimal_config "iOS"
 setup_start_stop_mocks
-create_mock_pgrep "12345"  # Simulate running process
+# XACA-2115: bash's kill is a builtin, so the kill mock is never used and stop
+# signals whatever PID pgrep returns. This was a hard-coded 12345, which can be
+# any live process on the machine. Hand it a process this suite started.
+sleep 300 &
+_stop_target_pid=$!
+create_mock_pgrep "$_stop_target_pid"
 export PATH="$MOCK_BIN:$ORIG_PATH"
 
 output=$(bash "$STOP_SCRIPT" lcars 2>&1 || true)
-# bash's kill is a builtin so mock_call_count doesn't apply here
-# Instead verify the stop script attempted termination by checking output
+kill -KILL "$_stop_target_pid" 2>/dev/null || true   # no-op unless stop missed it
+_stop_target_rc=0
+wait "$_stop_target_pid" 2>/dev/null || _stop_target_rc=$?
+assert_equal "143" "$_stop_target_rc" "Stop should SIGTERM the process pgrep reported"
 # "Stopping LCARS server..." means pgrep found a PID and kill was attempted
 assert_contains "$output" "Stopping LCARS server" "Stop should attempt termination when process found"
 test_pass

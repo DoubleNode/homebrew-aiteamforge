@@ -45,6 +45,13 @@ brew_guard_install
 # shellcheck source=lib/git-env-hermetic.sh
 source "$SCRIPT_DIR/lib/git-env-hermetic.sh"
 
+# Launchctl guard (XACA-2115) — a suite that forgets to mock launchctl cannot
+# load or unload the real user's LaunchAgents. Same top-level placement and
+# fail-closed shape as the brew guard above. See tests/lib/launchctl-guard.sh.
+# shellcheck source=lib/launchctl-guard.sh
+source "$SCRIPT_DIR/lib/launchctl-guard.sh"
+launchctl_guard_install
+
 # Test state
 VERBOSE=false
 TOTAL_TESTS=0
@@ -100,7 +107,8 @@ print_verbose() {
 # Test Management
 # ═══════════════════════════════════════════════════════════════════════════
 
-# Create isolated temp directory for test
+# Create isolated temp directory for test. This does NOT sandbox $HOME: a suite
+# runs with the real one unless it exports its own (XACA-2115).
 setup_test_env() {
   # On macOS, `mktemp -t PREFIX` treats the entire argument as a filename prefix
   # and appends its own random suffix — the literal ".XXXXXX" is NOT expanded as
@@ -110,6 +118,9 @@ setup_test_env() {
   TEST_RESULTS_FILE="$TEST_TMP_DIR/.test-results"
   touch "$TEST_RESULTS_FILE"
   print_verbose "Created test temp dir: $TEST_TMP_DIR"
+  # Physical spelling, taken while the dir exists: leak_guard_assert compares
+  # launchd-reported paths against it after cleanup_test_env has removed it.
+  _LEAK_GUARD_SANDBOX_REAL="$(cd "$TEST_TMP_DIR" && pwd -P)"
   export TEST_TMP_DIR
   export TEST_RESULTS_FILE
 }
@@ -128,6 +139,7 @@ cleanup_test_env() {
 _runner_exit_cleanup() {
   cleanup_test_env
   brew_guard_cleanup
+  launchctl_guard_cleanup
 }
 trap _runner_exit_cleanup EXIT
 
@@ -697,7 +709,9 @@ _leak_guard_file_fingerprint() {
 # is a NEW template nobody thought to sandbox — an exact list would miss
 # exactly that case.
 _leak_guard_tmproot_snapshot() {
-  find "$LEAK_GUARD_TMPROOT" -maxdepth 1 -type d \
+  # -H: the temp root itself may be a symlink (macOS /tmp). Without it find lists
+  # nothing, and every dir of another run would look new to this suite.
+  find -H "$LEAK_GUARD_TMPROOT" -maxdepth 1 -type d \
     \( -iname '*aiteamforge*' -o -iname 'xaca*' -o -iname '*tap-test*' -o -iname 'tmp.*' \) \
     2>/dev/null | sort || true
 }
@@ -755,6 +769,100 @@ _leak_guard_suite_touches_team_paths() {
   suite_path="$TEST_DIR/$CURRENT_TEST_FILE"
   [ -f "$suite_path" ] || return 1
   grep -qE 'install-team\.sh|kb-port-fix|team-paths\.json|port-reconcile' "$suite_path" 2>/dev/null
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# XACA-2115: attribution for vectors 1 and 3.
+#
+# A com.aiteamforge.* label that appears while a suite runs is not proof the
+# suite loaded it. An operator or another session can bootstrap a real agent in
+# that window, and the guard used to boot it out seconds later and delete its
+# plist. launchd records which file a job was loaded from, so ask, and act only
+# on files inside this run's own sandbox.
+# ─────────────────────────────────────────────────────────────────────────
+
+# One spelling per path: collapse repeated slashes (TMPDIR ends in one) and drop
+# macOS's /private prefix (/var, /tmp and /etc are symlinks into it).
+_leak_guard_norm_path() {
+  printf '%s\n' "$1" | sed -E 's#/+#/#g; s#^/private/(var|tmp|etc)(/|$)#/\1\2#; s#(.)/$#\1#'
+}
+
+# Is a top-level temp dir name this suite's own? Either the runner's sandbox, or
+# a name carrying the suite's ticket token (see the vector 6 notes below).
+_leak_guard_base_is_ours() {
+  local base="$1" own="" token=""
+  [ -n "$base" ] || return 1
+  [ -n "${TEST_TMP_DIR:-}" ] && own=$(basename "$TEST_TMP_DIR")
+  # Guard against an empty value, which would turn the glob into *""* and match
+  # every entry.
+  if [ -n "$own" ]; then
+    case "$base" in
+      "$own"|"$own".*) return 0 ;;
+    esac
+  fi
+  # Ticket token from the running suite's filename: test-xaca-0611-*.sh -> 0611
+  token=$(printf '%s' "${CURRENT_TEST_FILE##*/}" \
+    | sed -n 's/.*[Xx][Aa][Cc][Aa][-_]*\([0-9][0-9]*\).*/\1/p')
+  [ -n "$token" ] || return 1
+  # XACA-0787-030: this MUST be a digit-boundary match, not a bare glob
+  # substring — `*"$token"*` matched "0463" INSIDE the unrelated digit run
+  # "10463" (e.g. a stray `xaca-10463-*` dir from a completely different
+  # ticket), hard-failing test-xaca-0463-*.sh on someone else's leftover.
+  # grep -E anchors the token on a non-digit (or string boundary) on both
+  # sides, so it matches "xaca0463-sandbox.*" / "test-xaca-0463-tmp.123" but
+  # rejects "xaca-10463-*" and "xaca-04630-*". Token is digits-only (from the
+  # sed capture above), so it carries no regex metacharacters.
+  printf '%s' "$base" | grep -Eq "(^|[^0-9])${token}([^0-9]|\$)"
+}
+
+# Is this path inside the run's sandbox, or a temp dir this suite created?
+# Anything unclear (empty, relative, containing ..) is NOT ours.
+_leak_guard_path_is_ours() {
+  local p root top
+  case "$1" in
+    */../*|*/..) return 1 ;;
+    /*) ;;
+    *) return 1 ;;
+  esac
+  p=$(_leak_guard_norm_path "$1")
+
+  for root in "${TEST_TMP_DIR:-}" "${_LEAK_GUARD_SANDBOX_REAL:-}"; do
+    [ -n "$root" ] || continue
+    root=$(_leak_guard_norm_path "$root")
+    case "$p" in "$root"/*) return 0 ;; esac
+  done
+
+  root=$(_leak_guard_norm_path "$LEAK_GUARD_TMPROOT")
+  case "$p" in
+    "$root"/*/*) ;;
+    *) return 1 ;;
+  esac
+  top="${p#"$root"/}"
+  top="${top%%/*}"
+  _leak_guard_base_is_ours "$top" || return 1
+  # A dir that was there before the suite started belongs to another run.
+  ! grep -Eq "/+${top//./\\.}\$" "$LEAK_GUARD_STATE_DIR/tmproot.before" 2>/dev/null
+}
+
+# The plist path launchd loaded a label from; empty when it cannot be read.
+_leak_guard_label_path() {
+  local printed
+  printed=$("$_LEAK_GUARD_LAUNCHCTL_BIN" print "gui/$(id -u)/$1" 2>/dev/null) || return 0
+  printf '%s\n' "$printed" | awk '!seen && sub(/^[[:space:]]*path = /, "") { print; seen = 1 }'
+}
+
+# Does this plist file mention any path that is ours?
+_leak_guard_plist_is_ours() {
+  local token
+  [ -r "$1" ] || return 1
+  while IFS= read -r token; do
+    if _leak_guard_path_is_ours "$token"; then
+      return 0
+    fi
+  done <<LEAK_GUARD_TOKENS_EOF
+$(tr '<>"'\'' \t:=;' '\n' < "$1" 2>/dev/null | grep '^/.*/' | sort -u)
+LEAK_GUARD_TOKENS_EOF
+  return 1
 }
 
 leak_guard_snapshot() {
@@ -817,85 +925,82 @@ leak_guard_assert() {
 
   local tripped=false
 
+  # ─── Vectors 1-3: plists and launchd jobs ────────────────────────────────
+  # Order matters: decide what each new label and file IS first, then act.
   _leak_guard_plist_fingerprint > "$LEAK_GUARD_STATE_DIR/plists.after"
-  if ! diff -q "$LEAK_GUARD_STATE_DIR/plists.before" "$LEAK_GUARD_STATE_DIR/plists.after" >/dev/null 2>&1; then
+  _leak_guard_plist_glob > "$LEAK_GUARD_STATE_DIR/plist-paths.after"
+  _leak_guard_launchctl_jobs > "$LEAK_GUARD_STATE_DIR/launchctl.after"
+  comm -13 "$LEAK_GUARD_STATE_DIR/plist-paths.before" "$LEAK_GUARD_STATE_DIR/plist-paths.after" > "$LEAK_GUARD_STATE_DIR/plist-paths.new"
+  comm -13 "$LEAK_GUARD_STATE_DIR/launchctl.before" "$LEAK_GUARD_STATE_DIR/launchctl.after" > "$LEAK_GUARD_STATE_DIR/launchctl.new"
+  comm -23 "$LEAK_GUARD_STATE_DIR/launchctl.before" "$LEAK_GUARD_STATE_DIR/launchctl.after" > "$LEAK_GUARD_STATE_DIR/launchctl.lost"
+
+  # Pre-existing plists rewritten or removed: always a failure, never reverted
+  # here. Auto-reverting a real, installed job's plist is riskier than reporting
+  # it. Files that are new are judged separately below.
+  awk -F'|' 'FILENAME == ARGV[1] { new[$0]; next } !($1 in new)' \
+    "$LEAK_GUARD_STATE_DIR/plist-paths.new" "$LEAK_GUARD_STATE_DIR/plists.after" > "$LEAK_GUARD_STATE_DIR/plists.after-existing"
+  if ! diff -q "$LEAK_GUARD_STATE_DIR/plists.before" "$LEAK_GUARD_STATE_DIR/plists.after-existing" >/dev/null 2>&1; then
     tripped=true
     print_error "LEAK [plist] real ~/Library/LaunchAgents/com.aiteamforge.* changed during $CURRENT_TEST_FILE:"
-    diff -u "$LEAK_GUARD_STATE_DIR/plists.before" "$LEAK_GUARD_STATE_DIR/plists.after" 2>&1 | sed 's/^/    /' >&2 || true
+    diff -u "$LEAK_GUARD_STATE_DIR/plists.before" "$LEAK_GUARD_STATE_DIR/plists.after-existing" 2>&1 | sed 's/^/    /' >&2 || true
   fi
 
-  _leak_guard_launchctl_jobs > "$LEAK_GUARD_STATE_DIR/launchctl.after"
-  if ! diff -q "$LEAK_GUARD_STATE_DIR/launchctl.before" "$LEAK_GUARD_STATE_DIR/launchctl.after" >/dev/null 2>&1; then
+  # A job that was running before the suite and is gone now: always a failure.
+  if [ -s "$LEAK_GUARD_STATE_DIR/launchctl.lost" ]; then
     tripped=true
-    print_error "LEAK [launchctl] real launchctl gained/lost a com.aiteamforge.* job during $CURRENT_TEST_FILE (no plist required for this vector):"
-    diff -u "$LEAK_GUARD_STATE_DIR/launchctl.before" "$LEAK_GUARD_STATE_DIR/launchctl.after" 2>&1 | sed 's/^/    /' >&2 || true
+    print_error "LEAK [launchctl] real launchctl LOST com.aiteamforge.* job(s) during $CURRENT_TEST_FILE. The guard does not reload them; restore with: launchctl bootstrap gui/$(id -u) <plist>"
+    sed 's/^/    /' "$LEAK_GUARD_STATE_DIR/launchctl.lost" >&2
   fi
 
-  # ─────────────────────────────────────────────────────────────────────────
-  # XACA-0787-019: REMEDIATION — deregister by LABEL anything this suite
-  # newly registered, so a detected leak also gets cleared off the real
-  # machine, not just reported. Scoped strictly to what THIS run ADDED
-  # (comm -13 of the before/after snapshots) — never a blanket sweep of
-  # every com.aiteamforge.* job currently on the box. That distinction is
-  # the entire safety margin: a blanket `bootout` of every matching label
-  # would tear down a developer's or CI runner's own pre-existing,
-  # legitimately-installed AITeamForge jobs, which this guard must never
-  # touch. Anything already present in the "before" snapshot — including a
-  # pre-existing plist that got REWRITTEN (still flagged above as a [plist]
-  # leak) — is left completely alone here; auto-reverting a real job's
-  # plist is a different, riskier operation than clearing what this run
-  # itself created, and is out of scope.
-  _leak_guard_plist_glob > "$LEAK_GUARD_STATE_DIR/plist-paths.after"
-  local new_plist_paths new_launchctl_labels
-  new_plist_paths=$(comm -13 "$LEAK_GUARD_STATE_DIR/plist-paths.before" "$LEAK_GUARD_STATE_DIR/plist-paths.after" 2>/dev/null || true)
-  new_launchctl_labels=$(comm -13 "$LEAK_GUARD_STATE_DIR/launchctl.before" "$LEAK_GUARD_STATE_DIR/launchctl.after" 2>/dev/null || true)
-
-  local remediate_file="$LEAK_GUARD_STATE_DIR/remediate-labels"
-  {
-    if [ -n "$new_plist_paths" ]; then
-      printf '%s\n' "$new_plist_paths" | while IFS= read -r p; do
-        if [ -n "$p" ]; then
-          basename "$p" .plist
-        fi
-      done
-    fi
-    if [ -n "$new_launchctl_labels" ]; then
-      printf '%s\n' "$new_launchctl_labels"
-    fi
-  } | sed '/^$/d' | sort -u > "$remediate_file" 2>/dev/null || true
-
-  local remediation_failed=false
-  if [ -s "$remediate_file" ]; then
-    local label_count label
-    label_count=$(wc -l < "$remediate_file" 2>/dev/null | tr -d ' ' || echo '?')
-    print_error "LEAK REMEDIATION: booting out ${label_count:-?} label(s) $CURRENT_TEST_FILE newly registered, by LABEL — never 'unload -w <path>' (fails with Input/output error once the plist is already gone, which is exactly the vector-3 case this exists for):"
-    while IFS= read -r label; do
-      [ -n "$label" ] || continue
+  # New jobs. Boot out only what launchd says was loaded from our own sandbox
+  # (XACA-0787-019 remediation, narrowed by XACA-2115). Everything else is
+  # reported and left alone, and does not fail the suite: same convention as the
+  # unattributed cases of vectors 6 and 7.
+  local label label_path new_plist
+  : > "$LEAK_GUARD_STATE_DIR/labels.unattributed"
+  while IFS= read -r label; do
+    [ -n "$label" ] || continue
+    label_path=$(_leak_guard_label_path "$label")
+    if _leak_guard_path_is_ours "$label_path"; then
+      tripped=true
+      print_error "LEAK [launchctl] $CURRENT_TEST_FILE registered a real launchd job from its sandbox: $label ($label_path)"
+      # By LABEL, never 'unload -w <path>': that fails with Input/output error
+      # once the plist is gone, and the sandbox has already been removed.
       if _leak_guard_bootout_label "$label"; then
-        print_error "  cleared: $label"
+        print_error "LEAK REMEDIATION: booted out $label"
       else
-        remediation_failed=true
-        print_error "  STILL REGISTERED after bootout: $label — teardown could NOT clear this. Manual cleanup required: launchctl bootout gui/$(id -u)/$label"
+        print_error "LEAK GUARD REMEDIATION FAILED: $label is STILL REGISTERED after bootout, so the job is live on the real machine. Clean up by hand: launchctl bootout gui/$(id -u)/$label"
       fi
-    done < "$remediate_file"
-
-    # Only remove the leaked plist FILE once its label is confirmed clear —
-    # never the reverse order, so a job that's still registered doesn't
-    # also lose its only on-disk trace before a human can look at it.
-    if [ "$remediation_failed" = false ] && [ -n "$new_plist_paths" ]; then
-      printf '%s\n' "$new_plist_paths" | while IFS= read -r np; do
-        if [ -n "$np" ] && [ -f "$np" ]; then
-          rm -f -- "$np" 2>/dev/null || true
-        fi
-      done
+    else
+      printf '%s\n' "$label" >> "$LEAK_GUARD_STATE_DIR/labels.unattributed"
+      print_error "LEAK [launchctl:unattributed] launchd job appeared during $CURRENT_TEST_FILE but was not loaded from its sandbox: $label (loaded from: ${label_path:-unknown}). Left running, and NOT failing on this alone: an operator or another session may have loaded it."
     fi
-  fi
+  done < "$LEAK_GUARD_STATE_DIR/launchctl.new"
 
-  if [ "$remediation_failed" = true ]; then
-    tripped=true
-    print_error "LEAK GUARD REMEDIATION FAILED for $CURRENT_TEST_FILE — see 'STILL REGISTERED' line(s) above. This is WORSE than a cleanly-remediated leak: the job is still live on the real machine after this run ended. Do not treat this run as clean."
-  fi
-  # ─────────────────────────────────────────────────────────────────────────
+  # New plist files in the real LaunchAgents dir.
+  while IFS= read -r new_plist; do
+    [ -n "$new_plist" ] || continue
+    label=$(basename "$new_plist" .plist)
+    if _leak_guard_plist_is_ours "$new_plist"; then
+      tripped=true
+      if grep -qxF -- "$label" "$LEAK_GUARD_STATE_DIR/labels.unattributed"; then
+        # The job runs from this file, so removing the file would strand it.
+        print_error "LEAK [plist] $CURRENT_TEST_FILE wrote a real plist that points into its sandbox, and it is loaded: $new_plist. NOT removed. Clean up by hand: launchctl bootout gui/$(id -u)/$label, then delete the file."
+      else
+        print_error "LEAK [plist] $CURRENT_TEST_FILE wrote a real plist that points into its sandbox: $new_plist. Removing it."
+        rm -f -- "$new_plist" 2>/dev/null || true
+      fi
+    elif grep -qxF -- "$label" "$LEAK_GUARD_STATE_DIR/labels.unattributed"; then
+      print_error "LEAK [plist:unattributed] $new_plist appeared together with the unattributed job above. Left in place."
+    else
+      # Written but never loaded. An operator installs and loads together; a
+      # suite that forgot to sandbox HOME writes the file and has its load
+      # refused by the launchctl guard. Fail, but keep the file: nothing in it
+      # proves it is ours to delete.
+      tripped=true
+      print_error "LEAK [plist] $new_plist appeared during $CURRENT_TEST_FILE and no job was loaded with it. NOT removed, because nothing in it points into this suite's sandbox. Check it by hand."
+    fi
+  done < "$LEAK_GUARD_STATE_DIR/plist-paths.new"
 
   _leak_guard_file_fingerprint "$HOME/.aiteamforge/launchagents.optout" > "$LEAK_GUARD_STATE_DIR/optout.after"
   if ! diff -q "$LEAK_GUARD_STATE_DIR/optout.before" "$LEAK_GUARD_STATE_DIR/optout.after" >/dev/null 2>&1; then
@@ -969,37 +1074,14 @@ leak_guard_assert() {
       # and a deliberate, visible severity split is a different thing —
       # never let this be mistaken for that antipattern.
       local attributable_entries="" bare_tmp_entries="" _lg_entry _lg_base _lg_is_ours
-      local _lg_own_sandbox="" _lg_suite_token=""
-      [ -n "${TEST_TMP_DIR:-}" ] && _lg_own_sandbox=$(basename "$TEST_TMP_DIR")
-      # Ticket token from the running suite's filename: test-xaca-0611-*.sh -> 0611
-      _lg_suite_token=$(printf '%s' "${CURRENT_TEST_FILE##*/}" \
-        | sed -n 's/.*[Xx][Aa][Cc][Aa][-_]*\([0-9][0-9]*\).*/\1/p')
       while IFS= read -r _lg_entry; do
         [ -n "$_lg_entry" ] || continue
         _lg_base=$(basename "$_lg_entry")
         _lg_is_ours=false
-        # (1) our own runner sandbox. Guard against an empty value, which would
-        #     turn the glob into *""* and match every entry.
-        if [ -n "$_lg_own_sandbox" ]; then
-          case "$_lg_base" in
-            "$_lg_own_sandbox"|"$_lg_own_sandbox".*) _lg_is_ours=true ;;
-          esac
-        fi
-        # (2) this suite's own ticket token. Same empty-value guard.
-        # XACA-0787-030: this MUST be a digit-boundary match, not a bare
-        # glob substring — `*"$_lg_suite_token"*` matched "0463" INSIDE the
-        # unrelated digit run "10463" (e.g. a stray `xaca-10463-*` dir from
-        # a completely different ticket), hard-failing test-xaca-0463-*.sh
-        # on someone else's leftover. grep -E anchors the token on a
-        # non-digit (or string boundary) on both sides, so it matches
-        # "xaca0463-sandbox.*" / "test-xaca-0463-tmp.123" but rejects
-        # "xaca-10463-*" and "xaca-04630-*". Token is digits-only (from the
-        # sed capture above), so it carries no regex metacharacters that
-        # need escaping.
-        if [ "$_lg_is_ours" = false ] && [ -n "$_lg_suite_token" ]; then
-          if printf '%s' "$_lg_base" | grep -Eq "(^|[^0-9])${_lg_suite_token}([^0-9]|\$)"; then
-            _lg_is_ours=true
-          fi
+        # Both rules above live in _leak_guard_base_is_ours (shared with the
+        # launchd path attribution, XACA-2115).
+        if _leak_guard_base_is_ours "$_lg_base"; then
+          _lg_is_ours=true
         fi
         if [ "$_lg_is_ours" = true ]; then
           attributable_entries="${attributable_entries}${_lg_entry}
@@ -1163,6 +1245,7 @@ run_test_file() {
   # triggers, never a leftover from whatever ran before it. No-op if the
   # guard was never installed.
   brew_guard_reset
+  launchctl_guard_reset
 
   # Set up test environment
   setup_test_env
@@ -1196,18 +1279,16 @@ run_test_file() {
   # regressed by exactly this defaulted-var, not by anything in the suite
   # itself.
   #
-  # Per XACA-0787 subitem 015 (validated, not assumed): HOME sandboxing alone
-  # is sufficient to contain the leak this default was trying to prevent —
-  # the plist FILE never lands under the real $HOME/Library/LaunchAgents once
-  # HOME is sandboxed (setup_test_env, above, already does this for every
-  # suite run through this runner). `launchctl` registration is per-USER not
-  # per-HOME, so a stray real registration (vector 3) can still occur even
-  # with HOME sandboxed — but that residual is exactly what
-  # leak_guard_assert's bootout-by-label remediation (below, after the suite
-  # exits) exists to catch and clear. That backstop does not depend on this
-  # default and is unaffected by its removal. A blanket ahead-of-time default
-  # that a well-behaved control test cannot see itself out of is not worth
-  # keeping for a gap the backstop already covers.
+  # What protects the real machine instead (XACA-2115):
+  #   1. Each suite sandboxes its own HOME. The runner does NOT do it for them:
+  #      setup_test_env only creates TEST_TMP_DIR. An earlier version of this
+  #      comment claimed otherwise.
+  #   2. HOME alone does not contain launchd or process lookup, which are
+  #      per-user. tests/lib/launchctl-guard.sh refuses any mutating launchctl
+  #      call a suite did not mock, and fails the suite. A suite's own mock sits
+  #      ahead of it on PATH, so pass-through control tests still work.
+  #   3. leak_guard_assert, after the suite exits, reports what changed anyway
+  #      and boots out jobs that were loaded from the suite's own sandbox.
 
   # Run the test file
   local test_exit_code=0
@@ -1322,6 +1403,17 @@ run_test_file() {
     fi
   fi
 
+  # XACA-2115: same contract for launchctl. Judged from the shim's own record,
+  # not the suite's exit code, because callers write `launchctl ... || true`.
+  if ! launchctl_guard_assert --strict; then
+    print_error "LAUNCHCTL GUARD TRIPPED: $CURRENT_TEST_FILE tried to change the real launchd, OR the guard itself was lost mid-run — see the XACA-2115 LAUNCHCTL GUARD lines above. Failing this run regardless of the suite's own pass/fail result."
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    FAILED_TESTS=$((FAILED_TESTS + 1))
+    if [ "${LAUNCHCTL_GUARD_LOST:-false}" = true ]; then
+      LAUNCHCTL_GUARD_ABORT=true
+    fi
+  fi
+
   echo ""
 }
 
@@ -1427,6 +1519,10 @@ main() {
     run_test_file "$test_file"
     if [ "${BREW_GUARD_ABORT:-false}" = true ]; then
       print_error "BREW GUARD LOST after $CURRENT_TEST_FILE — stopping here. The remaining suites were NOT run, because they would have run with the real brew on PATH (XACA-1222)."
+      break
+    fi
+    if [ "${LAUNCHCTL_GUARD_ABORT:-false}" = true ]; then
+      print_error "LAUNCHCTL GUARD LOST after $CURRENT_TEST_FILE — stopping here. The remaining suites were NOT run, because they would have run with the real launchctl on PATH (XACA-2115)."
       break
     fi
   done

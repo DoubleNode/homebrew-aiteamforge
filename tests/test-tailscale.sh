@@ -59,8 +59,7 @@ mkdir -p "$MOCK_BIN_DIR"
 # ── XACA-0682: record-only launchctl mock ────────────────────────────────────
 # Intercepts every launchctl call made by the installer and records them to
 # MOCK_LAUNCHCTL_LOG without touching the real GUI domain.  PATH is prepended
-# so the installer's bare "launchctl ..." calls hit the mock, while cleanup
-# code that uses "/bin/launchctl" (absolute) bypasses it intentionally.
+# so the installer's bare "launchctl ..." calls hit the mock.
 export MOCK_LAUNCHCTL_LOG="$TEST_TMP_DIR/launchctl-invocations.log"
 : > "$MOCK_LAUNCHCTL_LOG"
 cat > "$MOCK_BIN_DIR/launchctl" <<'EOF'
@@ -74,18 +73,19 @@ chmod +x "$MOCK_BIN_DIR/launchctl"
 export PATH="$MOCK_BIN_DIR:$PATH"
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ── XACA-0682: EXIT cleanup — defensive bootout + sandbox removal ─────────────
+# ── XACA-0682: EXIT cleanup — sandbox plist removal ───────────────────────────
 # This runs in the test-tailscale.sh subprocess (invoked via `bash "$test_file"`
 # by test-runner.sh, or directly in standalone mode).  test-runner.sh's own
 # cleanup_test_env trap fires separately in the RUNNER process and removes
-# TEST_TMP_DIR — so we don't need to duplicate that here.  We add defensive
-# bootout using absolute /bin/launchctl (bypasses PATH mock) in case the guard
-# was ever bypassed and a real job loaded.  Wrapping in 2>/dev/null || true
-# makes this a no-op when nothing was loaded.
+# TEST_TMP_DIR — so we don't need to duplicate that here.
+#
+# XACA-2115: this used to `bootout` both tailscale-funnel labels through the
+# absolute /bin/launchctl. bootout goes by label, so on a machine that really
+# runs the funnel it removed the live job. Nothing here can load a real job:
+# the mock above intercepts the load, and the runner's launchctl guard refuses
+# (and fails the suite on) anything that gets past it.
 _tailscale_test_cleanup() {
-    /bin/launchctl bootout "gui/$(id -u)/com.aiteamforge.tailscale-funnel" 2>/dev/null || true
-    /bin/launchctl bootout "gui/$(id -u)/com.devteam.tailscale-funnel"     2>/dev/null || true
-    # Also remove any sandbox plist in case cleanup is running standalone
+    # Remove any sandbox plist in case cleanup is running standalone
     rm -f "$HOME/Library/LaunchAgents/com.aiteamforge.tailscale-funnel.plist" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/com.devteam.tailscale-funnel.plist"     2>/dev/null || true
 }

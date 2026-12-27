@@ -284,6 +284,32 @@ shared helper. If a suite legitimately needs a read-only call the guard does not
 extend the allowlist in `tests/lib/brew-guard.sh`; do not add an opt-out.
 `test-xaca-1222-brew-guard.sh` is the guard's own regression suite.
 
+### Launchctl Guard (XACA-2115)
+
+`tests/lib/launchctl-guard.sh` does for `launchctl` what the brew guard does for `brew`.
+Read-only calls (`list`, `print`, `print-disabled`, ...) reach the real launchctl. Every
+other subcommand is refused with exit 97, recorded, and **fails the suite**, even when the
+caller swallows the exit code. A suite's own mock, on `PATH` or as a function, wins. An
+absolute `/bin/launchctl` bypasses the shim, so tests must never use one to change state;
+`test-xaca-2115-live-launchagents.sh` rejects it. On a host without launchctl nothing is
+installed.
+
+**The runner does not sandbox `HOME`.** It only creates `TEST_TMP_DIR`. A suite that runs
+`stop`, `uninstall`, `restart` or `migrate` must export its own `HOME` **and** stub process
+lookup, because `aiteamforge stop` kills every LCARS server on the machine whatever `HOME`
+is:
+
+```bash
+export HOME="$TEST_TMP_DIR/home"; mkdir -p "$HOME/Library/LaunchAgents"
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+live_state_stubs_install "$TEST_TMP_DIR/live-stubs" || exit 1
+```
+
+After each suite the leak guard compares real LaunchAgents with the state before it. It
+boots out a new job only if launchd says the job was loaded from that suite's sandbox. A
+job loaded from anywhere else is reported as `LEAK [launchctl:unattributed]` and left
+alone. A job that disappeared always fails the suite.
+
 ## Test Coverage
 
 | Component | Test File | Coverage |

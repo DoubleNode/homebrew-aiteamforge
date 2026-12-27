@@ -16,12 +16,68 @@ _COMMON_SH_LOADED=1
 # are NOT routed here — they are harmless and the test PATH mock handles them.
 # Canonical home for the wrapper (XACA-0683); originally introduced inline in
 # install-fleet-monitor.sh + validate-install.sh by XACA-0682.
+# `unload` is additionally refused when the label belongs to a job loaded from a
+# different plist (XACA-2115, _aitf_launchctl_unload_allowed below).
 #──────────────────────────────────────────────────────────────────────────────
 _aitf_launchctl() {
     if [ "${AITEAMFORGE_SKIP_LAUNCHCTL:-}" = "1" ]; then
         return 0
     fi
+    if [ "${1:-}" = "unload" ]; then
+        _aitf_launchctl_unload_allowed "$@" || return 1
+    fi
     launchctl "$@"
+}
+
+# XACA-2115: launchd unloads by the LABEL inside the plist, not by its path. So
+# `unload <sandbox HOME>/.../com.aiteamforge.lcars-health.plist` also removes the
+# live job that was loaded from the real ~/Library/LaunchAgents. Refuse when the
+# label is loaded from a different file than the one given.
+#   not loaded                         -> allow
+#   loaded from the same file          -> allow
+#   loaded from another file           -> refuse
+#   loaded, source path unreadable     -> refuse (fail closed)
+#   `launchctl list` itself fails      -> refuse (load state unknown)
+# Sourced by zsh callers too: no word splitting, and no variable named `path`
+# (zsh ties it to PATH).
+_aitf_launchctl_unload_allowed() {
+    shift
+    local plist label printed loaded_from jobs
+    for plist in "$@"; do
+        case "$plist" in -*) continue ;; esac
+
+        label="$(plutil -extract Label raw -o - "$plist" 2>/dev/null)" || label=""
+        if [ -z "$label" ]; then
+            label="${plist##*/}"
+            label="${label%.plist}"
+        fi
+
+        printed="$(launchctl print "gui/$(id -u)/${label}" 2>/dev/null)" || printed=""
+        loaded_from="$(printf '%s\n' "$printed" \
+            | awk '!seen && sub(/^[[:space:]]*path = /, "") { print; seen = 1 }')"
+
+        if [ -n "$loaded_from" ]; then
+            if [ "$loaded_from" = "$plist" ] || [ "$loaded_from" -ef "$plist" ]; then
+                continue
+            fi
+            # Same file name in the same directory, for a plist already deleted.
+            if [ "${loaded_from##*/}" = "${plist##*/}" ] && [ "${loaded_from%/*}" -ef "${plist%/*}" ]; then
+                continue
+            fi
+            echo "Refusing to unload ${label}: it is loaded from ${loaded_from}, not ${plist}" >&2
+            return 1
+        fi
+
+        if ! jobs="$(launchctl list 2>/dev/null)"; then
+            echo "Refusing to unload ${label}: launchctl list failed, cannot tell where it is loaded from" >&2
+            return 1
+        fi
+        if printf '%s\n' "$jobs" | awk -v want="$label" '$NF == want { found = 1 } END { exit found ? 0 : 1 }'; then
+            echo "Refusing to unload ${label}: it is loaded, but its source plist cannot be read (wanted ${plist})" >&2
+            return 1
+        fi
+    done
+    return 0
 }
 
 # ANSI color codes

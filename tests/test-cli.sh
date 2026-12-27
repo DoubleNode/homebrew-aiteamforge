@@ -13,6 +13,16 @@ CLI_SCRIPT="$TAP_ROOT/bin/aiteamforge-cli.sh"
 # Mock AITEAMFORGE_HOME for testing
 export AITEAMFORGE_HOME="$TAP_ROOT"
 export AITEAMFORGE_DIR="$TEST_TMP_DIR/aiteamforge"
+export HOME="$TEST_TMP_DIR/home"
+mkdir -p "$HOME"
+
+# ── XACA-2115: keep `stop` away from live services ──
+# The real stop command kills every LCARS / Fleet Monitor process on the
+# machine, whatever HOME is. Only the "not configured" check stops
+# `run_cli stop` below from getting that far.
+# shellcheck source=lib/live-state-stubs.sh
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+live_state_stubs_install "$TEST_TMP_DIR/live-stubs" || exit 1
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Helper Functions

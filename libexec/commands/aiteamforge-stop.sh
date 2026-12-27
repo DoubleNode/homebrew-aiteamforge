@@ -192,6 +192,12 @@ stop_agents() {
 
   local unloaded=0
 
+  # Capture first, then match. `launchctl list | grep -q` under pipefail can
+  # report "not loaded" for a loaded job: grep exits at the first match and
+  # launchctl dies of SIGPIPE (XACA-2115).
+  local loaded_jobs unload_error
+  loaded_jobs="$(launchctl list 2>/dev/null || true)"
+
   for agent in "${agents[@]}"; do
     local plist="$HOME/Library/LaunchAgents/${agent}"
 
@@ -200,18 +206,18 @@ stop_agents() {
     fi
 
     # Check if loaded
-    if ! launchctl list 2>/dev/null | grep -q "${agent%.plist}"; then
+    if ! awk -v want="${agent%.plist}" '$NF == want { found = 1 } END { exit found ? 0 : 1 }' <<< "$loaded_jobs"; then
       print_info "${agent} not loaded"
       continue
     fi
 
     # Unload agent
     print_info "Unloading ${agent}..."
-    if _aitf_launchctl unload "$plist" 2>/dev/null; then
+    if unload_error="$(_aitf_launchctl unload "$plist" 2>&1)"; then
       print_success "Unloaded ${agent}"
       unloaded=$((unloaded + 1))
     else
-      print_warning "Failed to unload ${agent}"
+      print_warning "Failed to unload ${agent}${unload_error:+: ${unload_error}}"
     fi
   done
 

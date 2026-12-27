@@ -987,6 +987,9 @@ cat >"$LAUNCHCTL_STUB_DIR/launchctl" <<STUBEOF
 # XACA-1225-015 test stub: record every invocation instead of touching the
 # real launchd. Snapshots the target plist's CURRENT on-disk Label at call
 # time, so the log shows whether unload ran before or after the rewrite.
+# Read-only queries are not recorded: _aitf_launchctl asks launchd where a job
+# was loaded from before it unloads (XACA-2115), and only mutations matter here.
+case "\${1:-}" in list|print) exit 0 ;; esac
 {
     lbl=""
     if [ -n "\${2:-}" ] && [ -f "\${2:-}" ]; then

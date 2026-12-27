@@ -36,6 +36,14 @@ export HOME="$TEST_TMP_DIR/home"
 mkdir -p "$HOME/Library/LaunchAgents"
 export AITEAMFORGE_SKIP_LAUNCHCTL=1
 
+# ── XACA-2115: keep `stop` away from live services ──
+# The real stop command kills every LCARS / Fleet Monitor process on the
+# machine, whatever HOME is. The HOME sandbox and SKIP flag above
+# do not cover that.
+# shellcheck source=lib/live-state-stubs.sh
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+live_state_stubs_install "$TEST_TMP_DIR/live-stubs" || exit 1
+
 # Create minimal test config
 create_test_config() {
   cat > "$AITEAMFORGE_DIR/.aiteamforge-config" <<'EOF'
