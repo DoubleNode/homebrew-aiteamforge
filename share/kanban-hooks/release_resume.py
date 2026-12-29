@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 import release_branches
 import release_gate as G
+import release_test_archive
 from release_runner import RunnerError, _git
 
 AUTO_SOURCES = ("QA", "ALPHA", "BETA")      # spec 3.3 rule 2: QA->ALPHA, ALPHA->BETA, BETA->CR, and with disabled gaps
@@ -89,7 +90,7 @@ def resume_plan(release, *, flow_config, cr_support_enabled, items=None, other_r
     now = now or datetime.now(timezone.utc)
     cur, rid = G.current_stage(release), release.get("id")
     sha = G.graded_sha(release, cur)
-    tests = release.get("tests") or []
+    tests = release_test_archive.inline_tests(release) or []
     plan = {"release": rid, "stage": cur, "stageSha": sha, "branch": release.get("branch"), "row": None, "action": None,
             "headline": "", "lines": [], "offer": None, "edge": None,
             "run": {"missingAutomated": [], "manualRemaining": [], "manualFirst": None, "soakDue": [], "all": False}}
@@ -417,13 +418,17 @@ def _is_member(item, rel, release_id):
 
 
 def find_release(kanban_dir, release_id):
-    """-> (board_path, board, release). RunnerError when absent."""
+    """-> (board_path, board, release). RunnerError when absent. Archived test records are loaded into the returned
+    release, which is then a copy: `board` keeps the pointer (XACA-2119)."""
     for path in sorted(glob.glob(os.path.join(kanban_dir, "*-board.json"))):
         with open(path, "r", encoding="utf-8") as fh:
             board = json.load(fh)
         for r in board.get("releases") or []:
             if r.get("id") == release_id:
-                return path, board, r
+                try:
+                    return path, board, release_test_archive.hydrate(r, kanban_dir)
+                except release_test_archive.TestArchiveError as e:
+                    raise RunnerError(str(e))
     raise RunnerError("release %s not found under %s" % (release_id, kanban_dir))
 
 

@@ -12,6 +12,7 @@ import copy
 import re
 
 import release_schema as _schema
+from release_test_archive import inline_tests
 
 DEFAULT_ON_NEW_SHA = "restart-from:QA"
 _PREFIX = "restart-from:"
@@ -102,7 +103,8 @@ def apply_new_sha(release, new_sha, *, on_new_sha=None, cr_enabled, stages_order
 
     eff = effective_restart_stage(cur, restart, stages_order)
     lo = _idx(eff)
-    tests = rel.get("tests") if isinstance(rel.get("tests"), list) else []
+    tests = inline_tests(rel)   # XACA-2119: raises on an archived release (never supersede "no records")
+    tests = tests if isinstance(tests, list) else []
     updates = []
     for rec in tests:
         if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) or rec.get("supersededBy") is not None:

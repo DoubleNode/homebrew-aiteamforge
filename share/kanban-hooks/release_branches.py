@@ -141,6 +141,41 @@ class _Git:
         return r
 
 
+def is_safe_ref(name):
+    """True when `name` is a ref name the readers below accept (they refuse anything else)."""
+    return isinstance(name, str) and _SAFE_REF.fullmatch(name) is not None
+
+
+def ls_remote_once(refs, *, run=subprocess.run):
+    """XACA-2119: a `run` for the readers below (branch_tip, remote_tag_sha, sha_reachable_from_tip,
+    production_contained_in) that lets ONE evaluation ask the remote ONCE. Each reader makes its own `git ls-remote`,
+    a network round trip of 0.8-0.95 s. The first one that runs through this also asks for every ref in `refs`, and
+    later ones are answered from the same output (each reader already picks out its own ref by exact name).
+
+    `refs` is only a hint: a ref that was not in the question is asked for with a new call, never reported absent.
+    A failed call is replayed as the same failure, so every reader fails closed after one timeout instead of several.
+    Every other git command goes straight to `run`. Build a new one per evaluation and drop it afterwards: keeping it
+    would let the gate pass on an old remote tip. Not thread-safe."""
+    asked = {}   # (repo, remote) -> (refs in that question, result or exception)
+
+    def once(argv, **kw):
+        if argv[:2] != ["git", "-C"] or argv[3:5] != ["ls-remote", "--"]:
+            return run(argv, **kw)
+        key, want = (argv[2], argv[5]), argv[6:]
+        known, outcome = asked.get(key, ((), None))
+        if not known or not set(want) <= set(known):
+            question = want + [r for r in refs if r not in want]
+            try:
+                outcome = run(argv[:6] + question, **kw)
+            except (OSError, subprocess.SubprocessError) as e:
+                outcome = e
+            asked[key] = (question, outcome)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+    return once
+
+
 def _remote(git):
     lines = (git("remote").stdout or "").split()
     if not lines:

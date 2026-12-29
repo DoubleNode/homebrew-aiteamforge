@@ -91,6 +91,7 @@ kanban_utils = _load_kanban_utils()
 import release_cr_facts as rcf  # noqa: E402
 import release_branches  # noqa: E402
 import release_gate  # noqa: E402
+import release_test_archive  # noqa: E402
 import release_template_render as trender  # noqa: E402
 
 RC_OK, RC_FAILED, RC_USAGE, RC_REFUSED, RC_NEEDS_APPROVAL, RC_DRAFT_INVALID = 0, 1, 2, 3, 5, 6
@@ -145,6 +146,15 @@ def read_board(board_file: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise CrStageError("board %s is not a JSON object" % board_file, RC_USAGE)
     return data
+
+
+def load_archived_tests(rel: Dict[str, Any], kanban_dir: str) -> Dict[str, Any]:
+    """XACA-2119: `rel` with archived test records loaded (a copy; writes go through update_records, which edits
+    the freshly read board record, so the loaded records are never written back)."""
+    try:
+        return release_test_archive.hydrate(rel, kanban_dir)
+    except release_test_archive.TestArchiveError as exc:
+        raise CrStageError(str(exc), RC_REFUSED) from None
 
 
 def update_records(board_file: str, edits: List[Tuple[str, str, Callable[[Dict[str, Any]], None]]]) -> None:
@@ -466,6 +476,7 @@ class CrStage:
         rel = _find(board, "releases", self.rel_id)
         if rel is None:
             raise CrStageError("release %s not found on %s" % (self.rel_id, self.board_file), RC_USAGE)
+        rel = load_archived_tests(rel, self.kdir)
         cr = _find(board, "crs", self.cr_id) if self.cr_id else None
         return board, rel, cr
 

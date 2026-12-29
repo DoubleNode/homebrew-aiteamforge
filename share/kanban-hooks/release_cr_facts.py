@@ -159,7 +159,7 @@ def testing_log_stages(release: Dict[str, Any], *, include_empty: bool = False) 
     ``include_empty``, every stage in ``stages``). Unknown stage names sort after the known ones."""
     if not isinstance(release, dict):
         raise FactSetError("release is %s, expected an object" % type(release).__name__)
-    tests = release.get("tests")
+    tests = fd.raw_tests(release)
     if tests is None:
         tests = []
     if not isinstance(tests, list):
@@ -189,7 +189,7 @@ def testing_log_attachments(release: Dict[str, Any], evidence_dir: str, *, tz: s
     record). Raises ``release_evidence.EvidenceError`` naming the row, the record and the file; returns
     ``[]`` for a release whose current rows carry no evidence."""
     import release_evidence as _ev  # noqa: PLC0415  (kanban-hooks sibling; heavy imports only when used)
-    by_id = {str(t.get("id")): t for t in (release.get("tests") or []) if isinstance(t, dict)}
+    by_id = {str(t.get("id")): t for t in (fd.raw_tests(release) or []) if isinstance(t, dict)}
     out: List[Dict[str, Any]] = []
     _lazy = None
     if callable(evidence_dir):  # lazy: an evidence-free release must not depend on the dir (or the id) being valid

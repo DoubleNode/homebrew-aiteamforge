@@ -64,6 +64,7 @@ import release_cr_stage as rcs  # noqa: E402
 import release_gate  # noqa: E402
 import release_rollback  # noqa: E402
 import release_schema  # noqa: E402
+import release_test_archive  # noqa: E402
 
 RC_OK, RC_FAILED, RC_USAGE, RC_REFUSED, RC_NEEDS_LEAD = 0, 1, 2, 3, 5
 
@@ -174,7 +175,7 @@ class GammaFailure:
         rel = rcs._find(board, "releases", self.rel_id)
         if rel is None:
             raise CrStageError("release %s not found on %s" % (self.rel_id, self.board_file), rcs.RC_USAGE)
-        return board, rel
+        return board, rcs.load_archived_tests(rel, self.kdir)
 
     def _ts(self) -> str:
         return rcs._iso(self.now())
@@ -236,7 +237,7 @@ class GammaFailure:
     @staticmethod
     def _latest(rel: Dict[str, Any], test: str, gamma_sha: str) -> Optional[Dict[str, Any]]:
         best = None
-        for t in rel.get("tests") or []:
+        for t in release_test_archive.inline_tests(rel) or []:
             if (isinstance(t, dict) and t.get("stage") == "GAMMA" and t.get("test") == test
                     and str(t.get("sha", "")).lower() == str(gamma_sha).lower() and not t.get("supersededBy")):
                 best = t   # tests[] is append-only, so the last one is the latest

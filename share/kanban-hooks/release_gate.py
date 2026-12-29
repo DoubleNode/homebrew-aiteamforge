@@ -72,6 +72,7 @@ whose data is absent is UNMET ("cannot verify"), never assumed satisfied.
 from datetime import datetime, timezone
 
 from release_schema import STAGES  # single source of truth (XACA-1346-003); re-exported here
+from release_test_archive import inline_tests  # XACA-2119: raises on archived records nobody loaded
 from release_schema import release_holds_version, release_status_label, stored_version_key  # XACA-1859
 from release_closeout import first_incomplete as _closeout_first_incomplete, binding_gap as _closeout_binding_gap, close_out_binding as _closeout_binding, _valid_sha  # pure stdlib (XACA-1353-004)
 
@@ -1165,7 +1166,7 @@ def _exit_conditions(release, cur, cr_on, ctx):
                 r.append("%s: empty expected test set fails the gate unless declared intentionally empty" % cur)
         else:
             wv = rec.get("waiver")
-            for _n, outcome, why in _grade(expected, release.get("tests"), sha, wv, cur):
+            for _n, outcome, why in _grade(expected, inline_tests(release), sha, wv, cur):
                 if outcome in ("missing", FAILED):
                     r.append("%s: %s" % (cur, why), _row_code(outcome, why),
                              {"stage": cur, "test": _n, "sha": sha})
@@ -1232,7 +1233,7 @@ def evaluate(release, target_stage, flow_config, *, cr_support_enabled, actor=No
                 reasons.append("PROD: %s; run `kb-release close-out %s` (kb-run resumes it)" % (_gap, release.get("id") or "<REL-ID>"),
                                CODE_CLOSEOUT_INCOMPLETE, {"releaseId": release.get("id")})
     rec = _stage_rec(release, cur)
-    status = derive_stage_status(dict(rec, sha=_graded_sha(release, cur)), release.get("tests"), rec.get("expected"), cur) \
+    status = derive_stage_status(dict(rec, sha=_graded_sha(release, cur)), inline_tests(release), rec.get("expected"), cur) \
         if cur in TEST_STAGES else None
     return {"allowed": not reasons.blocking(), "reasons": list(reasons), "reasonCodes": list(reasons.codes),
             "reasonData": list(reasons.data), "current": cur, "target": target_stage,

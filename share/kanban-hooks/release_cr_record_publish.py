@@ -233,6 +233,7 @@ def render_status(board: Dict[str, Any], release: Dict[str, Any], linked: List[D
     import release_cr_facts as rcf
     import release_profile_resolver as rpr
     import release_template_render as rtr
+    import release_test_archive
 
     resolved = rpr.resolve_profile(team, DOC, kanban_dir=cfg.parent)
     template = resolved.get("template")
@@ -258,7 +259,10 @@ def render_status(board: Dict[str, Any], release: Dict[str, Any], linked: List[D
             v["activity_log"] = rows_for(cr)  # our own rows (created/_VERB), not the adapter's
             return v
         crv = adapt(current) if current is not None else None
-        relr = rcf.release_record_for_facts(release, cr=current, platform_name=pname)
+        # XACA-2119: load archived test records (TestArchiveError is a ValueError: a reported failure below)
+        full = release_test_archive.hydrate(release, os.path.dirname(os.path.abspath(board_path)) if board_path
+                                            else cfg.parent)
+        relr = rcf.release_record_for_facts(full, cr=current, platform_name=pname)
         kwargs: Dict[str, Any] = {"platform_name": pname, "linked_crs": [adapt(c) for c in linked]}
         if tz:
             kwargs["tz"] = tz

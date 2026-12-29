@@ -33,9 +33,9 @@ import http.server
 import socketserver
 import contextlib
 import copy
+import errno
 import hashlib
 import hmac
-import io
 import ipaddress
 import json
 import mimetypes
@@ -239,6 +239,14 @@ try:
 except ImportError as e:  # pragma: no cover
     _release_branches = None
     print(f"[LCARS] Warning: release_branches unavailable, PLANNED->DEV branch cut fails closed: {e}")
+
+# Test records of shipped releases, moved out of the board (XACA-2119). Missing module = an archived release cannot
+# be graded or shown in full (fails closed), and nothing is archived.
+try:
+    import release_test_archive as _release_test_archive
+except ImportError as e:  # pragma: no cover
+    _release_test_archive = None
+    print(f"[LCARS] Warning: release_test_archive unavailable, archived test records cannot be read: {e}")
 
 # PROD close-out step-state (XACA-1353-001): pure logic; the close-out endpoint is the ONE writer of
 # release.closeOut. Missing module = the endpoint answers 500 (fail closed).
@@ -1879,6 +1887,13 @@ def _cut_inputs_fp(release, board):
                           sort_keys=True, default=str)
     except Exception:
         return None
+
+
+def _gate_git_kw(handler):
+    """XACA-2119: {run: ...} while handler._build_gate_context is running, so the git readers it calls share one
+    ls-remote; {} for every other caller."""
+    run = getattr(handler, "_gate_git_run", None)
+    return {} if run is None else {"run": run}
 
 
 class _CutNeeded(Exception):
@@ -3927,13 +3942,16 @@ def get_board_file(team: str) -> Path:
 # ---------------------------------------------------------------------------
 # XACA-1382: process-level parsed-board cache for READ-ONLY LCARS paths.
 #
-# A team board is ~10 MB (academy: 9.96 MB, ~0.14 s per json.load) and nearly
-# every GET re-parsed it. _cached_board() returns the parsed board without
-# re-parsing while the file is unchanged on disk.
+# A team board was ~10 MB when this was written; academy's is ~190 MB (0.5 s and
+# ~430 MB of objects per parse, XACA-2119) and nearly every GET re-parsed it.
+# _cached_board() returns the parsed board without re-parsing while the file is
+# unchanged on disk.
 # ---------------------------------------------------------------------------
 _BOARD_CACHE: dict = {}          # str(path) -> (stat signature, parsed board)
 _BOARD_CACHE_LOCK = threading.Lock()   # guards the dict ONLY, never held across a parse
 _BOARD_CACHE_STATS = {"hits": 0, "misses": 0, "uncached": 0}
+_BOARD_RELEASE_VIEWS: dict = {}  # str(path) -> (parsed board, its releases without test records), XACA-2119
+_BOARD_FLIGHTS: dict = {}        # str(path) -> _BoardFlight, the load now running for it (XACA-2119)
 # Per-thread write-transaction depth, set by LCARSHandler._board_write_transaction.
 _BOARD_TXN_STATE = threading.local()
 
@@ -3963,8 +3981,44 @@ def _board_stat_sig(path):
 _BOARD_CACHE_RACY_NS = 2_000_000_000
 
 
-def _board_digest(text):
-    return hashlib.blake2b(text.encode('utf-8'), digest_size=16).digest()
+_BOARD_DIGEST_CHUNK = 1 << 20    # characters
+
+
+def _board_digest(src):
+    """Digest of a board's text, given as a str or as a file open for reading. Piecewise, so hashing a
+    190 MB board never holds a second copy of it (XACA-2119)."""
+    n = _BOARD_DIGEST_CHUNK
+    chunks = ((src[i:i + n] for i in range(0, len(src), n)) if isinstance(src, str)
+              else iter(lambda: src.read(n), ''))
+    h = hashlib.blake2b(digest_size=16)
+    for chunk in chunks:
+        h.update(chunk.encode('utf-8'))
+    return h.digest()
+
+
+class _HeldText:
+    """Hands json.load a text we already hold. io.StringIO would copy it twice, once at 4 bytes per
+    character: over 1 GB of temporaries for a 190 MB board (XACA-2119)."""
+
+    def __init__(self, text):
+        self._text = text
+
+    def read(self):
+        return self._text
+
+
+class _BoardFlight:
+    """One load of one board, run by the thread that registered it in _BOARD_FLIGHTS."""
+
+    def __init__(self):
+        self._done = threading.Event()
+        self.ok, self.board = False, None
+
+    def finish(self):
+        self._done.set()
+
+    def wait(self):
+        self._done.wait()
 
 
 def _cached_board(path):
@@ -3992,20 +4046,57 @@ def _cached_board(path):
     (handle_resolve_calendar_conflict truncates + rewrites) is returned to the
     caller uncached instead of poisoning the cache. The global lock is never
     held during the parse, so a slow parse of one team's board never blocks
-    readers of another's; two threads may parse concurrently on a cold miss,
-    which is correct (each stores only a verified-current result).
+    readers of another's.
     One entry per path, replaced on change: memory is bounded by team count.
+
+    One load per path at a time (XACA-2119): a thread that finds another one
+    loading the same path waits for it instead of parsing a second copy. The
+    waiter is never given data older than the file was when it arrived:
+      - the load it found may have read the file before it arrived, so it does
+        NOT take that result; it goes round again and checks the file itself
+        (normally a cache hit);
+      - a load it finds on the second round started after it arrived, so that
+        result is as fresh as its own would be, and it takes it.
+    A failed load is never shared. Each waiter then tries for itself and gets
+    its own data or its own error. The loading thread takes no other lock and
+    always finishes its flight, so waiting on it cannot deadlock.
     """
     if getattr(_BOARD_TXN_STATE, "depth", 0) > 0:
         raise BoardCacheInWriteTransactionError(
             "_cached_board() called inside _board_write_transaction; "
             "read-modify-write paths must re-read the board raw (XACA-0890)")
     key = str(path)
+    waited = False
+    while True:
+        with _BOARD_CACHE_LOCK:
+            flight = _BOARD_FLIGHTS.get(key)
+            mine = flight is None
+            if mine:
+                flight = _BOARD_FLIGHTS[key] = _BoardFlight()
+        if mine:
+            try:
+                flight.board = _load_board_via_cache(path, key)
+                flight.ok = True
+                return flight.board
+            finally:
+                with _BOARD_CACHE_LOCK:
+                    del _BOARD_FLIGHTS[key]
+                flight.finish()
+        flight.wait()
+        if waited and flight.ok:
+            return flight.board
+        waited = True
+
+
+def _load_board_via_cache(path, key):
+    """The body of _cached_board(), which is its only caller: the write-transaction
+    guard and the one-load-at-a-time rule live there."""
     try:
         sig = _board_stat_sig(path)
     except OSError:
         with _BOARD_CACHE_LOCK:
             _BOARD_CACHE.pop(key, None)
+            _BOARD_RELEASE_VIEWS.pop(key, None)
         raise
     with _BOARD_CACHE_LOCK:
         entry = _BOARD_CACHE.get(key)
@@ -4025,7 +4116,7 @@ def _cached_board(path):
         # and the check could be shed unverified (PR #1035 review).
         aged = time.time_ns() - sig[0] >= _BOARD_CACHE_RACY_NS
         with open(path, 'r', encoding='utf-8', newline='') as f:
-            if _board_digest(f.read()) == digest:
+            if _board_digest(f) == digest:
                 # Verified with the window already closed: shed the digest so
                 # later hits go back to stat-only instead of re-hashing.
                 with _BOARD_CACHE_LOCK:
@@ -4033,7 +4124,12 @@ def _cached_board(path):
                     if aged and _BOARD_CACHE.get(key) is entry:
                         _BOARD_CACHE[key] = (sig, entry[1], None)
                 return entry[1]
+    # The entry is out of date: let go of it BEFORE building its replacement, or
+    # both boards are in memory at the peak (XACA-2119).
+    entry = None
     with _BOARD_CACHE_LOCK:
+        _BOARD_CACHE.pop(key, None)
+        _BOARD_RELEASE_VIEWS.pop(key, None)   # it holds the old board too
         _BOARD_CACHE_STATS["misses"] += 1
     # Racy is judged when the read STARTS (git's racy rule, as for "aged"
     # above): a slow parse must not age a fresh file out of the window.
@@ -4043,7 +4139,8 @@ def _cached_board(path):
     with open(path, 'r', encoding='utf-8', newline='') as f:
         size_at_open = os.fstat(f.fileno()).st_size
         text = f.read()
-    data = json.load(io.StringIO(text))
+    bytes_read = len(text.encode('utf-8'))   # before the parse: this copy must not sit on top of its peak
+    data = json.load(_HeldText(text))
     try:
         sig_after = _board_stat_sig(path)
     except OSError:
@@ -4058,7 +4155,7 @@ def _cached_board(path):
     # versions ends at the LATER version's EOF, so its length is the later
     # size, not the size the file had before the read began. (A same-size
     # tear is never re-served either: its racy digest matches no real file.)
-    whole = len(text.encode('utf-8')) == size_at_open
+    whole = bytes_read == size_at_open
     if sig_after == sig:
         if whole:
             with _BOARD_CACHE_LOCK:
@@ -4070,12 +4167,155 @@ def _cached_board(path):
     return data
 
 
+def _release_without_tests(release):
+    """A shallow copy of a release for display: `testTotals` instead of its test records (or the pointer to them).
+    Records nobody can account for are `unavailable`, never zero."""
+    if _release_test_archive is None:   # nothing can count here: inline records go out as they are, the page counts them
+        if release.get('testsArchive') is None:
+            return release
+        view = {k: v for k, v in release.items() if k not in ('tests', 'testsArchive')}
+        view['testTotals'] = {"recorded": False, "rows": [], "overall": None, "invalid": 0, "unavailable": True}
+        return view
+    view = {k: v for k, v in release.items() if k not in ('tests', _release_test_archive.KEY)}
+    try:
+        view['testTotals'] = _release_test_archive.release_totals(release)
+    except _release_test_archive.TestArchiveError as e:
+        print(f"[LCARS] WARNING: {e}")
+        view['testTotals'] = dict(_release_test_archive.totals(None), unavailable=True)
+    return view
+
+
+def _releases_without_tests(path, board):
+    """The releases of `board` (from _cached_board(path)) as _release_without_tests copies. Computed once per cached
+    board: counting 320,000 records on every request is what this avoids (XACA-2119). SHARED and READ-ONLY, like the
+    board. The entry is dropped together with the cached board, so it never keeps an old one in memory."""
+    releases = board.get('releases', [])
+    if not isinstance(releases, list):
+        return releases
+    key = str(path)
+    with _BOARD_CACHE_LOCK:
+        known = _BOARD_RELEASE_VIEWS.get(key)
+    if known is not None and known[0] is board:
+        return known[1]
+    views = [_release_without_tests(r) if isinstance(r, dict) else r for r in releases]
+    with _BOARD_CACHE_LOCK:
+        entry = _BOARD_CACHE.get(key)
+        if entry is not None and entry[1] is board:
+            _BOARD_RELEASE_VIEWS[key] = (board, views)
+    return views
+
+
 def _board_cache_clear():
     """Drop every cached board and zero the counters (tests / diagnostics)."""
     with _BOARD_CACHE_LOCK:
         _BOARD_CACHE.clear()
+        _BOARD_RELEASE_VIEWS.clear()
         for k in _BOARD_CACHE_STATS:
             _BOARD_CACHE_STATS[k] = 0
+
+
+# ---------------------------------------------------------------------------
+# XACA-2119-002: which ids have a plan or retrospective document, per kanban
+# directory. Backs GET /api/kanban/plan-index, which replaced one glob pair per
+# backlog card (~13 CPU-seconds per render of a 2,150-item board).
+# ---------------------------------------------------------------------------
+_PLAN_INDEX_CACHE: dict = {}     # str(dir) -> (signature or None, scan start, index)
+_PLAN_INDEX_LOCKS: dict = {}     # str(dir) -> lock held across one listing
+_PLAN_INDEX_GUARD = threading.Lock()   # guards the two dicts and stats, never held across I/O
+_PLAN_INDEX_STATS = {"hits": 0, "scans": 0}
+# Same rule as _BOARD_CACHE_RACY_NS: a coarse clock can give two changes the
+# same directory timestamp, so a listing taken this soon after the last change
+# is never trusted by signature alone. Relisting costs a few ms.
+_PLAN_INDEX_RACY_NS = 2_000_000_000
+
+
+def _plan_dir_sig(path):
+    """Changes whenever an entry is added, removed or renamed, by any process.
+    ctime is included because mtime can be set back (rsync -a, cp -p)."""
+    st = os.stat(path)
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
+
+
+def _scan_plan_dir(path):
+    return os.listdir(path)
+
+
+def _index_plan_docs(names):
+    """{PREFIX: {item id: [has plan, has retrospective]}} for file names.
+
+    Matches serve_plan_exists: a document of <id> is `<id>_*.md` or `<id>-*.md`,
+    and is a retrospective if it ends in _RETROSPECTIVE.md or -RETROSPECTIVE.md
+    (any case). Ids contain dashes, so one file can belong to several ids
+    (REL-2026-Q1-001_x.md also matches REL-2026-Q1). Ids never contain an
+    underscore, so everything after the first one is title text.
+    """
+    index: dict = {}
+    for name in names:
+        if not name.endswith('.md'):
+            continue
+        is_retro = name.upper().endswith(('_RETROSPECTIVE.MD', '-RETROSPECTIVE.MD'))
+        parts = name[:-len('.md')].split('_', 1)
+        ends = [i for i, ch in enumerate(parts[0]) if ch == '-']
+        if len(parts) == 2:
+            ends.append(len(parts[0]))
+        for end in ends:
+            item_id = name[:end]
+            if '-' in item_id:
+                prefix = item_id.split('-')[0].upper()
+                flags = index.setdefault(prefix, {}).setdefault(item_id, [False, False])
+                flags[is_retro] = True
+    return index
+
+
+def _plan_index_lock(key):
+    with _PLAN_INDEX_GUARD:
+        return _PLAN_INDEX_LOCKS.setdefault(key, threading.Lock())
+
+
+def _plan_doc_index(path):
+    """Return _index_plan_docs() for a directory, listing it only if it changed.
+
+    The result is SHARED between request threads: read-only. A missing or
+    unreadable directory is an empty index, as for serve_plan_exists.
+
+    One listing per directory runs at a time. A request that waited for it may
+    use a listing that STARTED after the request arrived (it shows everything
+    the request could expect to see), so a burst costs at most two listings
+    even while the directory is too recently changed to trust its signature.
+    """
+    key = str(path)
+    arrived = time.monotonic_ns()
+    with _plan_index_lock(key):
+        with _PLAN_INDEX_GUARD:
+            entry = _PLAN_INDEX_CACHE.get(key)
+        try:
+            # Taken BEFORE the listing: a change during it alters the signature.
+            sig = _plan_dir_sig(path)
+            if entry is not None and (entry[1] > arrived or entry[0] == sig):
+                with _PLAN_INDEX_GUARD:
+                    _PLAN_INDEX_STATS["hits"] += 1
+                return entry[2]
+            racy = time.time_ns() - max(sig[0], sig[1]) < _PLAN_INDEX_RACY_NS
+            started = time.monotonic_ns()
+            index = _index_plan_docs(_scan_plan_dir(path))
+        except OSError as e:
+            with _PLAN_INDEX_GUARD:
+                _PLAN_INDEX_CACHE.pop(key, None)
+            if not isinstance(e, FileNotFoundError):
+                print(f"[LCARS] WARNING: could not list plan documents in {path}: {e}")
+            return {}
+        with _PLAN_INDEX_GUARD:
+            _PLAN_INDEX_CACHE[key] = (None if racy else sig, started, index)
+            _PLAN_INDEX_STATS["scans"] += 1
+        return index
+
+
+def _plan_index_cache_clear():
+    """Drop every cached listing and zero the counters (tests / diagnostics)."""
+    with _PLAN_INDEX_GUARD:
+        _PLAN_INDEX_CACHE.clear()
+        for k in _PLAN_INDEX_STATS:
+            _PLAN_INDEX_STATS[k] = 0
 
 
 def _run_reconcile_helper(team: str, board_file: Path, timeout: float = 20) -> list:
@@ -8313,7 +8553,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
     }
 
     @contextlib.contextmanager
-    def _board_write_transaction(self, team=None):
+    def _board_write_transaction(self, team=None, _preview=False):
         """XACA-0890 review-gate fix: hold ONE continuous exclusive fcntl
         lock across an entire load -> caller-mutation -> save span on
         board_file, for the paired helpers below (_load_releases_config /
@@ -8395,7 +8635,15 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         cross-process callers like kb-* and the 4 background job threads
         that an in-process-only RLock cannot see) — mixing lock types on
         one file would give zero mutual exclusion between them.
+
+        _preview=True (XACA-2119): the caller runs the same code for a dry run
+        and WRITES NOTHING. There is no read-modify-write to protect, so no
+        lock is taken and nobody queues behind the preview's network calls.
+        Such a caller reads the board before entering, never inside.
         """
+        if _preview:
+            yield
+            return
         board_file = self._get_board_file(team)
         lock_file = board_file.with_suffix('.json.lock')
 
@@ -8448,8 +8696,14 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             _BOARD_TXN_STATE.depth -= 1
 
-    def _load_releases_config(self, team=None, _lock_held=False, _read_only=False):
+    def _load_releases_config(self, team=None, _lock_held=False, _read_only=False, _board=None, _full_release=None):
         """Load releases from kanban board file.
+
+        _board (XACA-2119, with _lock_held=True): a board the caller has already
+        parsed; derive from it instead of parsing the file a second time. The
+        result SHARES the board's objects, so with a board from _cached_board()
+        it is read-only (a dry run); mutate it only if the caller read the board
+        raw under the exclusive lock.
 
         _lock_held=True (XACA-0890 review-gate fix): the caller already holds
         board_file's exclusive lock via `with self._board_write_transaction(team):`
@@ -8468,6 +8722,13 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         progress/team onto release dicts) without polluting the shared cache.
         Mutually exclusive with _lock_held, and never valid for a caller that
         goes on to save (XACA-0890: RMW re-reads raw under the exclusive lock).
+        Its releases carry `testTotals` and NOT their test records (XACA-2119: 131 of
+        190 MB, copied and dropped on every request).
+
+        _full_release=<id> (with _read_only): that one release keeps its records,
+        loaded from release-tests/ when archived. The `tests` list itself is shared
+        with the cache: read it, never change it. Raises TestArchiveError if they
+        cannot be loaded.
         """
         import fcntl
         if _read_only and _lock_held:
@@ -8486,6 +8747,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         def _read():
             if _read_only:
                 data = _cached_board(board_file)
+            elif _board is not None:
+                data = _board
             else:
                 with open(board_file, 'r') as f:
                     data = json.load(f)
@@ -8536,7 +8799,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             result = {
                 "version": "1.0",
                 "team": data.get('team', LCARS_TEAM),
-                "releases": data.get('releases', []),
+                "releases": (_releases_without_tests(board_file, data) if _read_only
+                             else data.get('releases', [])),
                 "nextId": data.get('nextReleaseId', 1),
                 # Flatten config for backward compatibility
                 "defaultEnvironments": default_environments,
@@ -8550,7 +8814,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             }
             if _read_only:
                 # Detach from the shared cached board (see docstring).
-                return copy.deepcopy(result)
+                result = copy.deepcopy(result)
+                if _full_release is not None:
+                    self._restore_full_release(result, data, _full_release, board_file.parent)
+                return result
             return result
 
         if _lock_held or _read_only:
@@ -8563,6 +8830,43 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 return _read()
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    def _with_release_tests(self, release, kanban_dir=None):
+        """`release` with its test records inline (XACA-2119): itself when they are, else a COPY with the archived
+        records loaded. Raises when they cannot be: an archived release is never read as one without tests."""
+        if _release_test_archive is None:
+            if release.get('testsArchive') is not None:
+                raise RuntimeError("release_test_archive module unavailable; cannot load archived test records")
+            return release
+        if not _release_test_archive.is_archived(release):
+            return release
+        return _release_test_archive.hydrate(release, kanban_dir or self._get_board_file().parent)
+
+    def _load_release_tests(self, release):
+        """_with_release_tests in place, for a handler that holds the board lock and then grades, appends to and SAVES
+        this release of its own raw board read: the records go back inline and the pointer is gone."""
+        full = self._with_release_tests(release)
+        if full is not release:
+            release.clear()
+            release.update(full)
+
+    def _archive_shipped_tests(self, release):
+        """XACA-2119: move the records of a release that has just shipped out of the board (caller holds the board
+        lock and saves next). A failure leaves them inline and is only logged: it must never cost the promotion."""
+        try:
+            _release_test_archive.archive(release, self._get_board_file().parent)
+        except Exception as e:  # noqa: BLE001 - see docstring; archive() changes `release` only when it succeeds
+            print(f"[LCARS] WARNING: test records of {release.get('id')} stay on the board: {e}")
+
+    def _restore_full_release(self, result, board, release_id, kanban_dir):
+        """Give one release of a _read_only `result` its records back (see _load_releases_config)"""
+        shown, stored = self._find_release_by_id(result, release_id), self._find_release_by_id(board, release_id)
+        if shown is None:
+            return
+        full = self._with_release_tests(stored, kanban_dir)
+        ordered = {k: (full[k] if k == 'tests' else shown[k]) for k in full}
+        shown.clear()
+        shown.update(ordered)
 
     def _save_releases_config(self, data, team=None, _lock_held=False):
         """Save releases to kanban board file.
@@ -9508,6 +9812,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 # bookkeeping record, not a release anyone stages or promotes: never rendered as a release card.
                 if isinstance(release, dict) and release.get('kind') == 'batch':
                     continue
+                if 'testTotals' not in release:   # from releases-archive/
+                    release = _release_without_tests(release)
                 release['progress'] = self._calculate_release_progress(
                     release['id'], board_status_by_team=board_status_by_team)
                 # XACA-1375: derived (never persisted): CR support is off but the release sits at CR.
@@ -9536,10 +9842,16 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_error(500, f"Error loading releases: {e}")
 
-    def serve_release_detail(self, release_id):
-        """GET /api/releases/<id> - Get release details"""
+    def serve_release_detail(self, release_id, query_string=''):
+        """GET /api/releases/<id> - Get release details, with every test record.
+
+        ?tests=totals (XACA-2119): `testTotals` instead of the records, as in the release list. No records file is
+        read, so a missing or damaged one cannot fail a client that has no use for the records.
+        """
         try:
-            data = self._load_releases_config(_read_only=True)  # XACA-1382
+            totals_only = parse_qs(query_string).get('tests') == ['totals']
+            data = self._load_releases_config(   # XACA-1382
+                _read_only=True, _full_release=None if totals_only else release_id)
             release = self._find_release_by_id(data, release_id)
 
             # XACA-0056: If not found in active releases, check archived releases
@@ -9547,7 +9859,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 archived_releases = self._load_archived_releases()
                 for archived in archived_releases:
                     if archived.get('id') == release_id:
-                        release = archived
+                        release = (_release_without_tests(archived) if totals_only
+                                   else self._with_release_tests(archived))
                         break
 
             if not release:
@@ -10404,7 +10717,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
 
     # Fields the generic PUT /api/releases/<id> must never accept: each has ONE
     # sanctioned, gated writer.
-    _RELEASE_STAGE_STATE_FIELDS = ('environment', 'stage', 'stages', 'stageSha', 'tests', 'pendingSha',
+    _RELEASE_STAGE_STATE_FIELDS = ('environment', 'stage', 'stages', 'stageSha', 'tests', 'testsArchive', 'pendingSha',
                                    'waiverHistory', 'closeOut', 'closeOutHistory')
     _RELEASE_GATE_MODES = ('enforce', 'report')
     # Cap for the bulk release-state POSTs (/stages/<S>/tests, /new-sha), enforced from Content-Length
@@ -10450,6 +10763,12 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         exclusive flock is already held by this thread; taking it again would deadlock)."""
         with open(self._get_board_file(team), 'r') as f:
             return json.load(f)
+
+    def _promote_preview_board(self):
+        """XACA-2119: the board a dry-run promote evaluates, or None when there is no board file. Shared and
+        READ-ONLY. Re-parsed only if the file changed, so a dry run is never behind the file on disk."""
+        board_file = self._get_board_file(None)
+        return _cached_board(board_file) if board_file.exists() else None
 
     @staticmethod
     def _reasons_error(reasons):
@@ -10527,6 +10846,26 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         return (_release_gate.CODE_NOT_IN_LEADS if cls._leads_configured(release_config)
                 else _release_gate.CODE_LEADS_NOT_CONFIGURED)
 
+    def _gate_remote_refs(self, release, board_raw):
+        """XACA-2119: every remote ref the gate context for `release` can ask about, so ONE `git ls-remote` (a
+        0.8-0.95 s network call) answers all of them. A ref missing here is not an error, it only costs a second
+        call. An unusable name is left out: the reader that needs it refuses it as before."""
+        rb = _release_branches
+        refs = ["refs/heads/%s" % b.strip() for b in [release.get('branch')]
+                if isinstance(b, str) and rb.is_safe_ref(b.strip())]
+        try:
+            refs.append("refs/heads/%s" % rb.effective_branches((board_raw or {}).get('releaseConfig'))['production'])
+        except ValueError:
+            pass
+        if self._closeout_delete_done(release):
+            try:
+                tag = "v" + rb.release_version(release)
+            except ValueError:
+                tag = ""
+            if rb.is_safe_ref(tag):
+                refs += ["refs/tags/" + tag, "refs/tags/%s^{}" % tag]
+        return refs
+
     def _release_repo_root(self, team):
         """Team's git work-tree root (XACA-1477: same resolution as the branch cut), else None."""
         return _resolve_team_repo_root(team)
@@ -10539,7 +10878,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         root = self._release_repo_root(team)
         if root is None:
             return None
-        return _release_branches.branch_tip(root, release.get('branch'))
+        return _release_branches.branch_tip(root, release.get('branch'), **_gate_git_kw(self))
 
     @staticmethod
     def _closeout_delete_done(release):
@@ -10560,7 +10899,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             tag = "v" + _release_branches.release_version(release)
         except ValueError:
             return None
-        return _release_branches.remote_tag_sha(root, tag)
+        return _release_branches.remote_tag_sha(root, tag, **_gate_git_kw(self))
 
     def _dev_sha_reachable(self, release, team):
         """XACA-1446-011: True/False/None, is stageSha.DEV an ancestor of (or equal to) the release branch's REMOTE
@@ -10569,7 +10908,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         sha = _release_gate.graded_sha(release, 'DEV')
         if root is None or not isinstance(sha, str):
             return None
-        return _release_branches.sha_reachable_from_tip(root, release.get('branch'), sha)
+        return _release_branches.sha_reachable_from_tip(root, release.get('branch'), sha, **_gate_git_kw(self))
 
     def _production_in_build(self, release, team, board_raw, flow=None):
         """XACA-1705: the `production_in_build` gate fact. True/False/None: does the close-out-bound stage S's build
@@ -10599,7 +10938,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         root = self._release_repo_root(team)
         if root is None or not isinstance(sha, str):
             return None
-        return _release_branches.production_contained_in(root, cfg['production'], sha)
+        return _release_branches.production_contained_in(root, cfg['production'], sha, **_gate_git_kw(self))
 
     def _version_source_fact(self, release, team, board_raw, flow=None):
         """XACA-1736: the `version_source` gate fact (release_version_source.version_source_fact): does the team's
@@ -10645,7 +10984,18 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             release, rcfg, lookup=self._prod_tag_lookup, repo_root=self._release_repo_root(team))
 
     def _build_gate_context(self, release, release_id, board_raw, data, team, deploy_confirmed):
-        """Read-only evaluate() context. Nothing here is invented: an item that records no
+        """Read-only evaluate() context, with every remote ref it needs read in one network call (XACA-2119).
+        The answer lives for this one build only. A keep-alive connection reuses this handler object, so it is
+        dropped here and never reaches a later request."""
+        if _release_branches is not None:
+            self._gate_git_run = _release_branches.ls_remote_once(self._gate_remote_refs(release, board_raw))
+        try:
+            return self._gate_context_facts(release, release_id, board_raw, data, team, deploy_confirmed)
+        finally:
+            self._gate_git_run = None
+
+    def _gate_context_facts(self, release, release_id, board_raw, data, team, deploy_confirmed):
+        """The body of _build_gate_context(). Nothing here is invented: an item that records no
         prMerged passes prMerged=None and the gate refuses it (fails closed by design)."""
         items = []
         for it in board_raw.get('backlog') or []:
@@ -10990,6 +11340,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         before PROD) is NOT ready for close-out. THE promote evaluator, asked about PROD: the same dry-run
         `kb-release close-out` makes before a fresh start, so "S has passed" has one definition. Empty = ready."""
         cr_on = self._crsupport_enabled(board_raw)
+        release = self._with_release_tests(release)
         # deploy_confirmed=True: with GAMMA disabled PROD is the deploy-confirm stage, and "S has passed" must not depend
         # on the lead's confirmation (that is asked, and enforced, at the final PROD promote itself, XACA-1446)
         ctx = self._build_gate_context(release, release_id, board_raw, data, LCARS_TEAM, True)
@@ -11182,7 +11533,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         PLANNED->DEV promote whose branch cut failed (XACA-1738: a missing branch is not a verdict).
         dryRun=true (the LCARS modal preview) runs the SAME evaluation and answers 200
         {allowed, dryRun, mode, from, to, next, reasons, error}: no write, no manifest mirror,
-        no activity-log entry; `allowed` is what the real call would do.
+        no activity-log entry; `allowed` is what the real call would do. It takes no board lock
+        (XACA-2119), so where "locked" is said below, a dry run evaluates the board as it is on disk.
 
         XACA-1435 two phases, so the branch cut's network git never holds the board lock:
           Phase A (NO lock): the first locked pass evaluates the whole promote (read-only) and, if a
@@ -11278,8 +11630,17 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             # _CutNeeded is control flow, not an exit: the second attempt inherits the stamps via precut.
             refresh_owed = bool(persisted_stamped)
             feed_stamped = []
-            with self._board_write_transaction():
-                data = self._load_releases_config(_lock_held=True)
+            # XACA-2119: a dry run writes nothing, so it takes no lock and evaluates the shared, read-only board
+            # (never mutate `data`, `release` or `board_raw` outside `if proceed and not dry_run`). A real promote
+            # re-reads the board raw under the exclusive lock and decides on that (XACA-0890). Either way the board
+            # is parsed at most once here, and `data` shares its objects.
+            preview_board = self._promote_preview_board() if dry_run else None
+            with self._board_write_transaction(_preview=dry_run):
+                try:
+                    board_raw = preview_board if dry_run else self._read_board_raw_locked()
+                except FileNotFoundError:
+                    board_raw = None   # no board: no releases either, so the 404 below
+                data = self._load_releases_config(_lock_held=True, _board=board_raw)
                 release = self._find_release_by_id(data, release_id)
                 if not release:
                     raise _DeferredResponse.json({"error": "Release not found: %s" % release_id}, 404)
@@ -11288,7 +11649,6 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     raise _DeferredResponse.json({"error": "%s is a batch release; a batch is never promoted "
                                                   "and is not shown in the release list. Close it from a terminal: "
                                                   "kb-release handoff %s" % (release_id, release_id)}, 400)
-                board_raw = self._read_board_raw_locked()
                 rcfg = self._release_cfg(board_raw)
                 mode, gate_warning = self._gate_mode(rcfg)
                 # XACA-1375-004: the CR-config warning rides the same `configWarning` channel; it is
@@ -11314,6 +11674,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     if dry_run:
                         noop_payload["dryRun"] = True
                     raise _DeferredResponse.json(noop_payload, 200)
+                if dry_run:
+                    release = self._with_release_tests(release)   # a copy: `data` is the shared board
+                else:
+                    self._load_release_tests(release)
                 cr_on = self._crsupport_enabled(board_raw)
                 flow = data.get('flowConfig') or {}
                 is_lead, lead_reason = self._actor_is_lead(actor, rcfg)
@@ -11412,7 +11776,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                         reasons.append("PLANNED->DEV: gate refused after the branch was cut%s" % _left)
                 if proceed and cur == 'PLANNED' and eff_target == 'DEV' and not release.get('branch'):
                     if precut is None:  # XACA-1435 phase A: release the lock, cut, then re-evaluate everything
-                        raise _CutNeeded(copy.deepcopy(release), copy.deepcopy(board_raw), (cur, eff_target),
+                        # not copied (XACA-2119): the cut treats both as read-only, the caller copies the release,
+                        # and this attempt's parse belongs to nobody else (or is the shared read-only board)
+                        raise _CutNeeded(release, board_raw, (cur, eff_target),
                                          _cut_inputs_fp(release, board_raw), body, persisted_stamped)
                     cut = precut["cut"]
                     if precut["err"]:
@@ -11493,6 +11859,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     if cut:  # same locked write as the stage change
                         release['branch'] = cut['branch']
                         release['branchBaseSha'] = cut['branchBaseSha']
+                    if _closes_out:
+                        self._archive_shipped_tests(release)
                     if not self._save_releases_config(data, _lock_held=True):
                         raise _DeferredResponse.json({"error": "board write failed"}, 500)
                     written = True
@@ -11648,6 +12016,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     co_archived = True
             if not reasons:
                 now = self._get_timestamp()
+                self._load_release_tests(release)
                 self._apply_stage_move(release, data, cur, to, now, 'regress', cr_on)
                 pend_err, applied_sha = self._apply_pending_sha(
                     release, data, to, flow, cr_on, now,
@@ -11782,6 +12151,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     payload = dict(reasons.payload(), error=self._reasons_error(reasons))
                 else:
                     prior = srec_ro.get('waiver')
+                    self._load_release_tests(release)
                     if release.get('stages') is not stages:  # was absent/malformed: replace, never clobber a dict
                         release['stages'] = stages
                     srec = stages.get(stage)
@@ -11973,6 +12343,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                         {"error": "expected set required for this SHA: stages.%s.expectedSha is %s but the graded "
                                   "sha is %s; send 'expected' with (or before) the records"
                                   % (stage, have or "<none>", graded)}, 409)
+                self._load_release_tests(release)
                 existing = release.get('tests') if isinstance(release.get('tests'), list) else []
                 top = 0
                 for t in existing:
@@ -12114,6 +12485,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 flow = data.get('flowConfig') or {}
                 order = _release_gate.enabled_stages(flow, cr_support_enabled=cr_on)
                 now = self._get_timestamp()
+                self._load_release_tests(release)
                 if reverted:
                     # Spec 13.2 "Branch moved": the lead may REVERT the change. HEAD is back on the graded
                     # SHA, so the recorded pendingSha is moot; leaving it would keep the gate refusing
@@ -17559,6 +17931,78 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 "itemId": item_id,
                 "error": str(e)
             }, status=500)
+
+    def _cr_item_ids(self, team):
+        """Ids on a team's board linked to a CR, by serve_plan_exists's rules:
+        none unless crSupport is enabled, and the first item with an id wins."""
+        board_file = get_board_file(team)
+        if not board_file.exists():
+            return set()
+        board_data = _cached_board(board_file)  # XACA-1382-003: read-only
+        if not board_data.get('teamConfig', {}).get('crSupport', {}).get('enabled', False):
+            return set()
+        linked = {}
+        for item in board_data.get('backlog', []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                legacy = (item.get('cr_id') or '').strip()
+                current = ((item.get('crAssignment') or {}).get('crId') or '').strip()
+                has_cr = bool(legacy or current)
+            except AttributeError as err:  # one malformed item must not cost the team its other flags
+                print(f"[LCARS] WARNING: could not determine crExists for {item.get('id')}: {err}")
+                has_cr = False
+            item_id = item.get('id')
+            if isinstance(item_id, str):   # any other id names no card, and must not cost the other items theirs
+                linked.setdefault(item_id, has_cr)
+        return {item_id for item_id, has_cr in linked.items() if item_id and has_cr}
+
+    def serve_plan_index(self, query_string=''):
+        """GET /api/kanban/plan-index?prefixes=XACA,EPIC,REL
+
+        serve_plan_exists for every id with one of the given prefixes (the part
+        before the first dash), in one response (XACA-2119-002):
+            {"items": {"XACA-0045": {"exists": true, "retroExists": true}, ...}}
+        Only true flags are sent; an id that is absent has none of them.
+
+        `prefixes` is required so that a request parses only the boards the
+        caller is showing; a large board costs hundreds of MB to load.
+        """
+        try:
+            raw = parse_qs(query_string).get('prefixes', [''])[0]
+            prefixes = {p.strip().upper() for p in raw.split(',')} - {''}
+            if not prefixes:
+                self._send_json_response(
+                    {"items": {}, "error": "Missing required parameter: prefixes"}, status=400)
+                return
+
+            items = {}
+            cr_ids = {}  # team -> ids, so prefixes sharing a team read its board once
+            for prefix in sorted(prefixes):
+                # Both helpers only look at the prefix; the dash makes it id-shaped.
+                docs = _plan_doc_index(self._get_plan_doc_path_for_item(prefix + '-'))
+                for item_id, (plan, retro) in docs.get(prefix, {}).items():
+                    items[item_id] = {k: True for k, on in
+                                      (("exists", plan), ("retroExists", retro)) if on}
+
+                team = self._extract_team_from_item_id(prefix + '-')
+                if not team:
+                    continue
+                if team not in cr_ids:
+                    try:
+                        cr_ids[team] = self._cr_item_ids(team)
+                    except Exception as cr_err:
+                        print(f"[LCARS] WARNING: could not determine crExists for team {team}: {cr_err}")
+                        cr_ids[team] = set()
+                for item_id in cr_ids[team]:
+                    if '-' in item_id and item_id.split('-')[0].upper() == prefix:
+                        items.setdefault(item_id, {})["crExists"] = True
+
+            self._send_json_response({"items": items})
+
+        except Exception as e:
+            print(f"[LCARS] ERROR building plan index: {e}")
+            self._send_json_response({"items": {}, "error": str(e)}, status=500)
 
     def serve_plan_content(self, item_id):
         """GET /api/kanban/<item-id>/plan-content - Read and return plan document content"""
@@ -23773,7 +24217,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             self.serve_release_progress(release_id)
         elif path.startswith('/api/releases/'):
             release_id = path.replace('/api/releases/', '')
-            self.serve_release_detail(release_id)
+            self.serve_release_detail(release_id, parsed.query)
         # Epic API endpoints
         elif path == '/api/epics':
             self.serve_epics_list(parsed.query)
@@ -23807,6 +24251,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             item_id = path.replace('/api/kanban/', '').replace('/activity', '')
             self.serve_activity_log(item_id, parsed.query)
         # Kanban plan document API
+        elif path == '/api/kanban/plan-index':
+            self.serve_plan_index(parsed.query)
         elif path.startswith('/api/kanban/') and path.endswith('/plan-exists'):
             item_id = path.replace('/api/kanban/', '').replace('/plan-exists', '')
             self.serve_plan_exists(item_id)
@@ -24873,7 +25319,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 # copy (O(top-level keys), not O(10 MB)) detaches those writes
                 # from the shared cached board. Nested structures stay shared
                 # and are only serialized.
-                data = dict(_cached_board(board_file))
+                board = _cached_board(board_file)
+                data = dict(board)
+                if 'releases' in data:   # totals, not test records (XACA-2119)
+                    data['releases'] = _releases_without_tests(board_file, board)
 
                 # XACA-2016: a themed board (kb-theme wrote `theme`) that lacks
                 # subtitle / location / ship takes them from its pack.json, so
@@ -29168,6 +29617,8 @@ def validate_lcars_team_or_die() -> None:
 #             can be determined. If it cannot, the server still starts   #
 #             — on loopback ONLY. That is failing CLOSED: the fallback   #
 #             is strictly more restrictive, never all-interfaces.        #
+#             Same if the address is known but not assigned here         #
+#             (Tailscale stopped): loopback now, that address later.     #
 #   loopback  127.0.0.1 only. No cross-machine access at all.            #
 #   tailscale Same address set as `auto`, but REFUSES to start when the  #
 #             Tailscale address cannot be determined. Use this when      #
@@ -29608,6 +30059,65 @@ def resolve_bind_addresses_or_die():
     return hosts
 
 
+# XACA-2119: how often a degraded auto-mode server retries its tailnet address.
+_LCARS_TAILNET_REBIND_INTERVAL_SEC = 30.0
+
+
+def _lcars_may_serve_without(host, exc):
+    """True if failing to bind `host` may degrade to loopback instead of exiting.
+
+    Only for mode=auto, only for the resolved tailnet address, and only when
+    this machine does not hold that address. `tailscale ip -4` keeps reporting
+    the node's address (rc 0) after Tailscale is stopped, so a successful
+    lookup does not prove the address can be bound. EADDRINUSE is a real
+    conflict and stays fatal, as does everything in mode=tailscale.
+    """
+    return (
+        exc.errno == errno.EADDRNOTAVAIL
+        and _LCARS_BIND_STATUS["mode"] == "auto"
+        and host == _LCARS_BIND_STATUS["tailscale_ip"]
+    )
+
+
+def _lcars_rebind_tailnet_when_assigned(host, port, source, servers, lock, stop):
+    """Daemon thread: bind `host` once this machine holds it, then serve on it.
+
+    Without this, a server started before Tailscale (every reboot) would stay
+    loopback-only until somebody restarted it: lcars-health probes localhost,
+    so it reads as healthy. Retries exactly the address already resolved; it
+    never looks up another one, so it cannot widen the bind.
+    """
+    while not stop.wait(_LCARS_TAILNET_REBIND_INTERVAL_SEC):
+        try:
+            srv = LCARSServer((host, port), LCARSHandler)
+        except OSError as exc:
+            if exc.errno == errno.EADDRNOTAVAIL:
+                continue
+            print(
+                f"[LCARS][bind] WARNING: {host}:{port} is assigned now but could "
+                f"not be bound ({exc}); giving up. Still serving on "
+                f"{_LCARS_LOOPBACK_HOST} only; restart LCARS once that is fixed.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        with lock:
+            if stop.is_set():
+                srv.server_close()
+                return
+            servers.append(srv)
+        hosts = [_LCARS_LOOPBACK_HOST, host]
+        _lcars_record_bind_status("auto", hosts, tailscale_ip=host, source=source)
+        print(
+            f"[LCARS][bind] posture: mode=auto listening={','.join(hosts)} "
+            f"(tailscale-ip {source}, bound after startup)",
+            file=sys.stderr,
+            flush=True,
+        )
+        srv.serve_forever()
+        return
+
+
 def _lcars_serve_forever_on(bind_hosts, port):
     """Listen on every address in `bind_hosts` and serve until interrupted.
 
@@ -29621,6 +30131,9 @@ def _lcars_serve_forever_on(bind_hosts, port):
     loopback, silently missing the tailnet listener — is the kind of state
     that gets diagnosed as "the dashboard is broken on the other Mac" three
     days later, so it exits instead.
+
+    XACA-2119: one exception, see _lcars_may_serve_without(). It is announced,
+    recorded as degraded on /api/status, and repaired by a background retry.
     """
     if not bind_hosts:
         # XACA-0397-016: unreachable from today's sole caller — main() always
@@ -29639,21 +30152,65 @@ def _lcars_serve_forever_on(bind_hosts, port):
         )
         sys.exit(1)
     servers = []
+    unassigned_host = None
+    late_lock = threading.Lock()
+    late_stop = threading.Event()
     try:
         for host in bind_hosts:
             try:
                 servers.append(LCARSServer((host, port), LCARSHandler))
             except OSError as exc:
+                if servers and _lcars_may_serve_without(host, exc):
+                    unassigned_host = host
+                    continue
+                if exc.errno == errno.EADDRNOTAVAIL:
+                    hint = (
+                        f"{host} is not assigned to any interface on this "
+                        f"machine. If it is the Tailscale address, Tailscale "
+                        f"is probably stopped: start it, or use "
+                        f"{LCARS_BIND_MODE_ENV}=auto to serve on loopback "
+                        f"until it is back."
+                    )
+                elif exc.errno == errno.EADDRINUSE:
+                    hint = (
+                        f"Something else is already listening on that port. "
+                        f"Find it with `lsof -nP -iTCP:{port} -sTCP:LISTEN`, "
+                        f"stop it, or start LCARS on a different port."
+                    )
+                else:
+                    hint = "Refusing to start partially bound."
                 print(
                     f"[LCARS][bind] FATAL: could not bind "
                     f"{host or '0.0.0.0'}:{port} — {exc}\n"
-                    f"[LCARS][bind] Something else is already listening on "
-                    f"that port. Find it with `lsof -nP -iTCP:{port} "
-                    f"-sTCP:LISTEN`, stop it, or start LCARS on a different "
-                    f"port.",
+                    f"[LCARS][bind] {hint}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
+
+        if unassigned_host is not None:
+            source = _LCARS_BIND_STATUS["source"]
+            print(
+                f"[LCARS][bind] NOTICE: Tailscale address {unassigned_host} is "
+                f"not assigned to this machine (is Tailscale stopped?); "
+                f"listening on {_LCARS_LOOPBACK_HOST} ONLY. Cross-machine "
+                f"dashboard access will not work until it is. Retrying every "
+                f"{_LCARS_TAILNET_REBIND_INTERVAL_SEC:g}s. Use "
+                f"{LCARS_BIND_MODE_ENV}=tailscale to make this a hard failure "
+                f"instead.\n"
+                f"[LCARS][bind] posture: mode=auto "
+                f"listening={_LCARS_LOOPBACK_HOST}",
+                file=sys.stderr,
+                flush=True,
+            )
+            _lcars_record_bind_status(
+                "auto", [_LCARS_LOOPBACK_HOST], source="unassigned", degraded=True
+            )
+            threading.Thread(
+                target=_lcars_rebind_tailnet_when_assigned,
+                args=(unassigned_host, port, source, servers, late_lock, late_stop),
+                name="lcars-tailnet-rebind",
+                daemon=True,
+            ).start()
 
         for srv in servers[1:]:
             threading.Thread(
@@ -29680,10 +30237,13 @@ def _lcars_serve_forever_on(bind_hosts, port):
             # thread, so a stuck helper subprocess cannot hold up shutdown).
             with contextlib.suppress(Exception):
                 stop_reconcile_refresher()
+            with late_lock:
+                late_stop.set()
             for srv in servers:
                 with contextlib.suppress(Exception):
                     srv.shutdown()
     finally:
+        late_stop.set()
         for srv in servers:
             with contextlib.suppress(Exception):
                 srv.server_close()

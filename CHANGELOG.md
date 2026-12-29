@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2119 move shipped releases' test records out of the board
+- Tap files updated in this publish: `share/kanban-hooks/approval_providers.py`,`share/kanban-hooks/release_branches.py` `share/kanban-hooks/release_cr_facts.py`,`share/kanban-hooks/release_cr_record_publish.py` `share/kanban-hooks/release_cr_stage.py`,`share/kanban-hooks/release_gamma_failure.py` `share/kanban-hooks/release_gate.py`,`share/kanban-hooks/release_resume.py` (+15 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-2160: Make fleet-monitor tests and stale tap controls pass in the tap CI (XACA-2160)
 - Tap files updated in this publish: `fleet-monitor/server/tests/helpers/lcars-fleet-dashboard-matrix.js`,`fleet-monitor/server/tests/helpers/tap-layout.js` `fleet-monitor/server/tests/msg-relay-routes.test.js`,`fleet-monitor/server/tests/xaca-0398-003-fleet-api-auth.test.js` `fleet-monitor/server/tests/xaca-1110-004-dashboard-differential-harness.test.js`,`fleet-monitor/server/tests/xaca-1154-008-kiosk-toggle-markup-binding-jsdom.test.js` `fleet-monitor/server/tests/xaca-1342-025-secret-only-modal-ux-jsdom.test.js`,`fleet-monitor/server/tests/xaca-1388-005-cicd-section-jsdom.test.js` (+7 more). Run `brew upgrade aiteamforge` to receive them.
 

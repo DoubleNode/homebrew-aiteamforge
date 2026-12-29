@@ -37195,6 +37195,8 @@ kb-release-reconcile-closeout() {
         python3 "$_ap" reconcile-closeout --board "$board_file" --release-id "$rel_id" --changes-out "$applied_f" 2>/dev/null; then
         old_status=$(jq -r '[.changes[] | select(.field == "status") | .old][0] // empty' "$applied_f" 2>/dev/null)
         changes_json=$(jq -c '.changes' "$applied_f" 2>/dev/null)
+        why=$(jq -r '.warning // empty' "$applied_f" 2>/dev/null)   # XACA-2119
+        [[ -z "$why" ]] || echo "kb-release reconcile-closeout: warning: $why" >&2
         rm -f "$applied_f"
         python3 "$_ap" reconcile-closeout-log --team "$team" --release-id "$rel_id" --actor "$actor" \
             --old-status "$old_status" --changes "${changes_json:-[]}" >/dev/null 2>&1 || true

@@ -409,8 +409,18 @@ def _str_list(value: Any, name: str) -> List[str]:
     return list(value)
 
 
+def raw_tests(release: Dict[str, Any]) -> Any:
+    """``release.tests`` as stored. XACA-2119: a release whose records were moved out of the board carries
+    ``testsArchive`` instead (kanban-hooks/release_test_archive.py); its caller must hydrate it first. Reading it
+    here as "no tests" would publish a Testing Log without rows, so that is refused."""
+    tests = release.get("tests")
+    if release.get("testsArchive") is not None and not tests:
+        raise FactSetError("release %s: its test records are archived and were not loaded" % release.get("id"))
+    return tests
+
+
 def _tests(release: Dict[str, Any]) -> List[Dict[str, Any]]:
-    rows = _rows(release.get("tests"), "tests")
+    rows = _rows(raw_tests(release), "tests")
     for i, t in enumerate(rows):  # id / supersededBy are used as dict keys: they must be hashable scalars
         for f in ("id", "supersededBy"):
             if isinstance(t.get(f), (list, dict)):

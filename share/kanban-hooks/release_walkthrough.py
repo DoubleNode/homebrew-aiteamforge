@@ -47,6 +47,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import release_test_archive  # noqa: E402
 from release_gate import _current_index  # noqa: E402
 from release_evidence import (EvidenceError, build_evidence, default_caption, parse_evidence_input,  # noqa: E402
                               release_evidence_dir, split_evidence_item)
@@ -252,7 +253,7 @@ def run_walkthrough(provider, cases, release, stage, *, lead, prompt, post, now=
         raise RunnerError("release has no stageSha for %s; record the stage SHA first" % stage)
     env_label = provider.get("envLabel") or stage
     in_scope = _filter_cases(provider, stage, cases)
-    todo = pending_cases(in_scope, release.get("tests"), stage, sha)
+    todo = pending_cases(in_scope, release_test_archive.inline_tests(release), stage, sha)
     total, already = len(in_scope), len(in_scope) - len(todo)
     answered, hook_errors = 0, []
     if not todo:
@@ -398,11 +399,15 @@ def make_poster(base_url, release_id, stage, sha, timeout=30, *, manual_expected
 
 
 def _load_release(kanban_dir, release_id):
+    """The release, with archived test records loaded (XACA-2119)."""
     for path in sorted(glob.glob(os.path.join(kanban_dir, "*-board.json"))):
         with open(path, "r", encoding="utf-8") as fh:
             for r in (json.load(fh).get("releases") or []):
                 if r.get("id") == release_id:
-                    return r
+                    try:
+                        return release_test_archive.hydrate(r, kanban_dir)
+                    except release_test_archive.TestArchiveError as e:
+                        raise RunnerError(str(e))
     raise RunnerError("release %s not found under %s" % (release_id, kanban_dir))
 
 

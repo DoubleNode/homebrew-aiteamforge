@@ -13309,6 +13309,7 @@ function viewReleaseItems(releaseId) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
+ * (Same rules as totals() in kanban-hooks/release_test_archive.py, pinned by a test: change both or neither.)
  * Per-stage test totals from release.tests[], counted by raw record (so they match
  * `jq 'group_by(.stage) | map({stage: .[0].stage, n: length})'` and a per-result count of the same
  * array). Pure and DOM-free; unit tested by lcars-ui/tests/test-xaca-1351-release-readonly-view.js.
@@ -13384,7 +13385,13 @@ function releaseLifecycleHtml(release, crList) {
         const rel = (release && typeof release === 'object') ? release : {};
         const cur = str(rel.stage);
         const stages = (rel.stages && typeof rel.stages === 'object' && !Array.isArray(rel.stages)) ? rel.stages : null;
-        const totals = computeReleaseStageTestTotals(rel.tests);
+        // XACA-2119: the server sends testTotals (this function's result, counted there) instead of the records.
+        // Only `tests` is present on a single release, and from an older server.
+        // A `testsArchive` pointer with neither: the records exist but nobody counted them. Never "not recorded".
+        const sent = rel.testTotals;
+        const lost = rel.testsArchive && !(Array.isArray(rel.tests) && rel.tests.length > 0);
+        const totals = (sent && Array.isArray(sent.rows)) ? sent
+            : lost ? { recorded: false, rows: [], unavailable: true } : computeReleaseStageTestTotals(rel.tests);
 
         // Which stages get a row: every canonical stage the record mentions, then unknown ones.
         const names = [];
@@ -13405,7 +13412,8 @@ function releaseLifecycleHtml(release, crList) {
                 : DASH;
             let testsHtml;
             if (!totals.recorded) {
-                testsHtml = '<span class="release-lifecycle-nr">tests not recorded</span>';
+                testsHtml = '<span class="release-lifecycle-nr">' +
+                    (totals.unavailable ? 'test records unavailable' : 'tests not recorded') + '</span>';
             } else {
                 const row = totals.rows.filter((r) => r.stage === name)[0];
                 if (!row) {
@@ -13549,8 +13557,9 @@ async function viewReleaseNotes(releaseId) {
     switchRelnotesTab('generated');
 
     try {
-        // Fetch release data
-        const response = await fetch(apiUrl(`/api/releases/${releaseId}`));
+        // Fetch release data. XACA-2119: without its test records -- the notes do not use them, and a missing or
+        // damaged records file must not keep this window from opening. (An older server ignores the option.)
+        const response = await fetch(apiUrl(`/api/releases/${releaseId}?tests=totals`));
         if (!response.ok) throw new Error(`Failed to load release: ${response.status}`);
         // API returns release directly, not wrapped in { release: ... }
         const release = await response.json();
@@ -19081,42 +19090,49 @@ function getStatusClass(status) {
 // XACA-0045: Plan Document Functions
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// XACA-2119-002: DOCS buttons waiting for the current render's plan-index request.
+let _planIndexQueue = [];
+
 /**
- * Check if a plan document exists for an item and show/hide the DOCS button accordingly
- * @param {string} itemId - The item ID to check
- * @param {HTMLElement} docsButton - The DOCS button element to show/hide
+ * Show an item's DOCS button if it has a plan document.
+ * Calls made during one render share a single plan-index request, sent when the
+ * render's synchronous code has finished. Nothing is kept between renders, so a
+ * later render sees new documents.
+ * @param {string} itemId - The item, release or epic ID to check
+ * @param {HTMLElement} docsButton - The DOCS button element (hidden until known)
  */
-async function checkPlanExists(itemId, docsButton) {
-    console.log('[DOCS] Checking plan for:', itemId);
+function checkPlanExists(itemId, docsButton) {
+    // An id without a dash has no team prefix and never has a document.
+    if (!itemId || !itemId.includes('-')) return;
+    if (_planIndexQueue.length === 0) {
+        Promise.resolve().then(_flushPlanIndexQueue);
+    }
+    _planIndexQueue.push({ itemId, docsButton });
+}
+
+async function _flushPlanIndexQueue() {
+    const waiting = _planIndexQueue;
+    _planIndexQueue = [];
+    // The server reads only the directories and boards of the prefixes we name.
+    const prefixes = [...new Set(waiting.map(w => w.itemId.split('-')[0]))];
     try {
-        const url = apiUrl(`/api/kanban/${itemId}/plan-exists`);
-        console.log('[DOCS] Fetching:', url);
-        const response = await fetch(url);
-        console.log('[DOCS] Response status:', response.status);
-        if (!response.ok) {
-            // On error, keep button hidden
-            console.log('[DOCS] Response not OK, hiding button');
-            return;
-        }
-        const data = await response.json();
-        console.log('[DOCS] Data:', data);
-        if (data.exists) {
-            console.log('[DOCS] Plan exists! Showing button for', itemId);
-            docsButton.style.display = ''; // Show the button
-            // Store retroExists for the modal
-            if (data.retroExists) {
-                docsButton.setAttribute('data-retro-exists', 'true');
-            }
-            // Store crExists for the modal (XACA-0292)
-            if (data.crExists) {
-                docsButton.setAttribute('data-cr-exists', 'true');
-            }
-        } else {
-            console.log('[DOCS] No plan for', itemId);
-        }
+        const url = apiUrl('/api/kanban/plan-index?prefixes=' + encodeURIComponent(prefixes.join(',')));
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { items } = await response.json();
+        if (!items) throw new Error('response has no items');
+        waiting.forEach(({ itemId, docsButton }) => {
+            const flags = items[itemId];
+            // Skip a button that a newer render has already removed.
+            if (!flags || !flags.exists || !docsButton.isConnected) return;
+            docsButton.style.display = '';
+            // Tab visibility for the modal (crExists: XACA-0292)
+            if (flags.retroExists) docsButton.setAttribute('data-retro-exists', 'true');
+            if (flags.crExists) docsButton.setAttribute('data-cr-exists', 'true');
+        });
     } catch (error) {
-        console.error('[DOCS] Error checking plan existence:', error);
-        // On error, keep button hidden
+        // Buttons stay hidden; the next render asks again.
+        console.error('[DOCS] Error checking plan documents:', error);
     }
 }
 

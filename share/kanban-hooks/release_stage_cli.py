@@ -149,6 +149,7 @@ def missing_tests(release, stage, sha):
     """Names of the stage's expected tests with NO current record at `sha` (spec 6.4 grading, release_gate._grade), or
     None when no expected set is stored for this SHA (nothing is known to be current: run everything)."""
     import release_gate
+    from release_test_archive import inline_tests
     st = _stage_rec(release, stage)   # XACA-2004: shape-safe (a non-object entry reads as absent)
     exp = st.get("expected")
     if not release_gate._norm_expected(exp) or str(st.get("expectedSha") or "").lower() != str(sha or "").lower():
@@ -156,7 +157,7 @@ def missing_tests(release, stage, sha):
     # XACA-1628: a recorded `<p>::harness` whose latest record is a FAIL is due too. Its provider must re-run so a
     # fixed provider can write the harness PASS; without it, --only-missing never re-ran a provider whose only gap
     # was its harness record, and the post that did run it omitted the id and was refused (409).
-    return {n for n, o, _w in release_gate._grade(exp, release.get("tests"), sha, st.get("waiver"), stage)
+    return {n for n, o, _w in release_gate._grade(exp, inline_tests(release), sha, st.get("waiver"), stage)
             if o == "missing" or (o == release_gate.FAILED and n.endswith("::harness"))}
 
 

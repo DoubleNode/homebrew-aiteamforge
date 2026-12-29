@@ -1073,7 +1073,16 @@ def _reconcile_closeout_cli(args):
     if not changes:
         sys.stderr.write("already reconciled: no changes\n")
         return 3
-    plan = json.dumps({"release": args.release_id, "changes": changes}, indent=2, ensure_ascii=False)
+    doc = {"release": args.release_id, "changes": changes}
+    if not args.dry_run and any(c["field"] == "status" for c in changes):
+        # XACA-2119: the release has just shipped, so its test records leave the board (records file first; the caller
+        # holds the board lock and writes the board from our stdout). A failure keeps them inline, never blocks this.
+        try:
+            import release_test_archive  # noqa: PLC0415
+            release_test_archive.archive(rel, os.path.dirname(os.path.abspath(args.board)))
+        except (ImportError, ValueError) as e:
+            doc["warning"] = "test records stay on the board: %s" % e
+    plan = json.dumps(doc, indent=2, ensure_ascii=False)
     if args.dry_run:
         sys.stdout.write(plan + "\n")
         return 0

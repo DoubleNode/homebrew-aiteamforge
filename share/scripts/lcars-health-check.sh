@@ -147,6 +147,51 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ============================================================================
+# XACA-2119: time limit for a one-shot sweep
+# ============================================================================
+# launchd starts no second instance while one is running, so a sweep stuck in
+# any child (a wedged tmux server, lsof, a helper) silently ends supervision of
+# every team until somebody kills it. A watcher ends such a sweep; the next
+# interval starts a fresh one, which reclaims the dead holder's run lock.
+# 600s is the age at which _hc_acquire_run_lock already calls a holder stuck.
+# Not used by --daemon (one process, many sweeps) or when sourced.
+LCARS_HEALTH_MAX_SWEEP_SECONDS="${LCARS_HEALTH_MAX_SWEEP_SECONDS:-600}"
+if ! [[ "$LCARS_HEALTH_MAX_SWEEP_SECONDS" =~ '^[1-9][0-9]*$' ]]; then
+    echo "WARNING: LCARS_HEALTH_MAX_SWEEP_SECONDS='$LCARS_HEALTH_MAX_SWEEP_SECONDS' is not a positive integer; using 600." >&2
+    LCARS_HEALTH_MAX_SWEEP_SECONDS=600
+fi
+_HC_WATCHER_PID=""
+
+# Runs in a background subshell; $$ is still the sweep's pid there. zselect
+# waits without a child process, so stopping the watcher leaves no `sleep`
+# behind holding the caller's stdout open.
+_hc_sweep_watcher() {
+    local _i
+    zmodload zsh/zselect zsh/system || return 0
+    for (( _i = 0; _i < LCARS_HEALTH_MAX_SWEEP_SECONDS; _i++ )); do
+        zselect -t 100
+        kill -0 $$ 2>/dev/null || return 0
+    done
+    echo "[$(date "+%Y-%m-%d %H:%M:%S")] 🚨 sweep exceeded ${LCARS_HEALTH_MAX_SWEEP_SECONDS}s and is stuck - ending it (pid $$); the next interval starts a fresh one (XACA-2119). Its children were:"
+    # Descendants of the sweep, minus this watcher's own and any server it started.
+    ps -axo pid=,ppid=,etime=,command= | awk -v root=$$ -v self="${sysparams[pid]}" '
+        { parent[$1] = $2; line[$1] = $0 }
+        END { for (p in parent) {
+            if (line[p] ~ /server\.py/) continue
+            for (q = p; (q in parent) && q != root && q != self; q = parent[q]) if (++hops[p] > 50) break
+            if (q == root && p != root) print "    " substr(line[p], 1, 200)
+        } }'
+    kill -TERM $$ 2>/dev/null
+    zselect -t 300
+    kill -KILL $$ 2>/dev/null
+}
+
+if [[ "${zsh_eval_context[-1]}" == "toplevel" && "$DAEMON_MODE" != "true" ]]; then
+    _hc_sweep_watcher &!
+    _HC_WATCHER_PID=$!
+fi
+
+# ============================================================================
 # LCARS Server Configuration
 # ============================================================================
 # Infrastructure-only metadata: funnel_port, tmux_socket, session_pattern.
@@ -2860,5 +2905,8 @@ if [[ "${zsh_eval_context[-1]}" == "toplevel" ]]; then
         run_daemon
     else
         run_health_check
+        _hc_sweep_rc=$?
+        [[ -n "$_HC_WATCHER_PID" ]] && kill "$_HC_WATCHER_PID" 2>/dev/null
+        exit $_hc_sweep_rc
     fi
 fi

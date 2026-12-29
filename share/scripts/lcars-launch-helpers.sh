@@ -2355,9 +2355,15 @@ start_lcars_server() {
     # server is serving routes. If the process dies before answering, a crashed
     # server is never going to respond — short-circuit and surface the real
     # exit status + log tail instead of waiting out the full window.
-    local _poll_i
+    # XACA-2119: each probe is time-limited, and so is the whole poll. A server
+    # that accepts but never answers used to block this curl forever, and with
+    # it the lcars-health sweep: launchd starts no second sweep while one runs,
+    # so nothing on the host was supervised any more.
+    local _poll_i _poll_deadline
+    _poll_deadline=$(( $(date +%s) + 15 ))
     for _poll_i in {1..30}; do
-        if curl -s "http://localhost:${port}/api/status" >/dev/null 2>&1; then
+        [[ "$(date +%s)" -lt "${_poll_deadline}" ]] || break
+        if curl -s --max-time 5 "http://localhost:${port}/api/status" >/dev/null 2>&1; then
             # XACA-0652: Hardened readiness check — confirm the process is still
             # alive after the first 200.  The old code returned immediately on the
             # first successful curl, which passed even when the server was about to
