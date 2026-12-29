@@ -52,12 +52,14 @@ export LEGAL_LCARS_PORT="$LCARS_PORT_TEMP"
 # Cleanup orphaned processes from previous crashed sessions
 # ============================================================================
 cleanup_orphans() {
-    # Kill any orphaned zsh processes that have no controlling terminal
-    # and were spawned by tmux (their parent is init/launchd, PID 1)
-    local orphans=$(ps -eo pid,ppid,tty,comm | grep zsh | grep "??" | awk '$2 == 1 {print $1}')
-    if [[ -n "$orphans" ]]; then
-        echo "  Cleaning up orphaned processes..."
-        echo "$orphans" | xargs kill 2>/dev/null
+    # XACA-1755: scoped sweep from scripts/lcars-launch-helpers.sh. It kills only
+    # this team's ledgered, orphaned pane shells, never this shell or any ancestor
+    # (the old unscoped filter killed a detached startup's own zsh), and logs
+    # every kill to ~/.aiteamforge/orphan-sweep/orphan-sweep.log.
+    if typeset -f lcars_cleanup_orphans >/dev/null 2>&1; then
+        lcars_cleanup_orphans "legal"
+    else
+        echo "  warn: lcars-launch-helpers.sh predates the scoped orphan sweep; skipping it (nothing killed)" >&2
     fi
 }
 
@@ -375,3 +377,9 @@ echo "Legal Team ready for duty!"
   || { echo "warn: kb-run-marker.sh missing — this team will not be restored in last-running mode" >&2
        kb_run_marker_write() { :; }; kb_run_marker_clear() { :; }; }
 kb_run_marker_write legal "$PROJECTID"
+
+# XACA-1755: record this team's pane pids so the next startup's orphan sweep can
+# prove ownership. Missing helper (older install) = no ledger = nothing swept.
+if typeset -f lcars_orphan_ledger_record >/dev/null 2>&1; then
+    lcars_orphan_ledger_record "legal" || true
+fi

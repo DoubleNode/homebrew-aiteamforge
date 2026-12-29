@@ -41,34 +41,24 @@ fi
 # ============================================================================
 # Cleanup orphaned processes from previous crashed sessions
 # ============================================================================
-# Kill stale zsh processes that have no controlling terminal and were
-# reparented to init/launchd (PID 1) — typically left by crashed tmux sessions.
-#
-# Scope: only kills orphans whose cwd is under AITEAMFORGE_DIR or TEAM_WORKING_DIR,
-# avoiding collateral damage to unrelated zsh sessions on the system.
+# XACA-1755: the zsh sweep is the shared, scoped lcars_cleanup_orphans from
+# $AITEAMFORGE_DIR/scripts/lcars-launch-helpers.sh. It kills only pane shells
+# this team's own tmux server recorded in its ledger (pid + start time) that are
+# now orphaned (ppid 1, no tty), never this shell or any ancestor, and logs every
+# kill with its command line to ~/.aiteamforge/orphan-sweep/orphan-sweep.log.
+# The cwd-prefix filter it replaces also matched a DETACHED startup of this very
+# script (nohup over SSH: ppid 1, no tty, cwd under AITEAMFORGE_DIR) and killed it.
+# Sourced guarded: an install whose helper predates the sweep skips it (kills
+# nothing) rather than failing the startup.
+_LOS_HELPER="$AITEAMFORGE_DIR/scripts/lcars-launch-helpers.sh"
+if [[ -f "$_LOS_HELPER" ]] && ! typeset -f lcars_cleanup_orphans >/dev/null 2>&1; then
+    source "$_LOS_HELPER" 2>/dev/null || true
+fi
 cleanup_orphans() {
-    local orphans orphan_pids=() pid cwd_line
-
-    # Gather candidate pids: zsh, no tty, ppid==1
-    orphans=$(ps -eo pid,ppid,tty,comm | awk '$4 == "zsh" && $3 == "??" && $2 == 1 {print $1}')
-
-    if [[ -n "$orphans" ]]; then
-        while IFS= read -r pid; do
-            [[ -z "$pid" ]] && continue
-            # Confirm the orphan belongs to this team by checking its cwd.
-            # Only kill if cwd is under our AITEAMFORGE_DIR or TEAM_WORKING_DIR.
-            cwd_line=$(lsof -p "$pid" 2>/dev/null | awk '$4 == "cwd" {print $NF}')
-            if [[ -n "$cwd_line" ]]; then
-                if [[ "$cwd_line" == "${AITEAMFORGE_DIR}"* || "$cwd_line" == "${TEAM_WORKING_DIR}"* ]]; then
-                    orphan_pids+=("$pid")
-                fi
-            fi
-        done <<< "$orphans"
-    fi
-
-    if [[ ${#orphan_pids[@]} -gt 0 ]]; then
-        echo "  Cleaning up ${#orphan_pids[@]} orphaned team process(es)..."
-        kill "${orphan_pids[@]}" 2>/dev/null || true
+    if typeset -f lcars_cleanup_orphans >/dev/null 2>&1; then
+        lcars_cleanup_orphans "$TMUX_SOCKET"
+    else
+        echo "  warn: lcars-launch-helpers.sh predates the scoped orphan sweep; skipping it (nothing killed)" >&2
     fi
 
     # Kill any stale LCARS server processes on THIS team's port only.
@@ -846,4 +836,10 @@ if (( $+functions[kb_run_marker_write] )); then
     kb_run_marker_write "$TEAM_ID" || true
 else
     echo "  warn: kb-run-marker.sh missing — this team will not be restored in last-running mode" >&2
+fi
+
+# XACA-1755: record this team's pane pids so the next startup's orphan sweep can
+# prove ownership. Missing helper (older install) = no ledger = nothing swept.
+if typeset -f lcars_orphan_ledger_record >/dev/null 2>&1; then
+    lcars_orphan_ledger_record "$TMUX_SOCKET" || true
 fi

@@ -71,6 +71,17 @@
 # because that failure is silent (the filter is `grep zsh`, so it never
 # shows up as an error, just as teams that never came up).
 #
+# XACA-1755 FIXED THE SWEEP ITSELF. Every startup script and the flat
+# team-startup.sh.template now call the shared `lcars_cleanup_orphans
+# <socket>` (scripts/lcars-launch-helpers.sh). It kills only pane pids that
+# THIS team's own tmux server recorded in its ledger (pid + start time), never
+# `$$` or any ancestor, and logs every kill to
+# ~/.aiteamforge/orphan-sweep/orphan-sweep.log. A zsh runner would no longer
+# be killed by an up-to-date startup script. The bash shebang STAYS anyway, as
+# defence in depth: a flat team's master <team>-startup.sh rendered before
+# XACA-1755 keeps the old sweep until it is re-rendered (`aiteamforge
+# upgrade` does not re-render flat masters), and this file must survive that.
+#
 # The repo's documented convention is that shell helpers here are zsh. THIS
 # FILE IS A DELIBERATE, REASONED EXCEPTION TO THAT CONVENTION. Do not
 # "fix" the shebang to match the rest of the repo.

@@ -2761,3 +2761,202 @@ deploy_team_personas() {
         fi
     fi
 }
+
+# ---------------------------------------------------------------------------
+# XACA-1755: scoped, ledger-backed orphan sweep
+#
+#   lcars_cleanup_orphans <tmux_socket>        kill THIS team's orphaned pane shells; logs every kill
+#   lcars_orphan_ledger_record <tmux_socket>   record the socket's live pane pids (call after startup)
+#   lcars_orphan_protected_pids                echo $$ and every ancestor pid (never killed)
+#   lcars_orphan_state_dir                     echo the ledger/log directory
+#
+# WHY THIS EXISTS. Every <team>-startup.sh used to open with
+#   ps -eo pid,ppid,tty,comm | grep zsh | grep "??" | awk '$2 == 1' | xargs kill
+# which kills EVERY tty-less, launchd-parented zsh on the machine. A startup
+# launched detached (`nohup /bin/zsh -lc '...' & disown` over SSH, as the
+# parametric connect script's remote auto-start does; or a launchd job) has
+# exactly that shape, so it killed ITSELF before creating a session (measured
+# on M4Mini 2026-11-05), and any other team's detached shell or startup with
+# it, leaving no record of what died.
+#
+# HOW IT IS SCOPED. "Belongs to this team" is PROVEN, not guessed:
+#   1. Only pids in this socket's LEDGER are candidates. The ledger holds the
+#      pane pids THIS team's own tmux server reported (`tmux -L <socket>
+#      list-panes -a`), each with its process start time. Another team's
+#      shells, a detached startup and launchd jobs are never in it.
+#      Why not the TMUX env var or the cwd: macOS (Darwin 27, measured) no
+#      longer exposes another process's environment (ps -E / KERN_PROCARGS2
+#      return argv only), and a cwd prefix matches anything that cd'd into
+#      the team directory.
+#   2. The recorded start time must still match, so a recycled pid is dropped,
+#      never killed.
+#   3. It must still look orphaned: ppid 1 (a live pane's parent is its tmux
+#      server, so this only holds once that server is gone) and a comm in
+#      LCARS_ORPHAN_SWEEP_COMMS (default "zsh"). There is deliberately NO
+#      "no controlling tty" clause: a pane shell that outlives kill-server
+#      keeps its pty (e.g. ttys055, measured in PR #1560's test gate), so the
+#      old filter's "??" test made the sweep a no-op for exactly the shells it
+#      exists to clean up. Ownership comes from 1+2, not from the tty shape.
+#      Widening the comm list only ever
+#      reaches LEDGERED panes. Daemons that are not tmux panes (XACA-1076's
+#      ccusage_collector.py) are never in a ledger: they need their own
+#      ownership proof, not a wider name filter on this sweep.
+#   4. $$ and every ancestor pid are excluded unconditionally.
+# Every kill is printed and appended (with its full command line) to
+# $(lcars_orphan_state_dir)/orphan-sweep.log. LCARS_ORPHAN_SWEEP_DRY_RUN=1
+# logs "would kill" instead of killing.
+#
+# Trade-off, on purpose: a pane created after the last ledger record (an agent
+# opening a new tmux window later) is not swept. Under-killing leaves a stray
+# shell; over-killing took down other teams. A machine with no ledger yet (the
+# first startup after upgrading) sweeps nothing.
+#
+# Portable across zsh (every caller) and bash 3.2 (aiteamforge start): no
+# arrays, no word-splitting of unquoted variables, `while read < file` only.
+# ---------------------------------------------------------------------------
+
+lcars_orphan_state_dir() {
+    echo "${LCARS_ORPHAN_STATE_DIR:-$HOME/.aiteamforge/orphan-sweep}"
+}
+
+_lcars_orphan_ledger_path() {
+    local _olp_name
+    _olp_name="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+    echo "$(lcars_orphan_state_dir)/${_olp_name}.panes"
+}
+
+# _lcars_orphan_log <socket> <message> — stdout AND the durable log.
+_lcars_orphan_log() {
+    local _ol_dir
+    echo "  orphan-sweep[$1]: $2"
+    _ol_dir="$(lcars_orphan_state_dir)"
+    mkdir -p "$_ol_dir" 2>/dev/null || return 0
+    printf '%s [%s] sweeper=%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$$" "$2" \
+        >> "$_ol_dir/orphan-sweep.log" 2>/dev/null || true
+}
+
+# _lcars_orphan_ps <field> <pid> — one ps field, whitespace collapsed; empty if gone.
+_lcars_orphan_ps() {
+    ps -o "$1=" -p "$2" 2>/dev/null | awk '{ $1 = $1; print; exit }'
+}
+
+lcars_orphan_protected_pids() {
+    local _opp_p="$$" _opp_n=0 _opp_out=""
+    while [[ -n "$_opp_p" && "$_opp_p" -gt 1 && "$_opp_n" -lt 64 ]]; do
+        _opp_out="${_opp_out}${_opp_p} "
+        _opp_p="$(_lcars_orphan_ps ppid "$_opp_p")"
+        _opp_n=$((_opp_n + 1))
+    done
+    echo "${_opp_out% }"
+}
+
+# _lcars_orphan_live_pane_pids <socket> — pane pids of the live server, if any.
+_lcars_orphan_live_pane_pids() {
+    local _olpp_tmux
+    _olpp_tmux="$(resolve_lcars_tmux_bin)" || return 0
+    "$_olpp_tmux" -L "$1" list-panes -a -F '#{pane_pid}' 2>/dev/null | awk '/^[0-9]+$/'
+}
+
+# _lcars_orphan_keep <tmpfile> <pid> <lstart> — carry an entry into the rewritten ledger.
+_lcars_orphan_keep() {
+    [[ -n "$1" ]] || return 0
+    printf '%s\t%s\n' "$2" "$3" >> "$1"
+}
+
+# lcars_orphan_ledger_record <socket> — merge the live server's panes into the
+# ledger, keeping earlier entries that are still the same process (they may be
+# orphans awaiting the next sweep). Ledger line: "<pid><TAB><lstart>".
+lcars_orphan_ledger_record() {
+    local _olr_sock="${1:-}" _olr_file _olr_tmp _olr_pid _olr_start _olr_now _olr_seen=" " _olr_tab
+    [[ -n "$_olr_sock" ]] || return 0
+    _olr_tab="$(printf '\t')"
+    _olr_file="$(_lcars_orphan_ledger_path "$_olr_sock")"
+    mkdir -p "$(lcars_orphan_state_dir)" 2>/dev/null || return 0
+    _olr_tmp="${_olr_file}.tmp.$$"
+    : > "$_olr_tmp" 2>/dev/null || return 0
+    if [[ -f "$_olr_file" ]]; then
+        while IFS="$_olr_tab" read -r _olr_pid _olr_start; do
+            case "$_olr_pid" in ''|*[!0-9]*) continue ;; esac
+            case "$_olr_seen" in *" $_olr_pid "*) continue ;; esac
+            _olr_now="$(_lcars_orphan_ps lstart "$_olr_pid")"
+            [[ -n "$_olr_now" && "$_olr_now" == "$_olr_start" ]] || continue
+            _olr_seen="${_olr_seen}${_olr_pid} "
+            _lcars_orphan_keep "$_olr_tmp" "$_olr_pid" "$_olr_start"
+        done < "$_olr_file"
+    fi
+    while IFS= read -r _olr_pid; do
+        case "$_olr_pid" in ''|*[!0-9]*) continue ;; esac
+        case "$_olr_seen" in *" $_olr_pid "*) continue ;; esac
+        _olr_start="$(_lcars_orphan_ps lstart "$_olr_pid")"
+        [[ -n "$_olr_start" ]] || continue
+        _olr_seen="${_olr_seen}${_olr_pid} "
+        _lcars_orphan_keep "$_olr_tmp" "$_olr_pid" "$_olr_start"
+    done <<OLR_PANES
+$(_lcars_orphan_live_pane_pids "$_olr_sock")
+OLR_PANES
+    mv -f "$_olr_tmp" "$_olr_file" 2>/dev/null || rm -f "$_olr_tmp"
+    return 0
+}
+
+lcars_cleanup_orphans() {
+    local _oc_sock="${1:-}" _oc_file _oc_tmp _oc_prot _oc_pid _oc_start _oc_now _oc_ppid
+    local _oc_name _oc_cmd _oc_comms _oc_tab _oc_killed=0
+    if [[ -z "$_oc_sock" ]]; then
+        echo "  orphan-sweep: no tmux socket given, skipping (nothing is killed without one)" >&2
+        return 0
+    fi
+    _oc_tab="$(printf '\t')"
+    _oc_file="$(_lcars_orphan_ledger_path "$_oc_sock")"
+    if [[ -f "$_oc_file" ]]; then
+        _oc_prot=" $(lcars_orphan_protected_pids) "
+        _oc_comms=" ${LCARS_ORPHAN_SWEEP_COMMS:-zsh} "
+        _oc_tmp="${_oc_file}.tmp.$$"
+        : > "$_oc_tmp" 2>/dev/null || _oc_tmp=""
+        while IFS="$_oc_tab" read -r _oc_pid _oc_start; do
+            case "$_oc_pid" in ''|*[!0-9]*) continue ;; esac
+            _oc_now="$(_lcars_orphan_ps lstart "$_oc_pid")"
+            # Gone, or the pid now belongs to a different process: drop the entry.
+            [[ -n "$_oc_now" && "$_oc_now" == "$_oc_start" ]] || continue
+            case "$_oc_prot" in
+                *" $_oc_pid "*)
+                    _lcars_orphan_log "$_oc_sock" "skip pid $_oc_pid: this process or an ancestor"
+                    _lcars_orphan_keep "$_oc_tmp" "$_oc_pid" "$_oc_start"
+                    continue ;;
+            esac
+            _oc_ppid="$(_lcars_orphan_ps ppid "$_oc_pid")"
+            _oc_name="$(_lcars_orphan_ps comm "$_oc_pid")"
+            _oc_name="${_oc_name##*/}"; _oc_name="${_oc_name#-}"
+            # Still parented (its tmux server is alive), or not a swept
+            # command: keep tracking it. No tty test on purpose (point 3).
+            if [[ "$_oc_ppid" != "1" ]]; then
+                _lcars_orphan_keep "$_oc_tmp" "$_oc_pid" "$_oc_start"; continue
+            fi
+            case "$_oc_comms" in
+                *" $_oc_name "*) ;;
+                *) _lcars_orphan_keep "$_oc_tmp" "$_oc_pid" "$_oc_start"; continue ;;
+            esac
+            _oc_cmd="$(ps -ww -o command= -p "$_oc_pid" 2>/dev/null)"
+            if [[ "${LCARS_ORPHAN_SWEEP_DRY_RUN:-0}" == "1" ]]; then
+                _lcars_orphan_log "$_oc_sock" "would kill pid $_oc_pid (dry run): $_oc_cmd"
+                _lcars_orphan_keep "$_oc_tmp" "$_oc_pid" "$_oc_start"
+                continue
+            fi
+            if kill "$_oc_pid" 2>/dev/null; then
+                _lcars_orphan_log "$_oc_sock" "killed orphan pid $_oc_pid: $_oc_cmd"
+                _oc_killed=$((_oc_killed + 1))
+            else
+                _lcars_orphan_log "$_oc_sock" "kill failed for pid $_oc_pid: $_oc_cmd"
+                _lcars_orphan_keep "$_oc_tmp" "$_oc_pid" "$_oc_start"
+            fi
+        done < "$_oc_file"
+        if [[ -n "$_oc_tmp" ]]; then
+            mv -f "$_oc_tmp" "$_oc_file" 2>/dev/null || rm -f "$_oc_tmp"
+        fi
+        if [[ "$_oc_killed" -gt 0 ]]; then
+            echo "  Cleaned up $_oc_killed orphaned ${_oc_sock} process(es) (log: $(lcars_orphan_state_dir)/orphan-sweep.log)"
+        fi
+    fi
+    # A live server's current panes join the ledger for the next sweep.
+    lcars_orphan_ledger_record "$_oc_sock"
+    return 0
+}

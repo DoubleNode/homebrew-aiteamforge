@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1755: Scope the startup orphan sweep so a detached startup stops killing itself (XACA-1755)
+- Tap files updated in this publish: `share/scripts/kb-host-ready.sh`,`share/scripts/lcars-launch-helpers.sh` `share/scripts/teams/finance-startup.sh`,`share/scripts/teams/freelance-startup.sh` `share/scripts/teams/legal-startup.sh`,`share/scripts/teams/medical-startup.sh` `share/templates/team-startup.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2119 move shipped releases' test records out of the board
 - Tap files updated in this publish: `share/kanban-hooks/approval_providers.py`,`share/kanban-hooks/release_branches.py` `share/kanban-hooks/release_cr_facts.py`,`share/kanban-hooks/release_cr_record_publish.py` `share/kanban-hooks/release_cr_stage.py`,`share/kanban-hooks/release_gamma_failure.py` `share/kanban-hooks/release_gate.py`,`share/kanban-hooks/release_resume.py` (+15 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-2160: Make fleet-monitor tests and stale tap controls pass in the tap CI (XACA-2160)
