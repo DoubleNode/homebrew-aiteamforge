@@ -88,7 +88,10 @@ _cleanup() {
 }
 trap _cleanup EXIT INT TERM
 
-SEED_REGISTRY='{"teams":{"academy":{"team_code":"ACA","lcars_port":8600,"working_dir":"/w0"},"ios":{"team_code":"IOS","lcars_port":8700,"working_dir":"/w1"},"android":{"team_code":"AND","lcars_port":8700,"working_dir":"/w2"}}}'
+# XACA-2160: every id here needs a declared port band, or cmd_apply() stops at
+# the band lookup and never reaches the guard under test. The original ios and
+# android ids lost theirs when those team templates were retired.
+SEED_REGISTRY='{"teams":{"academy":{"team_code":"ACA","lcars_port":8600,"working_dir":"/w0"},"dns":{"team_code":"DNS","lcars_port":8700,"working_dir":"/w1"},"command":{"team_code":"CMD","lcars_port":8700,"working_dir":"/w2"}}}'
 
 # The harness that drives cmd_apply() directly. Written once into
 # TEST_TMP_DIR (not a heredoc embedded per-case) since all three cases
@@ -122,7 +125,7 @@ def _fake_input(prompt=""):
         # think-time at the (real, unmocked-otherwise) confirmation prompt.
         with open(REG, encoding="utf-8") as fh:
             d = json.load(fh)
-        d["teams"]["ios"]["working_dir"] = "/CONCURRENTLY-CHANGED"
+        d["teams"]["dns"]["working_dir"] = "/CONCURRENTLY-CHANGED"
         text = json.dumps(d, indent=2)
         with open(REG, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -165,16 +168,16 @@ test_start "CASE1b: clean apply actually renumbers the colliding instance"
 NEW_PORT="$(python3 -c "
 import json
 d = json.load(open('$RUN_REG'))
-print(d['teams']['ios']['lcars_port'])
+print(d['teams']['dns']['lcars_port'])
 ")"
 if [ "$NEW_PORT" != "8700" ] && [ -n "$NEW_PORT" ]; then
     test_pass
 else
-    test_fail "expected 'ios' to be renumbered off 8700, got lcars_port=$NEW_PORT"
+    test_fail "expected 'dns' to be renumbered off 8700, got lcars_port=$NEW_PORT"
 fi
 
 # ============================================================================
-# CASE 2: a concurrent writer changes a FIELD (working_dir) on 'ios' -- one
+# CASE 2: a concurrent writer changes a FIELD (working_dir) on 'dns' -- one
 # of the ids this plan is about to overwrite -- during the confirmation
 # prompt's think-time. Must ABORT (non-zero exit) and must NOT clobber the
 # concurrent change.
@@ -188,34 +191,34 @@ else
 fi
 
 test_start "CASE2b: the abort message names XACA-1187-017 and the affected id"
-if grep -q "XACA-1187-017" "$RUN_OUT" && grep -q "ios" "$RUN_OUT"; then
+if grep -q "XACA-1187-017" "$RUN_OUT" && grep -q "dns" "$RUN_OUT"; then
     test_pass
 else
-    test_fail "expected the error to cite XACA-1187-017 and name 'ios' -- output: $(cat "$RUN_OUT")"
+    test_fail "expected the error to cite XACA-1187-017 and name 'dns' -- output: $(cat "$RUN_OUT")"
 fi
 
 test_start "CASE2c: the concurrent writer's change survives untouched (not clobbered)"
 SURVIVED="$(python3 -c "
 import json
 d = json.load(open('$RUN_REG'))
-print(d['teams']['ios']['working_dir'])
+print(d['teams']['dns']['working_dir'])
 ")"
 if [ "$SURVIVED" = "/CONCURRENTLY-CHANGED" ]; then
     test_pass
 else
-    test_fail "expected 'ios'.working_dir to still be '/CONCURRENTLY-CHANGED', got '$SURVIVED' -- the stale plan clobbered it"
+    test_fail "expected 'dns'.working_dir to still be '/CONCURRENTLY-CHANGED', got '$SURVIVED' -- the stale plan clobbered it"
 fi
 
-test_start "CASE2d: 'ios' was NOT renumbered (the write was refused, not partially applied)"
+test_start "CASE2d: 'dns' was NOT renumbered (the write was refused, not partially applied)"
 STILL_PORT="$(python3 -c "
 import json
 d = json.load(open('$RUN_REG'))
-print(d['teams']['ios']['lcars_port'])
+print(d['teams']['dns']['lcars_port'])
 ")"
 if [ "$STILL_PORT" = "8700" ]; then
     test_pass
 else
-    test_fail "expected 'ios'.lcars_port to still be 8700 (refused write, not a partial one), got $STILL_PORT"
+    test_fail "expected 'dns'.lcars_port to still be 8700 (refused write, not a partial one), got $STILL_PORT"
 fi
 
 # NOTE: an earlier draft of this suite had a CASE 3 that pulled the

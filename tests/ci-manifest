@@ -186,3 +186,13 @@ test-xaca-1740-upgrade-skill-links.sh           plain-shell
 test-xaca-1624-managed-policy-surfacing.sh      plain-shell
 test-xaca-1835-claude-md-historical-variants.sh  plain-shell
 test-xaca-2115-live-launchagents.sh             plain-shell
+test-xaca-1187-017-kb-port-fix-stale-plan-guard.sh plain-shell
+test-xaca-1187-absent-parent-directory.sh       plain-shell
+test-xaca-1240-atomic-write.sh                  plain-shell
+test-xaca-1240-install-team-routing.sh          plain-shell
+test-xaca-1240-self-rewrite.sh                  plain-shell
+test-xaca-1312-014-missing-core-override.sh     plain-shell
+test-xaca-1312-022-kbcr-core-completeness.sh    plain-shell
+test-xaca-1926-generated-station-fleet-tmux.sh  plain-shell
+test-xaca-1926-statusline-upgrade-refresh.sh    plain-shell
+test-xaca-1933-knowledge-sync-dry-run.sh        plain-shell

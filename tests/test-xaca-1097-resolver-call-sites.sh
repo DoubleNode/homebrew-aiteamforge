@@ -518,9 +518,29 @@ _block_end
 # (the one composing the installed-instance list) surgically reverted to
 # bare 'python3'. Proves BLOCK C's per-instance assertion would catch
 # "python3 resolved but the actual cross-check never ran".
+#
+# XACA-2160: this control needs an instance whose name is NOT a shipped team
+# template. Since XACA-1871 the doctor never reports a template's own script as
+# an orphan, so with "academy" the broken python3 call could no longer produce
+# the orphan row and the control was red for a reason unrelated to python3.
 # ─────────────────────────────────────────────────────────────────────────────
+C2_INST="x1097custom"
+C2_SBX="$SANDBOX/connect-sbx-nontemplate"
+mkdir -p "$C2_SBX"
+printf '{"version": "test", "teams": ["%s"], "team_paths": {}, "install_profile": "full"}\n' "$C2_INST" > "$C2_SBX/.aiteamforge-config"
+printf '#!/bin/zsh\necho stub\n' > "$C2_SBX/${C2_INST}-connect.sh"
+
 _block_start "C2 [negative control, invocation]: reverting check_connect_scripts()'s DOWNSTREAM python3 heredoc call to bare 'python3' (guard left fixed) must misreport the installed instance as an orphan"
 if [ -n "$REAL_PYTHON3" ]; then
+    [ ! -e "$TAP_ROOT/share/teams/${C2_INST}.conf" ] || \
+        _block_note_fail "'${C2_INST}' is now a shipped team template, which the doctor never reports as an orphan (XACA-1871) -- pick another name for this control"
+    # Baseline: the UNPATCHED function must find this same instance present.
+    # Without it, an orphan verdict below could come from the fixture itself.
+    C2_BASE_OUT="$(_run_check_connect "$LIB_CONNECT_EXTRACT" "$C2_SBX")"
+    assert_contains "$C2_BASE_OUT" "Connect script present for ${C2_INST}" \
+        "unpatched check_connect_scripts() must report the installed '${C2_INST}' instance present; got: $C2_BASE_OUT"
+    assert_not_contains "$C2_BASE_OUT" "matches no installed instance" \
+        "unpatched check_connect_scripts() must not report any orphan for this fixture; got: $C2_BASE_OUT"
     C2_EXTRACT="$SANDBOX/lib-check-connect-halffix.sh"
     C2_PATCH_OK=true
     python3 - "$LIB_CONNECT_EXTRACT" "$C2_EXTRACT" <<'PYEOF' || C2_PATCH_OK=false
@@ -536,17 +556,17 @@ PYEOF
     if [ "$C2_PATCH_OK" != true ] || [ ! -s "$C2_EXTRACT" ]; then
         _block_note_fail "could not build the half-fix fixture (pin check failed) -- this negative control is not testing anything"
     else
-        C2_OUT="$(_run_check_connect "$C2_EXTRACT" "$CONNECT_SBX")"
+        C2_OUT="$(_run_check_connect "$C2_EXTRACT" "$C2_SBX")"
         assert_not_empty "$C2_OUT" "half-fix fixture produced no output at all -- broken control"
         assert_contains "$C2_OUT" "Checking Cockpit Connect Scripts" "half-fix fixture did not run real check_connect_scripts() logic"
         # Guard still resolves python3 fine (unpatched) so we reach the
         # heredoc -- but the bare downstream call fails silently under
         # RESOLVER_HIDDEN_PATH, so _installed comes back EMPTY: the
-        # genuinely-installed 'academy' instance now looks like an orphan
+        # genuinely-installed instance now looks like an orphan
         # on-disk script instead of a present, installed instance.
-        assert_contains "$C2_OUT" "matches no installed instance" \
-            "half-fix (bare downstream python3 heredoc) should misreport 'academy' as an orphan, not present; got: $C2_OUT"
-        assert_not_contains "$C2_OUT" "Connect script present for academy" \
+        assert_contains "$C2_OUT" "Connect script '${C2_INST}-connect.sh' matches no installed instance" \
+            "half-fix (bare downstream python3 heredoc) should misreport '${C2_INST}' as an orphan, not present; got: $C2_OUT"
+        assert_not_contains "$C2_OUT" "Connect script present for ${C2_INST}" \
             "half-fix must NOT produce the real present-instance verdict -- if it does, this control cannot distinguish resolve-only fixes from a real invocation fix"
     fi
 else
