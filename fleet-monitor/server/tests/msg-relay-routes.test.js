@@ -52,7 +52,8 @@ const { registerMsgRelayRoutes, readStore, writeStore } = msgRelay;
 // consumer depends on: a bad envelope must never crash the reporter's pull loop.
 // Requires fleet-monitor/client/node_modules (libsodium-wrappers) to be
 // installed — see fleet-monitor/client/package.json.
-const CLIENT_DIR = path.join(__dirname, '..', '..', 'client');
+// In the tap the same files ship under share/scripts/ (XACA-2160).
+const CLIENT_DIR = require('./helpers/tap-layout').fleetClientDir();
 const msgClient = require(path.join(CLIENT_DIR, 'msg-client.js'));
 const vaultKeygen = require(path.join(CLIENT_DIR, 'vault-keygen.js'));
 

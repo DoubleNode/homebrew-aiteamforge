@@ -33,6 +33,12 @@
  * basenames, excluded from the tap same as their old app files were).
  * ============================================================================
  */
+// XACA-2160: the golden baseline holds dates rendered in local time and was captured in
+// Central time, so on a UTC host (the tap's CI) the comparison failed on "Aug 1, 12:00 AM"
+// vs "Jul 31, 07:00 PM". Pin the zone here, the one module the generator and the test share,
+// before anything formats a date.
+process.env.TZ = 'America/Chicago';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadDashboardModule, loadConfigGlobal, MACHINE_FIXTURES } = require('./lcars-fleet-dashboard-jsdom-loader.js');

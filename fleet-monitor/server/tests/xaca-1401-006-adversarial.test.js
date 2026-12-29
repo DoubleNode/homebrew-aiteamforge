@@ -624,7 +624,7 @@ describe('4. payload integrity', () => {
 describe('5. Teams parity with kanban-hooks/release_notify_teams.py', () => {
     // XACA-0967: resolve relative to THIS checkout (was $HOME/dev-team, which tested the
     // main checkout in a worktree and failed 9 tests under a clean HOME).
-    const PY = path.join(__dirname, '..', '..', '..', 'kanban-hooks');
+    const PY = require('./helpers/tap-layout').KANBAN_HOOKS_DIR; // share/kanban-hooks in the tap (XACA-2160)
     let havePython = true;
     try { execFileSync('python3', ['-I', '--version'], { stdio: 'ignore' }); } catch (_e) { havePython = false; }
     const pyPayload = (shape, text) => JSON.parse(execFileSync('python3', ['-I', '-c',

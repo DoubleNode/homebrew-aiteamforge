@@ -48,12 +48,17 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { pageSkip } = require('./helpers/tap-layout');
 
 const PUBLIC_ROOT = path.join(__dirname, '..', 'public');
 
+// The tap does not ship lcars-doublenode.html, but it does ship the lcars2 script under test,
+// so there the lcars2 variant runs against the shipped lcars-all.html (XACA-2160).
+const LCARS2_PAGE = pageSkip('lcars2/lcars-doublenode.html') ? 'lcars2/lcars-all.html' : 'lcars2/lcars-doublenode.html';
+
 const VARIANTS = [
     { name: 'lcars',  html: 'lcars/lcars-dashboard.html',    js: 'lcars/js/lcars-engines.js' },
-    { name: 'lcars2', html: 'lcars2/lcars-doublenode.html',  js: 'lcars2/js/lcars-engines.js' }, // XACA-2014: was lcars-mainevent.html (removed)
+    { name: 'lcars2', html: LCARS2_PAGE,  js: 'lcars2/js/lcars-engines.js' }, // XACA-2014: was lcars-mainevent.html (removed)
 ];
 
 const SECRET_ENGINE = {

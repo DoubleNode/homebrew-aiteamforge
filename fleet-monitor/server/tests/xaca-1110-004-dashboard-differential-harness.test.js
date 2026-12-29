@@ -89,6 +89,7 @@ const {
     stableStringify
 } = require('./helpers/lcars-fleet-dashboard-matrix.js');
 const { loadDashboardModule, MACHINE_FIXTURES, PUBLIC_ROOT } = require('./helpers/lcars-fleet-dashboard-jsdom-loader.js');
+const { IN_TAP } = require('./helpers/tap-layout');
 const { loadClientApp, createDomStub } = require('./helpers/lcars-client-dom-stub.js');
 const { ISLCARS_CASES, CARD_CASES, captureIsLcarsTerminalCase, captureCardCase } = require('./helpers/lcars-terminal-card-matrix.js');
 
@@ -606,6 +607,8 @@ test('D1.4 functional check: a filtered dashboard\'s real (async) handler produc
 // into an enforced invariant." (design decision, D5 "Residual risk").
 
 function resolveTapLcars2JsDir() {
+    // XACA-2160: running inside the tap, the shipped files are this checkout's own.
+    if (IN_TAP) return path.join(PUBLIC_ROOT, 'lcars2', 'js');
     // This worktree's homebrew-tap submodule may be uninitialized (an empty
     // gitlink checkout) -- verified true for THIS worktree at the time this
     // suite was written. Falling back to the main dev-team repo's own tap

@@ -61,10 +61,9 @@ describe('timezone: push validator and send-time quiet hours agree', () => {
         ['Us/Eastern', false], ['America/North_dakota/Center', false],
     ];
     // Python's own _zone, one batched subprocess. Three outcomes, never a silent no-op:
-    // python3 or the reference module ABSENT -> explicit skip with the reason (e.g. the tap
-    // layout, where kanban-hooks/ is not beside fleet-monitor/); the subprocess RAN but failed
+    // python3 or the reference module ABSENT -> explicit skip with the reason; the subprocess RAN but failed
     // or printed unparseable output -> the parity test fails; otherwise rows are compared.
-    const HOOKS = path.join(__dirname, '..', '..', '..', 'kanban-hooks');
+    const HOOKS = require('./helpers/tap-layout').KANBAN_HOOKS_DIR;
     const PY = [
         'import json, sys',
         'sys.path.insert(0, sys.argv[1])',
@@ -102,6 +101,12 @@ describe('timezone: push validator and send-time quiet hours agree', () => {
     // Python lists 'Factory' but the JS runtime cannot evaluate it (Intl throws),
     // so JS is deliberately STRICTER there. Every other row must match exactly.
     const JS_STRICTER = new Set(['Factory']);
+    // XACA-2160: the ICU in Node 18 (74.x) DOES evaluate 'Factory' (as UTC), so there the
+    // validator accepts it, at push and at send alike. Node 20+ must keep refusing it.
+    const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
+    const factoryAccepted = NODE_MAJOR < 20 && (() => {
+        try { return Boolean(new Intl.DateTimeFormat('en-GB', { timeZone: 'Factory' })); } catch (_) { return false; }
+    })();
 
     // Drift guard, fail-open direction only: a bundled name this Python rejects would let the hub
     // honour a zone the Python side refuses. The reverse (Python knows a zone the bundle lacks) is
@@ -120,8 +125,10 @@ describe('timezone: push validator and send-time quiet hours agree', () => {
         if (missing.length) t.diagnostic(`python knows ${missing.length} zone(s) the bundle lacks (refused at push): ${missing.slice(0, 5).join(', ')}`);
     });
 
-    for (const [zone, ok] of CASES) {
+    for (const [zone, listed] of CASES) {
+        const ok = zone === 'Factory' ? factoryAccepted : listed;
         test(`${JSON.stringify(zone.slice(0, 40))} -> ${ok ? 'accepted' : 'refused'} at BOTH`, (t) => {
+            if (ok !== listed) t.diagnostic(`Node ${process.versions.node} (ICU ${process.versions.icu}) evaluates '${zone}', so this runtime accepts it; Node 20+ refuses it`);
             // JS_STRICTER zones are refused by JS whatever Python says (fail-closed), and whether
             // Python lists them depends on the machine's tzdata, so they are not compared.
             if (PY_RESULT !== null && !JS_STRICTER.has(zone)) {

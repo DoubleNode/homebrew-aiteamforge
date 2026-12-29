@@ -41,7 +41,7 @@ const { wireNotifyHub } = require('../lib/notify-routes');
 const { createImessageQueue, MAX_WAIT_S, TTL_MS } = require('../lib/notify-imessage-queue');
 const { createDeliveryReceiptSink } = require('../lib/notify-imessage-routes');
 const { createReceiptLog } = require('../lib/notify-receipts');
-const relay = require('../../client/imessage-relay.js');
+const relay = require(path.join(require('./helpers/tap-layout').fleetClientDir(), 'imessage-relay.js'));
 
 const RECIP = '+15550001234';
 const KEY = crypto.randomBytes(32).toString('hex');

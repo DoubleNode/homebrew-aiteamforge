@@ -65,6 +65,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { pageSkip, shippedPages } = require('./helpers/tap-layout');
 
 const PUBLIC_ROOT = path.join(__dirname, '..', 'public');
 const KIOSK_SRC = fs.readFileSync(path.join(PUBLIC_ROOT, 'shared/js/lcars-kiosk.js'), 'utf8');
@@ -114,7 +115,7 @@ const DASHBOARDS = [
 // Guard against this array silently falling out of step with the product.
 // If a fifth dashboard gains the toggle (or one loses it), this fails loudly
 // rather than leaving the new file uncovered the way three were before.
-test('[coverage] every production dashboard carrying #kiosk-mode-toggle is represented in DASHBOARDS', () => {
+test('[coverage] every production dashboard carrying #kiosk-mode-toggle is represented in DASHBOARDS', (t) => {
     const candidates = [];
     for (const dir of ['lcars', 'lcars2']) {
         const abs = path.join(PUBLIC_ROOT, dir);
@@ -129,7 +130,7 @@ test('[coverage] every production dashboard carrying #kiosk-mode-toggle is repre
     const covered = DASHBOARDS.map((d) => d.label).sort();
     assert.deepEqual(
         candidates.sort(),
-        covered,
+        shippedPages(t, covered),
         'every dashboard shipping the kiosk toggle must have a DASHBOARDS entry'
     );
     // XACA-2014: was 5 -- lcars2/lcars-mainevent.html was removed.
@@ -232,8 +233,9 @@ function getToggle(document) {
 // ============================================================================
 
 for (const spec of DASHBOARDS) {
+    const skip = pageSkip(spec.label);
 
-    test(`[${spec.label}] toggle exists in the real rendered document, is a real checkbox, reachable by id`, async () => {
+    test(`[${spec.label}] toggle exists in the real rendered document, is a real checkbox, reachable by id`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             await boot(inst);
@@ -244,7 +246,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] on load, checked reflects isEnabled() when the stored preference is 'false'`, async () => {
+    test(`[${spec.label}] on load, checked reflects isEnabled() when the stored preference is 'false'`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'false');
@@ -255,7 +257,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] on load, checked reflects isEnabled() when the stored preference is 'true'`, async () => {
+    test(`[${spec.label}] on load, checked reflects isEnabled() when the stored preference is 'true'`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'true');
@@ -266,7 +268,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] on load, checked reflects the default when nothing is stored`, async () => {
+    test(`[${spec.label}] on load, checked reflects the default when nothing is stored`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, undefined);
@@ -276,7 +278,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] a real 'change' event to unchecked reaches setEnabled(false) and genuinely stops idle monitoring`, async () => {
+    test(`[${spec.label}] a real 'change' event to unchecked reaches setEnabled(false) and genuinely stops idle monitoring`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'true');
@@ -310,7 +312,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] a real 'change' event back to checked re-arms idle monitoring`, async () => {
+    test(`[${spec.label}] a real 'change' event back to checked re-arms idle monitoring`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'false');
@@ -336,7 +338,7 @@ for (const spec of DASHBOARDS) {
     // here, exactly like the browser delivering another tab's write TO this
     // tab (the write to inst.window.localStorage mirrors what that other
     // tab's own write would have already left behind in the shared store).
-    test(`[${spec.label}] a real 'storage' event to 'false' unchecks the REAL checkbox and genuinely stops idle monitoring (cross-tab sync)`, async () => {
+    test(`[${spec.label}] a real 'storage' event to 'false' unchecks the REAL checkbox and genuinely stops idle monitoring (cross-tab sync)`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'true');
@@ -361,7 +363,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] a real 'storage' event to 'true' checks the REAL checkbox and genuinely re-arms idle monitoring (cross-tab sync)`, async () => {
+    test(`[${spec.label}] a real 'storage' event to 'true' checks the REAL checkbox and genuinely re-arms idle monitoring (cross-tab sync)`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             setStoredPreference(inst.window, 'false');
@@ -385,7 +387,7 @@ for (const spec of DASHBOARDS) {
         } finally { teardown(inst); }
     });
 
-    test(`[${spec.label}] label/control association is real, and the control is keyboard-reachable`, async () => {
+    test(`[${spec.label}] label/control association is real, and the control is keyboard-reachable`, { skip: skip }, async () => {
         const inst = loadDashboard(spec);
         try {
             await boot(inst);

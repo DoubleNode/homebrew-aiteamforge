@@ -37,6 +37,8 @@ const LCARS_COPY = path.join(PUBLIC_DIR, 'lcars', 'js', 'fleet-api-auth.js');
 const LCARS2_COPY = path.join(PUBLIC_DIR, 'lcars2', 'js', 'fleet-api-auth.js');
 const { createFleetApiAuth } = require(LCARS_COPY);
 
+const { shippedPages } = require('./helpers/tap-layout');
+
 const TOKEN = 'test-admin-token-not-a-real-secret';
 
 // ===========================================================================
@@ -112,13 +114,13 @@ describe('wiring — every mutating browser fetch goes through fleetApiFetch', (
     const callerPages = pages.filter((p) => CALLER_SCRIPTS.test(fs.readFileSync(path.join(PUBLIC_DIR, p), 'utf8')));
 
     // XACA-2014: was 5 pages -- lcars2/lcars-mainevent.html was removed.
-    test('the 4 pages that load a caller script are the ones the design lists', () => {
-        assert.deepEqual(callerPages.sort(), [
+    test('the 4 pages that load a caller script are the ones the design lists', (t) => {
+        assert.deepEqual(callerPages.sort(), shippedPages(t, [
             'lcars/lcars-dashboard.html',
             'lcars2/lcars-all.html',
             'lcars2/lcars-doublenode.html',
             'lcars2/lcars-index.html',
-        ]);
+        ]));
     });
 
     for (const p of callerPages) {

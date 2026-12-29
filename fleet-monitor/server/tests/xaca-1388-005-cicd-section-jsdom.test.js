@@ -415,6 +415,7 @@ test('refresh: schemaVersion 2 payload still renders (forward compatible)', asyn
 const DASH_CSS = path.join(PUBLIC_ROOT, 'lcars', 'css', 'lcars-dashboards.css');
 const THEME_CSS = path.join(PUBLIC_ROOT, 'lcars', 'css', 'lcars-fleet-theme.css');
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
+const { tapSkip } = require('./helpers/tap-layout');
 
 function busyJob(over) {
     return Object.assign({ id: 1, workflow: 'wf', job: 'jb', branch: 'b', startedAt: '2026-10-02T16:50:00Z',
@@ -422,15 +423,17 @@ function busyJob(over) {
 }
 
 // 012: the runbook the empty state points at must really exist.
-test('empty state: referenced runbook path exists in the repo (XACA-1388-012)', () => {
+test('empty state: referenced runbook path exists in the repo (XACA-1388-012)', (t) => {
     const env = renderFixture('empty');
     const text = normText(env.el.querySelector('[data-cicd-empty]'));
     const refs = text.match(/docs\/[A-Za-z0-9_.\-]+\.md/g) || [];
     assert.ok(refs.length >= 1, 'empty state names a docs/*.md runbook: ' + text);
+    assert.ok(!/CI_RUNNERS\.md/.test(text), 'stale pointer must be gone');
     refs.forEach(function (ref) {
+        const reason = ref === 'docs/ci-runner-runbook.md' && tapSkip(ref); // XACA-2160: only this doc may be absent, only in the tap
+        if (reason) { t.skip(reason); return; }
         assert.ok(fs.existsSync(path.join(REPO_ROOT, ref)), 'referenced doc must exist: ' + ref);
     });
-    assert.ok(!/CI_RUNNERS\.md/.test(text), 'stale pointer must be gone');
 });
 
 // 013: missing/unparseable generatedAt

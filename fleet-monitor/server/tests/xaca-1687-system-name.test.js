@@ -343,7 +343,8 @@ test('UX GUARD (016): every self-coloured class in the v1 machine-row header has
     assert.deepEqual(offenders, [], 'classes rendered on the alert-red offline card with no black-text override');
 });
 
-test('UX (022): .visually-hidden is defined (never display:none) in the stylesheet each card UI loads', () => {
+const { shippedPages } = require('./helpers/tap-layout');
+test('UX (022): .visually-hidden is defined (never display:none) in the stylesheet each card UI loads', (t) => {
     for (const rel of ['lcars/css/lcars-fleet.css', 'lcars2/css/lcars-fleet.css']) {
         const css = fs.readFileSync(path.join(PUBLIC_ROOT, rel), 'utf8');
         const rule = (css.match(/(^|\n)\.visually-hidden\s*\{([^}]*)\}/) || [])[2];
@@ -351,7 +352,7 @@ test('UX (022): .visually-hidden is defined (never display:none) in the styleshe
         assert.match(rule, /clip\s*:\s*rect\(0,\s*0,\s*0,\s*0\)/, rel + ': clipped, still in the a11y tree');
         assert.doesNotMatch(rule, /display\s*:\s*none|visibility\s*:\s*hidden/, rel + ': must stay readable');
     }
-    for (const html of ['lcars/lcars-dashboard.html', 'lcars2/lcars-doublenode.html']) {
+    for (const html of shippedPages(t, ['lcars/lcars-dashboard.html', 'lcars2/lcars-all.html', 'lcars2/lcars-doublenode.html'])) {
         const src = fs.readFileSync(path.join(PUBLIC_ROOT, html), 'utf8');
         assert.match(src, /href="css\/lcars-fleet\.css/, html + ' loads lcars-fleet.css');
     }

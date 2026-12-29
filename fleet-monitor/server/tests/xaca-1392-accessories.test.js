@@ -138,10 +138,12 @@ describe('001 persistence', () => {
 });
 
 describe('001 git + tap-mirror exclusion (the two lists must match one-for-one)', () => {
-    const gitignore = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8');
-    const syncTap = fs.readFileSync(path.join(REPO_ROOT, 'sync-tap.sh'), 'utf8');
+    const skip = require('./helpers/tap-layout').tapSkip('sync-tap.sh');
     for (const suffix of ['accessories.json', 'accessories.json.tmp-*', 'accessories.json.corrupt-*']) {
-        test(`.gitignore, sync_dir find, and RUNTIME-STATE-GUARD all list ${suffix}`, () => {
+        test(`.gitignore, sync_dir find, and RUNTIME-STATE-GUARD all list ${suffix}`, { skip }, () => {
+            // Read here, not in the describe body: node 22 exits 0 when a describe body throws (XACA-2160).
+            const gitignore = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8');
+            const syncTap = fs.readFileSync(path.join(REPO_ROOT, 'sync-tap.sh'), 'utf8');
             assert.ok(gitignore.includes(`fleet-monitor/server/data/${suffix}\n`), '.gitignore');
             assert.ok(syncTap.includes(`-not -path "*/fleet-monitor/server/data/${suffix}" \\`), 'sync_dir find');
             assert.ok(syncTap.includes(`fleet-monitor/server/data/${suffix}|\\`), 'runtime-state guard case list');

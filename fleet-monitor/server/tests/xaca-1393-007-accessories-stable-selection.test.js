@@ -29,6 +29,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { pageSkip } = require('./helpers/tap-layout');
 
 const PUB = path.join(__dirname, '..', 'public');
 const OLD_V1 = process.env.XACA1393_OLD_V1;
@@ -185,7 +186,8 @@ test('v1: readings keep refreshing while the select has focus', async () => {
 const A11Y_PAGES = [['v1', 'lcars/lcars-dashboard.html'], ['v2', 'lcars2/lcars-all.html'], ['v2', 'lcars2/lcars-index.html'],
     ['v2', 'lcars2/lcars-doublenode.html']]; // XACA-2014: lcars2/lcars-mainevent.html removed
 for (const [tree, page] of A11Y_PAGES) {
-    test('a11y: ' + page + ' attach/detach controls have names that identify the accessory', async () => {
+    const skip = pageSkip(page);
+    test('a11y: ' + page + ' attach/detach controls have names that identify the accessory', { skip: skip }, async () => {
         const pg = await boot(tree, page);
         try {
             pg.state.data.accessories[0].attached_machine_ids = [MID.c];
@@ -251,9 +253,10 @@ const stubFetch = (pg, sent, onWrite) => {
 };
 
 for (const { tree, page } of PAGES) {
+    const skip = pageSkip(page);
     const tag = page + ': ';
 
-    test(tag + '(a) changed-reading poll keeps the pick; ATTACH sends it', async () => {
+    test(tag + '(a) changed-reading poll keeps the pick; ATTACH sends it', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = []; stubFetch(pg, sent);
@@ -271,7 +274,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + '(b) picker focused during the rebuild keeps the pick', async () => {
+    test(tag + '(b) picker focused during the rebuild keeps the pick', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = []; stubFetch(pg, sent);
@@ -290,7 +293,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + '(c) write on card B, poll, then ATTACH on card A sends A\'s own pick', async () => {
+    test(tag + '(c) write on card B, poll, then ATTACH on card A sends A\'s own pick', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             pg.state.data.accessories[1].attached_machine_ids = [MID.a];
@@ -321,7 +324,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + '(d) placeholder selected: ATTACH sends nothing, before and after a poll', async () => {
+    test(tag + '(d) placeholder selected: ATTACH sends nothing, before and after a poll', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = []; stubFetch(pg, sent);
@@ -334,7 +337,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + '(e) picked machine leaves the fleet: falls back to the placeholder, ATTACH sends nothing', async () => {
+    test(tag + '(e) picked machine leaves the fleet: falls back to the placeholder, ATTACH sends nothing', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = []; stubFetch(pg, sent);
@@ -352,7 +355,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + '(f) machines array reverses between polls: pick survives by machine id', async () => {
+    test(tag + '(f) machines array reverses between polls: pick survives by machine id', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = []; stubFetch(pg, sent);
@@ -370,7 +373,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + 'ATTACH is disabled until a real machine is picked (XACA-1393-021)', async () => {
+    test(tag + 'ATTACH is disabled until a real machine is picked (XACA-1393-021)', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const btn = () => cards(pg)[0].querySelector(BTN);
@@ -389,7 +392,7 @@ for (const { tree, page } of PAGES) {
     });
 
     // Advisory: keyboard focus is restored to the same control after a rebuild.
-    test(tag + 'focus is restored to select / ATTACH / the same DETACH after a rebuild', async () => {
+    test(tag + 'focus is restored to select / ATTACH / the same DETACH after a rebuild', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             pg.state.data.accessories[0].attached_machine_ids = [MID.a, MID.b];
@@ -426,7 +429,7 @@ for (const { tree, page } of PAGES) {
     const live = (pg) => pg.d.getElementById(pg.T.content).parentNode.querySelector('.accessory-sr-only[aria-live="polite"]');
     const inCard0 = (pg, el) => cards(pg)[0] && cards(pg)[0].contains(el);
 
-    test(tag + 'DETACH: focus stays on the card (not body) and the result is announced', async () => {
+    test(tag + 'DETACH: focus stays on the card (not body) and the result is announced', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             pg.state.data.accessories[0].attached_machine_ids = [MID.a];
@@ -449,7 +452,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + 'ATTACH after picking: focus stays on the card (not body) and the result is announced', async () => {
+    test(tag + 'ATTACH after picking: focus stays on the card (not body) and the result is announced', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             const sent = [];
@@ -472,7 +475,7 @@ for (const { tree, page } of PAGES) {
         } finally { pg.close(); }
     });
 
-    test(tag + 'write while focus is elsewhere does not steal focus', async () => {
+    test(tag + 'write while focus is elsewhere does not steal focus', { skip: skip }, async () => {
         const pg = await boot(tree, page, 2);
         try {
             pg.state.data.accessories[0].attached_machine_ids = [MID.a];

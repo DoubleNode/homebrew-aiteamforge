@@ -16,6 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { shippedPages } = require('./helpers/tap-layout');
 
 const PUB = path.join(__dirname, '..', 'public');
 const HOSTILE = '<img src=x onerror="window.__pwn=1">';
@@ -322,9 +323,9 @@ test('CSS: narrow-width rule keeps .notify-fr-table a real table; th[scope=row] 
     assert.match(css, /\.notify-fr-table th\[scope="row"\][^}]*border-bottom: 1px solid/);
 });
 
-test('XACA-1527-005: container on all 4 pages; ?v= cache-busters bumped and consistent', () => {
+test('XACA-1527-005: container on all 4 pages; ?v= cache-busters bumped and consistent', (t) => {
     const vers = new Set();
-    for (const p of PAGES) {
+    for (const p of shippedPages(t, PAGES)) {
         const h = fs.readFileSync(path.join(PUB, p), 'utf8');
         assert.equal((h.match(/id="notify-fleet-routes"/g) || []).length, 1, p + ': container');
         const js = /lcars-notify-connections\.js\?v=(\w+)"/.exec(h);
