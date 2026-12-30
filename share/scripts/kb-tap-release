@@ -126,7 +126,11 @@ Flags:
                     Needs zsh on PATH (fail closed without it).
                   - <outer-remote>/develop's homebrew-tap gitlink is recordable: equal
                     to tap main, or behind it only by commits that pass the same
-                    trailer and path checks (XACA-1828).
+                    trailer and path checks (XACA-1828);
+                  - if any new commit touches .github/workflows/, the release App's
+                    installation has the workflows:write permission (XACA-2178; read with
+                    the App's JWT, no token is minted). Only such a push asks for a token
+                    with contents:write + workflows:write, and it says so.
                 After the lock is taken tap main is re-fetched and must be unchanged,
                 and HEAD must still be the commit that was checked. After the tap push,
                 STILL UNDER THE LOCK, it records the new tap head in develop's
@@ -141,7 +145,9 @@ Flags:
                 Cannot be combined with a bump level, --push-only, --no-push or
                 --tap-ahead-release. --dry-run runs every precondition and nothing
                 else (no lock, no token, no push). --as-human is allowed, with the loud
-                banner, and is refused by GitHub once STRICT is applied.
+                banner, but the tap-main ruleset refuses it for anyone who cannot bypass
+                it; --dry-run --as-human asks GitHub (via gh) and fails when it would be
+                refused, or when that cannot be determined (XACA-2178).
                 --dry-run also prints the develop record commit it would push.
   --record-tap-edit
                 Recovery (XACA-1828): run ONLY the develop-record step for the CURRENT
@@ -196,7 +202,8 @@ Release identity (XACA-1170-003) — one-time setup, per machine:
     # 0600 (or TAP_RELEASE_APP_KEY_PATH=/path/to/key). A group/world-readable
     # key is refused. The App id and key are never defaulted or guessed.
   A short-lived installation token scoped to homebrew-aiteamforge with
-  contents:write only is minted per run and handed to git through GIT_CONFIG_*
+  contents:write only (plus workflows:write for a --push-tap-edit that touches
+  .github/workflows/, and for nothing else: XACA-2178) is minted per run and handed to git through GIT_CONFIG_*
   environment variables — never argv, never disk, never git config. The
   credential headers are scoped to the tap's own URL (git's http.<url>.* /
   credential.<url>.* keys), so a git command that reaches another repo — e.g. the
@@ -205,7 +212,9 @@ Release identity (XACA-1170-003) — one-time setup, per machine:
   the config/URL checks, the tap-writer lock wait and preflight, immediately
   before the first push, so a long KB_TAP_RELEASE_LOCK_WAIT cannot age it. It is
   not minted for --dry-run or --no-push (they push nothing); --dry-run only
-  checks that the App id and key resolve, without touching the network.
+  checks that the App id and key resolve, without touching the network
+  (--push-tap-edit --dry-run also fetches, and reads the App's permissions when the
+  push contains workflow edits).
   Every App git call also pins GIT_ASKPASS=false and REFUSES to run when an inherited
   GIT_CONFIG_PARAMETERS (a `git -c` wrapper) sets credential.*, url.*, http.*,
   protocol.*, include*, or core.sshCommand/askPass/gitProxy/hooksPath: git applies those
@@ -831,6 +840,10 @@ TAP_APP_API="https://api.github.com"
 TAP_APP_ID=""
 TAP_APP_KEY=""
 TAP_APP_TOKEN=""          # never exported, never echoed
+# XACA-2178: 1 = ask for workflows:write as well. GitHub refuses a push that changes
+# .github/workflows/ without it. Set in exactly one place: push_tap_edit_main, when the commits
+# being pushed touch that directory. Every other push keeps the contents-only token.
+TAP_APP_WANT_WORKFLOWS=0
 TAP_PUSH_MODE="human"     # "app" once a token is minted (or still "human" for --as-human)
 TAP_PUSH_TARGET="origin"  # becomes the explicit tap URL in app mode
 
@@ -996,9 +1009,9 @@ _tap_app_api() {
   fi
 }
 
-_tap_app_mint_inner() {
-  local now payload signing_input signature jwt out code body inst repo_name
-  repo_name="${TAP_APP_SLUG#*/}"
+# _tap_app_jwt — print a short-lived App JWT. Callers run with xtrace off (_tap_app_untraced).
+_tap_app_jwt() {
+  local now payload signing_input signature
   now="$(date +%s)"
   # iat backdated 60s for clock skew; exp 480s (GitHub rejects > 600s).
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 480))" "$TAP_APP_ID")"
@@ -1007,60 +1020,112 @@ _tap_app_mint_inner() {
     echo "Error: could not sign the App JWT — is '${TAP_APP_KEY}' a valid RSA private key?" >&2
     return 1
   }
-  jwt="${signing_input}.${signature}"
+  printf '%s' "${signing_input}.${signature}"
+}
 
-  out="$(_tap_app_api GET "${TAP_APP_API}/repos/${TAP_APP_SLUG}/installation" "$jwt")" || {
+# _tap_app_installation JWT — print the App's installation record for the tap (JSON). Read-only.
+_tap_app_installation() {
+  local out code
+  out="$(_tap_app_api GET "${TAP_APP_API}/repos/${TAP_APP_SLUG}/installation" "$1")" || {
     echo "Error: could not reach api.github.com to resolve the App installation." >&2
     return 1
   }
-  code="${out##*$'\n'}"; body="${out%$'\n'*}"
+  code="${out##*$'\n'}"
   case "$code" in
     200) ;;
     401) echo "Error: GitHub rejected the App JWT (HTTP 401) — wrong App id, or the key is not this App's." >&2; return 1 ;;
     404) echo "Error: the release App is not installed on ${TAP_APP_SLUG} (HTTP 404) — install it in the org UI." >&2; return 1 ;;
     *)   echo "Error: installation lookup failed (HTTP ${code})." >&2; return 1 ;;
   esac
+  printf '%s' "${out%$'\n'*}"
+}
+
+_tap_app_workflows_remedy() {
+  echo "       An organization owner must set Repository permissions > Workflows to 'Read and write' on the" >&2
+  echo "       aiteamforge-release App AND accept the request on its installation (XACA-2178)." >&2
+}
+
+_tap_app_mint_inner() {
+  local jwt out code body inst repo_name perms rc=0
+  repo_name="${TAP_APP_SLUG#*/}"
+  jwt="$(_tap_app_jwt)" || return 1
+  body="$(_tap_app_installation "$jwt")" || return 1
   inst="$(printf '%s' "$body" | python3 -I -c 'import json,sys; print(int(json.load(sys.stdin)["id"]))' 2>/dev/null)" || {
     echo "Error: unparseable installation response." >&2; return 1; }
 
+  perms='{"contents":"write"}'
+  if [ "$TAP_APP_WANT_WORKFLOWS" -eq 1 ]; then perms='{"contents":"write","workflows":"write"}'; fi
   out="$(_tap_app_api POST "${TAP_APP_API}/app/installations/${inst}/access_tokens" "$jwt" \
-        "{\"repositories\":[\"${repo_name}\"],\"permissions\":{\"contents\":\"write\"}}")" || {
+        "{\"repositories\":[\"${repo_name}\"],\"permissions\":${perms}}")" || {
     echo "Error: could not reach api.github.com to mint the installation token." >&2
     return 1
   }
   code="${out##*$'\n'}"; body="${out%$'\n'*}"
   if [ "$code" != "201" ]; then
     echo "Error: installation token request failed (HTTP ${code})." >&2
+    if [ "$TAP_APP_WANT_WORKFLOWS" -eq 1 ]; then
+      echo "       This push edits .github/workflows/, so workflows:write was requested; the installation may not have it." >&2
+      _tap_app_workflows_remedy
+    fi
     return 1
   fi
-  # Refuse a token broader than asked for: contents:write on exactly this repo.
-  TAP_APP_TOKEN="$(printf '%s' "$body" | REPO_NAME="$repo_name" python3 -I -c '
+  # Refuse a token whose scope is not what was asked for: contents:write on exactly this repo,
+  # plus workflows:write when (and ONLY when) this push needs it (XACA-2178).
+  TAP_APP_TOKEN="$(printf '%s' "$body" | REPO_NAME="$repo_name" WANT_WORKFLOWS="$TAP_APP_WANT_WORKFLOWS" python3 -I -c '
 import json, os, sys
 d = json.load(sys.stdin)
 perms = d.get("permissions") or {}
 repos = [r.get("name") for r in (d.get("repositories") or [])]
 if perms.get("contents") != "write" or repos != [os.environ["REPO_NAME"]]:
     sys.exit(3)
+if os.environ["WANT_WORKFLOWS"] == "1":
+    if perms.get("workflows") != "write":
+        sys.exit(4)
+elif "workflows" in perms:
+    sys.exit(5)
 sys.stdout.write(d["token"])
-' 2>/dev/null)" || {
+' 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
     TAP_APP_TOKEN=""
-    echo "Error: the minted token is missing, or not scoped to exactly ${TAP_APP_SLUG} with contents:write." >&2
+    case "$rc" in
+      4) echo "Error: the minted token lacks workflows:write, which this push needs (it edits .github/workflows/)." >&2
+         _tap_app_workflows_remedy ;;
+      5) echo "Error: the minted token carries a workflows permission this push did not ask for — refusing the wider token." >&2 ;;
+      *) echo "Error: the minted token is missing, or not scoped to exactly ${TAP_APP_SLUG} with contents:write." >&2 ;;
+    esac
     return 1
-  }
+  fi
   [ -n "$TAP_APP_TOKEN" ] || { echo "Error: empty installation token." >&2; return 1; }
   return 0
 }
 
-# tap_app_mint_token — xtrace is forced off for the duration: with `bash -x` the
-# JWT and token would otherwise be echoed into the trace.
-tap_app_mint_token() {
+# _tap_app_check_workflows_inner — XACA-2178: does the installation hold workflows:write? Asks
+# with the App JWT only (a read); no installation token is minted. Returns 1 on "no" AND on "could
+# not tell".
+_tap_app_check_workflows_inner() {
+  local jwt body have
+  jwt="$(_tap_app_jwt)" || return 1
+  body="$(_tap_app_installation "$jwt")" || return 1
+  have="$(printf '%s' "$body" | python3 -I -c 'import json,sys; print((json.load(sys.stdin).get("permissions") or {}).get("workflows") or "none")' 2>/dev/null)" || {
+    echo "Error: unparseable installation response." >&2; return 1; }
+  [ "$have" = "write" ] && return 0
+  echo "Error: the release App's installation has workflows: ${have}, and this push needs write." >&2
+  _tap_app_workflows_remedy
+  return 1
+}
+
+# _tap_app_untraced FN — run FN with xtrace forced off: with `bash -x` the JWT and token would
+# otherwise be echoed into the trace.
+_tap_app_untraced() {
   local xt=0 rc=0
   case $- in *x*) xt=1 ;; esac
   set +x
-  _tap_app_mint_inner || rc=$?
+  "$1" || rc=$?
   if [ "$xt" -eq 1 ]; then set -x; fi
   return "$rc"
 }
+tap_app_mint_token()                 { _tap_app_untraced _tap_app_mint_inner; }
+tap_app_check_workflows_permission() { _tap_app_untraced _tap_app_check_workflows_inner; }
 
 # tap_app_refuse_inherited_git_params — XACA-1170-047. git applies an inherited
 # GIT_CONFIG_PARAMETERS (what `git -c k=v` exports to children) AFTER the
@@ -1191,7 +1256,12 @@ tap_release_identity_prepare() {
 # tap push. A failure aborts before anything is committed (release path) or pushed.
 tap_release_identity_mint() {
   [ "$TAP_PUSH_MODE" = "app-pending" ] || return 0   # --as-human: nothing to mint
-  echo "  Minting a short-lived aiteamforge-release installation token (contents:write, ${TAP_APP_SLUG##*/} only)..."
+  local scope="contents:write"
+  if [ "$TAP_APP_WANT_WORKFLOWS" -eq 1 ]; then
+    scope="contents:write + workflows:write"
+    echo "  NOTE: WIDER TOKEN for this push only: it edits .github/workflows/, so workflows:write is requested too."
+  fi
+  echo "  Minting a short-lived aiteamforge-release installation token (${scope}, ${TAP_APP_SLUG##*/} only)..."
   tap_app_mint_token || return 1
   TAP_PUSH_MODE="app"
   echo "  Tap pushes will run as the aiteamforge-release App."
@@ -1318,6 +1388,7 @@ KB_TAP_LOCK_ACQUIRED=0
 
 PTE_MAP_FILE=""; PTE_DIRS_FILE=""; PTE_FILES_FILE=""; PTE_OWNED_FILE=""; PTE_SHAS_FILE=""; PTE_OFFENCES_FILE=""; PTE_SYNC_ROOT=""; PTE_SYNC_SCRIPT=""
 PTE_BASE=""; PTE_HEAD=""
+PTE_WORKFLOW_PATHS=""   # XACA-2178: .github/workflows paths the new commits touch, one per line
 
 # Removed by _kb_tap_release_cleanup on every exit path. PTE_SYNC_ROOT is a mktemp -d directory
 # this script created; the recursive remove is guarded so an empty or foreign value can never
@@ -1595,6 +1666,37 @@ pte_check_commit() {
   rm -f "$dt"
 }
 
+# pte_detect_workflow_edits — XACA-2178. Sets PTE_WORKFLOW_PATHS from EVERY new commit, not the net
+# diff: GitHub checks each pushed commit, so an edit that a later commit reverts still counts. Exact
+# case, as GitHub matches it. Returns 1 when git cannot answer (the caller refuses).
+pte_detect_workflow_edits() {
+  local list
+  PTE_WORKFLOW_PATHS=""
+  list="$(git -C "$TAP_DIR" diff-tree --stdin --root --no-commit-id -r --no-renames --name-only -- .github/workflows < "$PTE_SHAS_FILE")" || return 1
+  [ -z "$list" ] || PTE_WORKFLOW_PATHS="$(LC_ALL=C sort -u <<<"$list")"
+}
+
+# pte_check_human_can_push — XACA-2178, --as-human --dry-run only. Asks GitHub whether the rulesets on
+# tap main let the current gh user update it. Anything but a clear yes fails the dry run, including
+# "could not tell": a dry run must not pass for a push GitHub will refuse. The real --as-human push is
+# not gated on this; GitHub decides it.
+pte_check_human_can_push() {
+  local ids id can
+  if ! ids="$(gh api "repos/${TAP_APP_SLUG}/rules/branches/main" --jq '.[] | select(.type == "update") | .ruleset_id' 2>/dev/null)"; then
+    check_fail "--as-human: could not read the rulesets on tap main with 'gh api' (gh missing, not signed in, or offline), so this dry run cannot tell whether GitHub would accept the push. Tap main is normally restricted to the publisher and release Apps."
+    return 0
+  fi
+  for id in $ids; do
+    can="$(gh api "repos/${TAP_APP_SLUG}/rulesets/${id}" --jq '.current_user_can_bypass' 2>/dev/null)" || can="unknown"
+    case "$can" in
+      always|exempt) ;;
+      *) check_fail "--as-human would be REFUSED by GitHub: ruleset ${id} restricts updates of tap main and you cannot bypass it (current_user_can_bypass: ${can:-unknown}). Push as the release App: drop --as-human."
+         return 0 ;;
+    esac
+  done
+  check_pass "--as-human: no ruleset on tap main refuses your push."
+}
+
 # pte_preconditions — everything checked BEFORE the lock and before a token exists.
 # Prints a PASS/FAIL table; every failure is counted in FAIL_COUNT. Sets PTE_BASE / PTE_HEAD.
 pte_preconditions() {
@@ -1640,6 +1742,24 @@ pte_preconditions() {
     return 1
   fi
   check_pass "The new range is linear (no merge commits)."
+
+  # XACA-2178: a workflow edit needs a permission that no other push needs.
+  if ! pte_detect_workflow_edits; then
+    check_fail "could not tell whether the new commits touch .github/workflows/."
+    return 1
+  fi
+  if [ -n "$PTE_WORKFLOW_PATHS" ]; then
+    echo "  This push contains WORKFLOW EDITS (GitHub requires the workflows permission for them):"
+    sed 's/^/           /' <<<"$PTE_WORKFLOW_PATHS"
+    if [ "$TAP_PUSH_MODE" != "human" ]; then
+      if tap_app_check_workflows_permission; then
+        check_pass "The release App's installation has workflows:write; this push will use a WIDER token (contents:write + workflows:write)."
+      else
+        check_fail "GitHub would refuse this push: the release App's workflows:write permission is missing or could not be confirmed (details above)."
+      fi
+    fi
+  fi
+  if [ "$DRY_RUN" -eq 1 ] && [ "$TAP_PUSH_MODE" = "human" ]; then pte_check_human_can_push; fi
 
   # (b)+(c) trailer and publisher-owned paths, per commit
   if ! pte_build_owned_map; then
@@ -2005,6 +2125,8 @@ push_tap_edit_main() {
     exit 1
   fi
 
+  # XACA-2178: the one place the wider token is asked for (see TAP_APP_WANT_WORKFLOWS).
+  if [ -n "$PTE_WORKFLOW_PATHS" ]; then TAP_APP_WANT_WORKFLOWS=1; fi
   tap_release_identity_mint_or_exit
   echo "=== --push-tap-edit: ${PTE_HEAD} -> tap main ==="
   # The exact commit that was verified, with an explicit destination ref: never `push origin
@@ -2037,6 +2159,10 @@ push_tap_edit_main() {
   echo "  the next release cut records each tap-only commit's SUBJECT as its note (XACA-1929). Nothing else to do."
   exit 0
 }
+
+# XACA-2178: a local refs/replace/* entry would show the checks below a different commit from the one
+# the push sends, hiding a workflow edit or a publisher-owned path. Read the real objects.
+if [ "$RECORD_TAP_EDIT" -eq 1 ] || [ "$PUSH_TAP_EDIT" -eq 1 ]; then export GIT_NO_REPLACE_OBJECTS=1; fi
 
 if [ "$RECORD_TAP_EDIT" -eq 1 ]; then
   record_tap_edit_main
