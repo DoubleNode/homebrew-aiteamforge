@@ -355,7 +355,7 @@ _iterm_state_unlock() {
 # set_claude_active [tab_id] [pid] — add a Claude PID to this tab's set.
 # Optional $1: explicit tab_id; when omitted/empty, resolved via _iterm_tab_id.
 # Optional $2: the Claude PID; when omitted/empty, resolved via
-# _claude_owner_pid, falling back to this shell's PID.
+# _claude_owner_pid; when neither yields a PID, the call is a no-op.
 # Idempotent: adding a PID already in the set changes nothing, so the
 # SessionStart re-fires on resume/clear/compact cannot leak.
 # When the live set goes from empty to non-empty:
@@ -392,7 +392,16 @@ set_claude_active() {
         if [ -z "$pid" ]; then
             pid=$(_claude_owner_pid) || pid=""
         fi
-        [ -n "$pid" ] || pid="$$"
+        # No owner PID means no claude process to track. Falling back to $$
+        # (this short-lived subshell) would add an entry the next read prunes
+        # at once, flashing the prefix on and leaving the tab inconsistent, so
+        # skip the set entirely (XACA-1843 review advisory).
+        if [ -z "$pid" ]; then
+            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
+                printf '[iterm2_badge_helper] set_claude_active: no claude owner PID; skipping\n' >&2
+            fi
+            return 0
+        fi
         case "$pid" in *[!0-9]*) return 0 ;; esac
 
         mkdir -p "$ITERM_REFCOUNT_DIR"
