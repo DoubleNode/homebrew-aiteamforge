@@ -202,18 +202,23 @@ def _fire_iterm2_tab_active(session_name=None, window_name=None, session_id=None
         if pane_tty:
             env["PANE_TTY"] = pane_tty
 
+        # XACA-1843: the tab state is a set of live Claude PIDs, not a
+        # refcount. Resolve this session's Claude PID once and record it as
+        # line 2 of the session map so the Stop hook removes exactly this PID
+        # (line 1 stays the tab_id; older readers only use line 1).
         cmd = f"""source '{helper_path}'
 tab_id=$(_iterm_tab_id)
 if [ "$tab_id" != "unknown" ]; then
+    claude_pid=$(_claude_owner_pid) || claude_pid=""
     if [ -n "${{SESSION_ID:-}}" ] && [ -n "${{SESSION_MAP_DIR:-}}" ]; then
         mkdir -p "$SESSION_MAP_DIR"
-        printf '%s\\n' "$tab_id" > "$SESSION_MAP_DIR/$SESSION_ID.tmp" \\
+        printf '%s\\n%s\\n' "$tab_id" "$claude_pid" > "$SESSION_MAP_DIR/$SESSION_ID.tmp" \\
             && mv "$SESSION_MAP_DIR/$SESSION_ID.tmp" "$SESSION_MAP_DIR/$SESSION_ID"
     fi
     if [ -n "${{PANE_TTY:-}}" ]; then
-        set_claude_active "$tab_id" >> "$PANE_TTY"
+        set_claude_active "$tab_id" "$claude_pid" >> "$PANE_TTY"
     else
-        set_claude_active "$tab_id"
+        set_claude_active "$tab_id" "$claude_pid"
     fi
 fi"""
 

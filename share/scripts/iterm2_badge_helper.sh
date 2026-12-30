@@ -6,12 +6,14 @@
 #   iterm2_set_user_var     — low-level: fire OSC 1337 SetUserVar (tmux-aware)
 #   set_claude_badge        — set the claude_badge user-var to the agent name
 #   clear_claude_badge      — clear the claude_badge user-var
-#   set_claude_active       — increment per-tab refcount; prepend "C " to the tab title
-#                             when count goes 0→1 (via iTerm2 Python API)
-#   clear_claude_active     — decrement per-tab refcount; strip "C " from the tab title
-#                             when count hits 0 (via iTerm2 Python API)
+#   set_claude_active       — add a live Claude PID to this tab's PID set; prepend
+#                             "C " to the tab title when the set goes empty→non-empty
+#   clear_claude_active     — remove a PID (and every dead PID) from the set; strip
+#                             "C " from the tab title when the set becomes empty
 #   _iterm_tab_id           — resolve the current iTerm2 tab identity (ITERM_SESSION_ID or TTY)
-#   _iterm_refcount_file    — resolve the path to this tab's refcount file
+#   _iterm_refcount_file    — resolve the path to this tab's state (PID-set) file
+#   _claude_owner_pid       — resolve the PID of the nearest `claude` ancestor
+#   _iterm_pidset_live      — read a state file, printing only live, de-duplicated PIDs
 #   _fire_claude_tab_prefix — internal: call scripts/iterm2_tab_title_prefix.py
 #
 # Design note (XACA-0214 round 2):
@@ -22,11 +24,45 @@
 # override that bypasses the format. Switched to writing `tab.titleOverride`
 # directly via iTerm2's Python API, which co-exists with academy's existing
 # per-tab label scheme.
+#
+# Design note (XACA-1843): the per-tab state used to be an integer refcount.
+# It leaked upward without bound (observed 8 and 92) because the SessionStart
+# hook fires on startup/resume/clear/compact (several increments per process)
+# while a process exits only once, and because headless `claude -p` runs inside
+# an interactive pane incremented that tab but their exit was classified as a
+# turn-end by kanban-stop.py and never decremented. The state is now a SET of
+# Claude PIDs (one `pid:<N>` line each): set adds idempotently, clear removes,
+# and EVERY read prunes PIDs that fail `kill -0`. The tab is active only while
+# a live PID remains, so re-fires are harmless and crash/headless leaks heal on
+# the next read. A legacy integer file has no `pid:` lines and reads as empty.
+# Known limit: a recycled PID keeps the tab marked until that process exits.
 
 # ---------------------------------------------------------------------------
-# Refcount directory (created lazily)
+# State directory (created lazily). Name kept for compatibility with
+# scripts/onscreen-heal.sh and the sessions/ mapping subdirectory.
 # ---------------------------------------------------------------------------
 ITERM_REFCOUNT_DIR="${HOME}/.claude/.iterm_tab_refcount"
+
+# ---------------------------------------------------------------------------
+# XACA-1843 bug 1: resolve this file's directory ONCE, at source time.
+# _fire_claude_tab_prefix used `dirname "${BASH_SOURCE[0]:-$0}"` at CALL time.
+# Under zsh BASH_SOURCE is unset and, inside a function, $0 is the FUNCTION
+# NAME, so dirname was "." and the prefix helper was looked up in the CWD:
+# _cc_launch's synchronous clear silently failed unless the user happened to
+# be in ~/aiteamforge. zsh's `%x` prompt escape names the file being sourced;
+# it is read through eval so bash never has to parse zsh-only syntax.
+# ---------------------------------------------------------------------------
+_iterm_badge_helper_src=""
+if [ -n "${BASH_VERSION:-}" ]; then
+    _iterm_badge_helper_src="${BASH_SOURCE[0]:-}"
+elif [ -n "${ZSH_VERSION:-}" ]; then
+    eval '_iterm_badge_helper_src="${(%):-%x}"'
+fi
+[ -n "$_iterm_badge_helper_src" ] || _iterm_badge_helper_src="$0"
+_ITERM_BADGE_HELPER_DIR="$(cd "$(dirname "$_iterm_badge_helper_src")" 2>/dev/null && pwd)" \
+    || _ITERM_BADGE_HELPER_DIR=""
+export _ITERM_BADGE_HELPER_DIR
+unset _iterm_badge_helper_src
 
 # ---------------------------------------------------------------------------
 # Resolve the iTerm2 tab-title helper and the Python interpreter that can run
@@ -36,10 +72,10 @@ ITERM_REFCOUNT_DIR="${HOME}/.claude/.iterm_tab_refcount"
 # ---------------------------------------------------------------------------
 _fire_claude_tab_prefix() {
     local action="$1"   # --activate or --deactivate
-    # Resolve the helper relative to this file's location, so the call works
-    # whether sourced from ~/dev-team, a worktree, or any other checkout.
-    local helper_dir
-    helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || return 0
+    # Resolved at source time (see _ITERM_BADGE_HELPER_DIR above), so the call
+    # works from any CWD and under both bash and zsh.
+    local helper_dir="${_ITERM_BADGE_HELPER_DIR:-}"
+    [ -n "$helper_dir" ] || return 0
     local helper="$helper_dir/scripts/iterm2_tab_title_prefix.py"
     [ -f "$helper" ] || return 0
 
@@ -54,6 +90,7 @@ _fire_claude_tab_prefix() {
 
     "$python_bin" "$helper" "$action" >/dev/null 2>&1 || true
 }
+
 
 # ---------------------------------------------------------------------------
 # Low-level: fire OSC 1337 SetUserVar (works with tmux DCS passthrough)
@@ -203,225 +240,250 @@ _release_lock() {
 }
 
 # ---------------------------------------------------------------------------
-# claude_active: set (increment refcount)
+# PID-set helpers (XACA-1843)
 # ---------------------------------------------------------------------------
 
-# set_claude_active [tab_id] — increment the per-tab refcount.
-# Optional $1: explicit tab_id; when omitted, resolved via _iterm_tab_id.
-# When the count transitions from 0 to 1:
+# _claude_owner_pid — echo the PID of the nearest ancestor process that is
+# Claude Code, starting from this shell. Returns 1 (prints nothing) when no
+# such ancestor exists within 12 levels.
+#
+# The hooks run as claude → [sh -c] → python3 → bash -c, so the nearest claude
+# ancestor is the session that fired the hook. For a headless `claude -p` run
+# from an interactive session's Bash tool, the NEAREST claude is the headless
+# one, so each process registers its own PID and drops out on its own exit.
+# CLAUDE_ACTIVE_PID overrides the walk (tests, and callers that already know).
+_claude_owner_pid() {
+    if [ -n "${CLAUDE_ACTIVE_PID:-}" ]; then
+        printf '%s' "$CLAUDE_ACTIVE_PID"
+        return 0
+    fi
+    local pid="$$" depth=0 comm="" args=""
+    while [ "$depth" -lt 12 ]; do
+        case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$pid" -gt 1 ] || return 1
+        comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+        case "${comm##*/}" in
+            claude|claude.exe)
+                printf '%s' "$pid"
+                return 0
+                ;;
+            node)
+                # npm-installed Claude Code runs as node; match on its argv.
+                args=$(ps -o args= -p "$pid" 2>/dev/null)
+                case "$args" in
+                    *claude-code*|*/bin/claude*)
+                        printf '%s' "$pid"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+        depth=$((depth + 1))
+    done
+    return 1
+}
+
+# _iterm_pidset_live <state_file> — print the file's live PIDs, one per line,
+# de-duplicated, in file order. Only `pid:<digits>` lines count: a legacy
+# integer refcount (or any garbage) reads as an empty set. A PID is live when
+# `kill -0` succeeds; everything else is pruned by simply not being printed.
+_iterm_pidset_live() {
+    local file="$1" line="" p="" seen=" "
+    [ -f "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            pid:*) p="${line#pid:}" ;;
+            *) continue ;;
+        esac
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        case "$seen" in *" $p "*) continue ;; esac
+        if kill -0 "$p" 2>/dev/null; then
+            printf '%s\n' "$p"
+            seen="$seen$p "
+        fi
+    done < "$file"
+}
+
+# _iterm_pidset_write <state_file> <newline-separated PIDs> — atomically
+# replace the state file (tmp + mv); delete it when the set is empty.
+_iterm_pidset_write() {
+    local file="$1" pids="$2" line=""
+    if [ -z "$pids" ]; then
+        rm -f -- "$file" "${file}.tmp"
+        return 0
+    fi
+    printf '%s\n' "$pids" | while IFS= read -r line; do
+        if [ -n "$line" ]; then printf 'pid:%s\n' "$line"; fi
+    done > "${file}.tmp"
+    mv "${file}.tmp" "$file"
+}
+
+# _iterm_state_lock <state_file> — take the per-tab lock; sets
+# _ITERM_LOCK_MODE to "flock" or "mkdir" for _iterm_state_unlock. Must run in
+# the CALLER's shell (not a $(...) subshell) so the flock fd stays open.
+# flock (Linux) locks fd 9 on the state file itself, matching
+# scripts/onscreen-heal.sh; macOS has no flock and uses an atomic mkdir lock
+# at <state_file>.lock. A timed-out mkdir lock proceeds unlocked.
+_iterm_state_lock() {
+    local file="$1"
+    if command -v flock >/dev/null 2>&1; then
+        # APPEND mode (>>) so opening the fd never truncates the set.
+        # shellcheck disable=SC2094
+        exec 9>>"$file"
+        flock 9
+        _ITERM_LOCK_MODE="flock"
+    else
+        _acquire_lock "${file}.lock" || true
+        _ITERM_LOCK_MODE="mkdir"
+    fi
+}
+
+# _iterm_state_unlock <state_file>
+_iterm_state_unlock() {
+    if [ "${_ITERM_LOCK_MODE:-}" = "flock" ]; then
+        exec 9>&-
+    else
+        _release_lock "${1}.lock"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# claude_active: set (add PID)
+# ---------------------------------------------------------------------------
+
+# set_claude_active [tab_id] [pid] — add a Claude PID to this tab's set.
+# Optional $1: explicit tab_id; when omitted/empty, resolved via _iterm_tab_id.
+# Optional $2: the Claude PID; when omitted/empty, resolved via
+# _claude_owner_pid, falling back to this shell's PID.
+# Idempotent: adding a PID already in the set changes nothing, so the
+# SessionStart re-fires on resume/clear/compact cannot leak.
+# When the live set goes from empty to non-empty:
+#   - (XACA-1144) fires iterm2_set_user_var claude_active "1" — the OSC 1337
+#     transport (tmux DCS passthrough aware) that a REMOTE team's viewing
+#     terminal mirrors via scripts/iterm2_claude_active_watch.py, started by
+#     <team>-connect.sh. Harmless locally: nothing reads user.claude_active.
 #   - fires _fire_claude_tab_prefix --activate, which mutates titleOverride
-#     directly via the LOCAL iTerm2 Python API (XACA-0214 round 2/3). This is
-#     the mechanism for a Claude session running on the SAME machine as the
-#     iTerm2 it must update; it is a silent no-op on a remote/headless box
-#     with no local iTerm2 to call into.
-#   - (XACA-1144) ALSO fires iterm2_set_user_var claude_active "1" — the same
-#     OSC 1337 transport already used for claude_badge above, now reused to
-#     carry the active/idle signal across ssh+tmux (via tmux DCS passthrough)
-#     to a REMOTE team's viewing terminal. A window-scoped local watcher
-#     (scripts/iterm2_claude_active_watch.py, started by <team>-connect.sh)
-#     subscribes to this var on the viewing side and mutates that tab's
-#     titleOverride there. Harmless on a local (non-remote) session: nothing
-#     currently reads user.claude_active locally (the Dynamic Profile
-#     format-string route that would have read it was rejected — see
-#     DESIGN-DECISION-005.md R2), so this just sets an unused var.
+#     via the LOCAL iTerm2 Python API (XACA-0214 round 2/3); a silent no-op on
+#     a remote/headless box.
+# ORDER IS LOAD-BEARING (XACA-1144-009): callers wrap this in a 2s timeout and
+# the local Python API call costs 1.17s warm / ~3.1s cold, so the 0.03s OSC
+# goes first. XACA-1843: the state is written and the lock released BEFORE
+# either fire, so a timeout kill during the slow call can neither lose the
+# update nor orphan the lock.
 # Safe to call from Claude Code hooks; never crashes the caller.
 set_claude_active() {
     (
-        # Resolve tab_id: use explicit arg if provided, else call resolver.
-        local tab_id
+        local tab_id="" pid="" state_file="" live="" was_empty=0
         if [ -n "${1:-}" ]; then
             tab_id="$1"
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] set_claude_active: tab_id from arg: %s\n' "$tab_id" >&2
-            fi
         else
             tab_id=$(_iterm_tab_id)
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] set_claude_active: tab_id from resolver: %s\n' "$tab_id" >&2
-            fi
+        fi
+        if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
+            printf '[iterm2_badge_helper] set_claude_active: tab_id=%s\n' "$tab_id" >&2
         fi
         # No-op if we cannot determine tab context.
         if [ "$tab_id" = "unknown" ]; then
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] set_claude_active: no tab context, skipping\n' >&2
-            fi
             return 0
         fi
 
+        pid="${2:-}"
+        if [ -z "$pid" ]; then
+            pid=$(_claude_owner_pid) || pid=""
+        fi
+        [ -n "$pid" ] || pid="$$"
+        case "$pid" in *[!0-9]*) return 0 ;; esac
+
         mkdir -p "$ITERM_REFCOUNT_DIR"
-        local refcount_file
-        refcount_file=$(_iterm_refcount_file "$tab_id")
-        local lock_dir="${refcount_file}.lock"
+        state_file=$(_iterm_refcount_file "$tab_id")
+        _iterm_state_lock "$state_file"
 
-        # Acquire lock (flock preferred; spin-lock fallback).
-        local lock_fd=""
-        if command -v flock >/dev/null 2>&1; then
-            # flock is available — use it on the refcount file itself.
-            # Open in APPEND mode (>>) so the file is not truncated before we
-            # read the current count. flock works on the fd regardless of mode.
-            # shellcheck disable=SC2094
-            # SC2094: flock does not read/write the file descriptor here.
-            exec 9>>"$refcount_file"
-            flock 9
-            lock_fd="9"
-        else
-            _acquire_lock "$lock_dir"
+        live=$(_iterm_pidset_live "$state_file")
+        [ -n "$live" ] || was_empty=1
+        case "
+$live
+" in
+            *"
+$pid
+"*) ;;
+            *)
+                if [ -n "$live" ]; then
+                    live="$live
+$pid"
+                else
+                    live="$pid"
+                fi
+                ;;
+        esac
+        _iterm_pidset_write "$state_file" "$live"
+        _iterm_state_unlock "$state_file"
+
+        if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
+            printf '[iterm2_badge_helper] set_claude_active: pid=%s was_empty=%s\n' "$pid" "$was_empty" >&2
         fi
-
-        # Read current count (default 0 if file absent or unreadable).
-        local count=0
-        if [ -f "$refcount_file" ]; then
-            count=$(cat "$refcount_file" 2>/dev/null || echo "0")
-            # Strip whitespace/newlines; default to 0 if non-numeric.
-            count=$(printf '%s' "$count" | tr -d '[:space:]')
-            case "$count" in
-                ''|*[!0-9]*) count=0 ;;
-            esac
-        fi
-
-        # Prepend "C " to the tab title when transitioning from 0 to active.
-        if [ "$count" -eq 0 ]; then
-            # XACA-1144: fire the transport-level OSC FIRST so a remote
-            # viewing terminal's window-scoped watcher can mirror this
-            # transition. Writes to this function's stdout — the caller
-            # (kanban-session-start.py) redirects that to the pane's tty so
-            # the escape reaches the terminal instead of being captured.
-            #
-            # ORDER IS LOAD-BEARING (XACA-1144-009). The callers wrap this in
-            # subprocess.run(..., timeout=2). _fire_claude_tab_prefix drives
-            # the LOCAL iTerm2 Python API and measures 1.17s warm / ~3.1s cold
-            # — up to the entire budget. On a REMOTE box it is also guaranteed
-            # useless, since the local iTerm2 it reaches is not the one anyone
-            # is looking at. Running it first meant a cold cache could burn the
-            # timeout before the one line remote teams actually depend on ever
-            # ran, silently dropping the signal. The OSC costs 0.032s; emitting
-            # it first makes the remote path independent of the local path's
-            # latency. Do not reorder these two.
+        if [ "$was_empty" -eq 1 ]; then
             iterm2_set_user_var claude_active "1"
             _fire_claude_tab_prefix --activate
-        fi
-
-        local new_count=$((count + 1))
-
-        # Write new count atomically (write to .tmp, then mv).
-        printf '%s\n' "$new_count" > "${refcount_file}.tmp"
-        mv "${refcount_file}.tmp" "$refcount_file"
-
-        # Release lock.
-        if [ -n "$lock_fd" ]; then
-            exec 9>&-
-        else
-            _release_lock "$lock_dir"
         fi
     ) || true
 }
 
 # ---------------------------------------------------------------------------
-# claude_active: clear (decrement refcount)
+# claude_active: clear (remove PID, prune dead)
 # ---------------------------------------------------------------------------
 
-# clear_claude_active [tab_id] — decrement the per-tab refcount.
-# Optional $1: explicit tab_id; when omitted, resolved via _iterm_tab_id.
-# When the count reaches (or is already) 0:
-#   - fires _fire_claude_tab_prefix --deactivate (LOCAL iTerm2 Python API,
-#     see set_claude_active's comment above for why this is a no-op remotely)
-#   - (XACA-1144) ALSO fires iterm2_set_user_var claude_active "0" over the
-#     same OSC 1337 transport, for the window-scoped remote-team watcher
-#     (scripts/iterm2_claude_active_watch.py) to pick up.
-# and deletes the refcount file. Never lets count go below 0.
+# clear_claude_active [tab_id] [pid] — remove a PID from this tab's set.
+# Optional $1: explicit tab_id; when omitted/empty, resolved via _iterm_tab_id.
+# Optional $2: the PID to remove. Without it the call only prunes dead PIDs —
+# which is what _cc_launch wants, since its `claude` has already exited.
+# When the live set is (or becomes) empty: fires the claude_active "0" OSC
+# first, then _fire_claude_tab_prefix --deactivate (same ordering note as
+# set_claude_active), and the state file is deleted.
 # Safe to call from Claude Code hooks; never crashes the caller.
 clear_claude_active() {
     (
-        # Resolve tab_id: use explicit arg if provided, else call resolver.
-        local tab_id
+        local tab_id="" pid="" state_file="" live="" kept="" line=""
         if [ -n "${1:-}" ]; then
             tab_id="$1"
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] clear_claude_active: tab_id from arg: %s\n' "$tab_id" >&2
-            fi
         else
             tab_id=$(_iterm_tab_id)
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] clear_claude_active: tab_id from resolver: %s\n' "$tab_id" >&2
-            fi
         fi
-        # No-op if we cannot determine tab context.
+        if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
+            printf '[iterm2_badge_helper] clear_claude_active: tab_id=%s\n' "$tab_id" >&2
+        fi
         if [ "$tab_id" = "unknown" ]; then
-            if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
-                printf '[iterm2_badge_helper] clear_claude_active: no tab context, skipping\n' >&2
-            fi
             return 0
         fi
+        pid="${2:-}"
 
-        local refcount_file
-        refcount_file=$(_iterm_refcount_file "$tab_id")
-        local lock_dir="${refcount_file}.lock"
+        state_file=$(_iterm_refcount_file "$tab_id")
 
-        # If file doesn't exist, refcount is already 0 — ensure the tab prefix is clear.
-        if [ ! -f "$refcount_file" ]; then
-            # XACA-1144-009: OSC first — see the ordering note in
-            # set_claude_active. The local prefix call can consume the
-            # caller's whole 2s timeout budget; the OSC must not sit behind it.
+        # No state: nothing is active — make sure the prefix is clear.
+        if [ ! -f "$state_file" ]; then
             iterm2_set_user_var claude_active "0"
             _fire_claude_tab_prefix --deactivate
             return 0
         fi
 
-        mkdir -p "$ITERM_REFCOUNT_DIR"
-
-        # Acquire lock.
-        local lock_fd=""
-        if command -v flock >/dev/null 2>&1; then
-            # APPEND mode (>>) — truncate mode (>) would zero the file before
-            # we read, making every invocation see count=0.
-            # shellcheck disable=SC2094
-            exec 9>>"$refcount_file"
-            flock 9
-            lock_fd="9"
-        else
-            _acquire_lock "$lock_dir"
+        _iterm_state_lock "$state_file"
+        live=$(_iterm_pidset_live "$state_file")
+        if [ -n "$pid" ] && [ -n "$live" ]; then
+            kept=$(printf '%s\n' "$live" | while IFS= read -r line; do
+                if [ "$line" != "$pid" ]; then printf '%s\n' "$line"; fi
+            done)
+            live="$kept"
         fi
+        _iterm_pidset_write "$state_file" "$live"
+        _iterm_state_unlock "$state_file"
 
-        # Read current count.
-        local count=0
-        if [ -f "$refcount_file" ]; then
-            count=$(cat "$refcount_file" 2>/dev/null || echo "0")
-            count=$(printf '%s' "$count" | tr -d '[:space:]')
-            case "$count" in
-                ''|*[!0-9]*) count=0 ;;
-            esac
+        if [ "${CLAUDE_ACTIVE_DEBUG:-0}" = "1" ]; then
+            printf '[iterm2_badge_helper] clear_claude_active: pid=%s remaining=%s\n' \
+                "${pid:-<prune-only>}" "$(printf '%s' "$live" | tr '\n' ' ')" >&2
         fi
-
-        # Decrement, clamped to 0.
-        local new_count=$((count - 1))
-        if [ "$new_count" -lt 0 ]; then
-            new_count=0
-        fi
-
-        if [ "$new_count" -eq 0 ]; then
-            # Last session gone — strip the "C " prefix and remove the state file.
-            # XACA-1144-009: OSC first — see the ordering note in
-            # set_claude_active. The local prefix call can consume the
-            # caller's whole 2s timeout budget; the OSC must not sit behind it.
+        if [ -z "$live" ]; then
             iterm2_set_user_var claude_active "0"
             _fire_claude_tab_prefix --deactivate
-            # Release lock before removing the file to avoid orphaned locks.
-            if [ -n "$lock_fd" ]; then
-                exec 9>&-
-                lock_fd=""
-            else
-                _release_lock "$lock_dir"
-            fi
-            rm -f "$refcount_file"
-        else
-            # Still sessions active — write decremented count.
-            printf '%s\n' "$new_count" > "${refcount_file}.tmp"
-            mv "${refcount_file}.tmp" "$refcount_file"
-            if [ -n "$lock_fd" ]; then
-                exec 9>&-
-            else
-                _release_lock "$lock_dir"
-            fi
         fi
     ) || true
 }
@@ -432,10 +494,10 @@ clear_claude_active() {
 # Bash-only. In zsh, `export -f NAME` is equivalent to `typeset -gxf NAME`,
 # which PRINTS the function body to stdout — so sourcing this helper from an
 # interactive zsh (as claude_code_cc_aliases.sh does after `claude` exits)
-# dumped all ten function definitions to the user's terminal on every CC
-# exit. Guard with BASH_VERSION so zsh skips the block. The functions are
-# still defined (definitions run earlier); we only lose function export to
-# child processes, which zsh doesn't honor in bash's format anyway.
+# dumped every function definition to the user's terminal on every CC exit.
+# Guard with BASH_VERSION so zsh skips the block. The functions are still
+# defined (definitions run earlier); we only lose function export to child
+# processes, which zsh doesn't honor in bash's format anyway.
 # ---------------------------------------------------------------------------
 if [ -n "${BASH_VERSION:-}" ]; then
     export -f iterm2_set_user_var
@@ -448,186 +510,18 @@ if [ -n "${BASH_VERSION:-}" ]; then
     export -f _acquire_lock
     export -f _release_lock
     export -f _fire_claude_tab_prefix
+    export -f _claude_owner_pid
+    export -f _iterm_pidset_live
+    export -f _iterm_pidset_write
+    export -f _iterm_state_lock
+    export -f _iterm_state_unlock
 fi
 
 # ---------------------------------------------------------------------------
-# Default behaviour when sourced (not invoked with test-refcount)
+# Default behaviour when sourced with arguments: set the badge.
+# Regression tests: tests/test-iterm2-badge-helper-pidset.sh (XACA-1843; they
+# replace the old in-file `test-refcount` integer-refcount self-test).
 # ---------------------------------------------------------------------------
-if [ "${1:-}" != "test-refcount" ] && [ "$#" -gt 0 ]; then
+if [ "$#" -gt 0 ]; then
     set_claude_badge "$@"
-fi
-
-# ---------------------------------------------------------------------------
-# Self-test block — invoke as: ./iterm2_badge_helper.sh test-refcount
-#
-# Exercises set_claude_active / clear_claude_active refcount semantics.
-# Does NOT require iTerm2 or tmux to be running — fires are no-ops without a
-# real terminal but the state-file logic is fully exercised.
-# ---------------------------------------------------------------------------
-if [ "${1:-}" = "test-refcount" ]; then
-    # Use a temporary directory so we don't pollute real refcount state.
-    TEST_DIR=$(mktemp -d)
-    # shellcheck disable=SC2064
-    # SC2064: we want $TEST_DIR expanded now so cleanup uses the current value.
-    trap "rm -rf '$TEST_DIR'" EXIT
-
-    # Override the refcount dir and force a known tab id. We unset TMUX/
-    # TMUX_PANE so _iterm_tab_id falls through to ITERM_SESSION_ID — otherwise
-    # (when run inside tmux) it would resolve to the real client_tty and the
-    # test file name would vary at runtime.
-    ITERM_REFCOUNT_DIR="$TEST_DIR"
-    unset TMUX
-    unset TMUX_PANE
-    export ITERM_SESSION_ID="test-tab-selftest"
-
-    PASS=0
-    FAIL=0
-
-    _assert_count() {
-        local label="$1"
-        local expected="$2"
-        local file="${TEST_DIR}/test-tab-selftest"
-        local actual=0
-        if [ -f "$file" ]; then
-            actual=$(cat "$file" | tr -d '[:space:]')
-        fi
-        if [ "$actual" = "$expected" ]; then
-            printf 'PASS: %s (count=%s)\n' "$label" "$actual"
-            PASS=$((PASS + 1))
-        else
-            printf 'FAIL: %s — expected %s, got %s\n' "$label" "$expected" "$actual"
-            FAIL=$((FAIL + 1))
-        fi
-    }
-
-    _assert_file_absent() {
-        local label="$1"
-        local file="${TEST_DIR}/test-tab-selftest"
-        if [ ! -f "$file" ]; then
-            printf 'PASS: %s (file absent)\n' "$label"
-            PASS=$((PASS + 1))
-        else
-            printf 'FAIL: %s — file still present with content: %s\n' \
-                   "$label" "$(cat "$file")"
-            FAIL=$((FAIL + 1))
-        fi
-    }
-
-    # --- Test 1: three increments → count = 3 ---
-    set_claude_active
-    set_claude_active
-    set_claude_active
-    _assert_count "after 3x set_claude_active" "3"
-
-    # --- Test 2: three decrements → count = 0, file deleted ---
-    clear_claude_active
-    clear_claude_active
-    clear_claude_active
-    _assert_file_absent "after 3x clear_claude_active (file should be deleted)"
-
-    # --- Test 3: extra decrement does not go negative ---
-    # After file is gone, one more clear should be a no-op (or reset to 0).
-    clear_claude_active
-    _assert_file_absent "after extra clear_claude_active (count must not go negative)"
-
-    # --- Test 4: _iterm_tab_id prefers tmux client_tty over ITERM_SESSION_ID ---
-    # Verify the XACA-0214 round-3 fix: in tmux, the stale ITERM_SESSION_ID
-    # must NOT be used. The resolver should fall back to a non-stale source.
-    # We can't fake a real tmux client_tty in a pure-shell test, so we simulate
-    # by setting TMUX/TMUX_PANE to empty placeholders that cause the tmux
-    # display-message call to fail — _iterm_tab_id should then skip past the
-    # tmux branch and reach the ITERM_SESSION_ID fallback. That confirms the
-    # branch structure is correct even if tmux resolution fails.
-    (
-        export TMUX="/tmp/fake-tmux-socket-selftest"
-        export TMUX_PANE="%999"
-        tab_id=$(_iterm_tab_id)
-        if [ "$tab_id" = "test-tab-selftest" ]; then
-            printf 'PASS: tmux branch falls back to ITERM_SESSION_ID when tmux resolution fails (got %s)\n' "$tab_id"
-        else
-            printf 'FAIL: tmux fallback — expected test-tab-selftest, got %s\n' "$tab_id"
-            exit 1
-        fi
-    )
-    if [ $? -eq 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
-
-    # -----------------------------------------------------------------------
-    # Helpers for parameterised assertions (Tests 5–8).
-    # -----------------------------------------------------------------------
-    _assert_file_count() {
-        local label="$1" file="$2" expected="$3" actual=0
-        if [ -f "$file" ]; then
-            actual=$(cat "$file" | tr -d '[:space:]')
-        fi
-        if [ "$actual" = "$expected" ]; then
-            printf 'PASS: %s (count=%s)\n' "$label" "$actual"
-            PASS=$((PASS + 1))
-        else
-            printf 'FAIL: %s — expected %s, got %s\n' "$label" "$expected" "$actual"
-            FAIL=$((FAIL + 1))
-        fi
-    }
-
-    _assert_file_absent_at() {
-        local label="$1" file="$2"
-        if [ ! -f "$file" ]; then
-            printf 'PASS: %s (file absent)\n' "$label"
-            PASS=$((PASS + 1))
-        else
-            printf 'FAIL: %s — file still present\n' "$label"
-            FAIL=$((FAIL + 1))
-        fi
-    }
-
-    # --- Test 5: explicit tab_id creates file at expected path ---
-    # Unset ITERM_SESSION_ID so the resolver cannot kick in accidentally.
-    unset ITERM_SESSION_ID
-    set_claude_active "explicit-test-tab-5"
-    _assert_file_count "T5: explicit set creates refcount file (count=1)" \
-        "${TEST_DIR}/explicit-test-tab-5" "1"
-    clear_claude_active "explicit-test-tab-5"
-    _assert_file_absent_at "T5: explicit clear deletes refcount file" \
-        "${TEST_DIR}/explicit-test-tab-5"
-
-    # --- Test 6: explicit vs resolver use different refcount files ---
-    export ITERM_SESSION_ID="resolver-test-tab-6"
-    unset TMUX
-    unset TMUX_PANE
-    set_claude_active                       # resolver → resolver-test-tab-6
-    set_claude_active "explicit-test-tab-6" # explicit  → explicit-test-tab-6
-    _assert_file_count "T6: resolver set creates its own file (count=1)" \
-        "${TEST_DIR}/resolver-test-tab-6" "1"
-    _assert_file_count "T6: explicit set creates separate file (count=1)" \
-        "${TEST_DIR}/explicit-test-tab-6" "1"
-    clear_claude_active                       # resolver path
-    clear_claude_active "explicit-test-tab-6" # explicit path
-    unset ITERM_SESSION_ID
-
-    # --- Test 7: explicit tab_id with slashes gets sanitized ---
-    unset ITERM_SESSION_ID
-    set_claude_active "/dev/ttys999"
-    _assert_file_count "T7: slash-containing tab_id sanitized to underscores (count=1)" \
-        "${TEST_DIR}/_dev_ttys999" "1"
-    clear_claude_active "/dev/ttys999"
-    _assert_file_absent_at "T7: clear with slash tab_id deletes sanitized file" \
-        "${TEST_DIR}/_dev_ttys999"
-
-    # --- Test 8: empty explicit arg falls through to resolver ---
-    export ITERM_SESSION_ID="fallback-test-tab-8"
-    unset TMUX
-    unset TMUX_PANE
-    set_claude_active ""   # empty string → treated as no arg → resolver
-    _assert_file_count "T8: empty arg falls through to resolver (count=1)" \
-        "${TEST_DIR}/fallback-test-tab-8" "1"
-    clear_claude_active "" # empty string → resolver path
-    unset ITERM_SESSION_ID
-
-    printf '\n'
-    printf 'Results: %d passed, %d failed\n' "$PASS" "$FAIL"
-
-    if [ "$FAIL" -eq 0 ]; then
-        exit 0
-    else
-        exit 1
-    fi
 fi

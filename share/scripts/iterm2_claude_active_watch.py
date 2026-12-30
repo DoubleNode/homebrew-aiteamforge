@@ -57,7 +57,8 @@ Idempotency (must match iterm2_tab_title_prefix.py's contract exactly):
 
 Refcounting for multiple Claude sessions in one tab (XACA-0214's
 _iterm_refcount_file / set_claude_active, DELIBERATELY MIRRORED, not reused):
-    iterm2_badge_helper.sh refcounts in a FILE under
+    iterm2_badge_helper.sh keeps a per-tab set of live Claude PIDs (XACA-1843;
+    formerly an integer refcount) in a FILE under
     ~/.claude/.iterm_tab_refcount/ because each hook invocation there is an
     independent, short-lived process (a SessionStart/Stop hook) that needs to
     coordinate with sibling processes it cannot hold a reference to. This
@@ -67,7 +68,7 @@ _iterm_refcount_file / set_claude_active, DELIBERATELY MIRRORED, not reused):
     session ids per tab (see _apply_transition) guarded by one asyncio.Lock
     per watcher — no file, no lock directory, no cross-process race, because
     there is no second process to race against. The externally-visible
-    behaviour matches the badge helper's refcount exactly: the tab is
+    behaviour matches the badge helper's PID set exactly: the tab is
     prefixed on the first session's 0->1 transition and unprefixed only when
     the LAST active session in that tab goes back to 0.
 

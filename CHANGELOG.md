@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1843: Clear iTerm2 tab 'C ' prefix via live-PID set and zsh helper path (XACA-1843)
+- Tap files updated in this publish: `share/kanban-hooks/kanban-session-start.py`,`share/kanban-hooks/kanban-stop.py` `share/scripts/iterm2_badge_helper.sh`,`share/scripts/iterm2_claude_active_watch.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1756: Parametric connect starts a LCARS-only (half-started) team's agents (XACA-1756)
 - Tap files updated in this publish: `share/templates/team-connect-parametric.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2155: Class sharded CI jobs by base name; measure romulus slowdown (XACA-2155)

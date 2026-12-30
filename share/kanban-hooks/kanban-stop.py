@@ -299,6 +299,58 @@ def _resolve_pane_tty(session_name, window_name):
     return None
 
 
+def _read_session_map(session_id):
+    """Read the session->tab mapping written by the SessionStart hook.
+
+    Returns (tab_id, claude_pid, session_map_path); any element may be None.
+    Line 1 is the tab_id. Line 2 (XACA-1843) is the Claude PID that
+    SessionStart added to the tab's PID set; mappings written before
+    XACA-1843 have only line 1, which yields claude_pid=None.
+    """
+    tab_id = None
+    claude_pid = None
+    session_map_path = None
+    # Sanitize session_id: reject anything with path separators or null bytes
+    # (mirrors the defensive guard in kanban-session-start.py before path construction)
+    safe_session_id = ""
+    if session_id and "/" not in session_id and "\x00" not in session_id:
+        safe_session_id = session_id
+    if safe_session_id:
+        session_map_path = os.path.expanduser(
+            f"~/.claude/.iterm_tab_refcount/sessions/{safe_session_id}"
+        )
+        try:
+            with open(session_map_path, "r") as f:
+                lines = f.read().splitlines()
+            tab_id = (lines[0].strip() if lines else "") or None
+            pid_text = lines[1].strip() if len(lines) > 1 else ""
+            claude_pid = pid_text if pid_text.isdigit() else None
+            log_debug(
+                f"[Background] Session mapping hit: {session_map_path} → "
+                f"tab_id={tab_id} claude_pid={claude_pid}"
+            )
+        except FileNotFoundError:
+            log_debug(f"[Background] Session mapping miss (file not found): {session_map_path}")
+        except Exception as e:
+            log_debug(f"[Background] Session mapping read error: {e}")
+    elif session_id:
+        log_debug(f"[Background] session_id rejected by sanitizer: {session_id!r}")
+    else:
+        log_debug("[Background] No session_id provided; falling back to resolver-based clear")
+    return tab_id, claude_pid, session_map_path
+
+
+def _pid_is_dead(pid_text):
+    """True only when pid_text names a process that no longer exists."""
+    try:
+        os.kill(int(pid_text), 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, ValueError, TypeError, OverflowError):
+        return False
+    return False
+
+
 def _fire_iterm2_tab_clear(session_name=None, window_name=None, session_id=None):
     """Best-effort: call clear_claude_active via iterm2_badge_helper.sh.
 
@@ -338,30 +390,9 @@ def _fire_iterm2_tab_clear(session_name=None, window_name=None, session_id=None)
         log_debug("[Background] iterm2_badge_helper.sh not found; skipping claude_active clear")
         return
 
-    # Resolve tab_id from session mapping file written by SessionStart hook
-    tab_id = None
-    session_map_path = None
-    # Sanitize session_id: reject anything with path separators or null bytes
-    # (mirrors the defensive guard in kanban-session-start.py before path construction)
-    safe_session_id = ""
-    if session_id and "/" not in session_id and "\x00" not in session_id:
-        safe_session_id = session_id
-    if safe_session_id:
-        session_map_path = os.path.expanduser(
-            f"~/.claude/.iterm_tab_refcount/sessions/{safe_session_id}"
-        )
-        try:
-            with open(session_map_path, "r") as f:
-                tab_id = f.read().strip() or None
-            log_debug(f"[Background] Session mapping hit: {session_map_path} → tab_id={tab_id}")
-        except FileNotFoundError:
-            log_debug(f"[Background] Session mapping miss (file not found): {session_map_path}")
-        except Exception as e:
-            log_debug(f"[Background] Session mapping read error: {e}")
-    elif session_id:
-        log_debug(f"[Background] session_id rejected by sanitizer: {session_id!r}")
-    else:
-        log_debug("[Background] No session_id provided; falling back to resolver-based clear")
+    # Resolve tab_id (and, XACA-1843, the Claude PID) from the session mapping
+    # file written by the SessionStart hook.
+    tab_id, claude_pid, session_map_path = _read_session_map(session_id)
 
     try:
         pane_tty = _resolve_pane_tty(session_name, window_name)
@@ -370,6 +401,8 @@ def _fire_iterm2_tab_clear(session_name=None, window_name=None, session_id=None)
         env = os.environ.copy()
         if tab_id:
             env["TAB_ID"] = tab_id
+        if claude_pid:
+            env["CLAUDE_PID"] = claude_pid
         if pane_tty:
             env["PANE_TTY"] = pane_tty
         else:
@@ -379,15 +412,15 @@ def _fire_iterm2_tab_clear(session_name=None, window_name=None, session_id=None)
 source '{helper_path}'
 if [ -n "${{TAB_ID:-}}" ]; then
     if [ -n "${{PANE_TTY:-}}" ]; then
-        clear_claude_active "$TAB_ID" >> "$PANE_TTY"
+        clear_claude_active "$TAB_ID" "${{CLAUDE_PID:-}}" >> "$PANE_TTY"
     else
-        clear_claude_active "$TAB_ID"
+        clear_claude_active "$TAB_ID" "${{CLAUDE_PID:-}}"
     fi
 else
     if [ -n "${{PANE_TTY:-}}" ]; then
-        clear_claude_active >> "$PANE_TTY"
+        clear_claude_active "" "${{CLAUDE_PID:-}}" >> "$PANE_TTY"
     else
-        clear_claude_active
+        clear_claude_active "" "${{CLAUDE_PID:-}}"
     fi
 fi
 """
@@ -472,6 +505,21 @@ def delayed_check_and_remove(session_name, window_name, team, terminal, session_
 
         # All checks found Claude still running - this was a turn-end Stop
         log_debug("[Background] BLOCKED: Claude still running after all checks - this was a turn-end Stop")
+
+        # XACA-1843: "a claude is still on the pane TTY" is not "THIS claude is
+        # still running". A headless `claude -p` launched from an interactive
+        # session's pane exits while its parent keeps running, so the check
+        # above calls it a turn-end. If the PID this session registered is
+        # gone, remove it from the tab's PID set (the window itself stays:
+        # the interactive session still owns it).
+        _, claude_pid, _ = _read_session_map(session_id)
+        if claude_pid and _pid_is_dead(claude_pid):
+            log_debug(f"[Background] Session claude PID {claude_pid} is gone; clearing its tab-set entry")
+            _fire_iterm2_tab_clear(
+                session_name=session_name,
+                window_name=window_name,
+                session_id=session_id,
+            )
 
     except Exception as e:
         log_debug(f"[Background] Exception: {str(e)}")
