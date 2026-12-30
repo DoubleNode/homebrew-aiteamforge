@@ -12,7 +12,8 @@
  *
  * PURE functions: no I/O, no clock reads (callers pass `now`), no GitHub calls.
  *
- *  - jobClass()       job name -> 'long' | 'short' via the pool's jobClasses table.
+ *  - jobClass()       job name -> 'long' | 'short' via the pool's jobClasses table: exact name first,
+ *                     else the base name with a trailing ` shard i/N` or ` (matrix)` suffix removed.
  *  - isEligible()     D4 eligibility; ANY missing/invalid input -> ineligible
  *                     (fail closed), with a reason per failed rule.
  *  - rankCandidates() eligible machines ordered by: host preference matching the
@@ -73,11 +74,26 @@ function jobOs(job) {
 
 // ---------------------------------------------------------------- job class
 
-/** 'long' when the job name maps to long in `jobClasses`; everything else (unknown, bad input) is 'short'. */
+/** Suffixes GitHub job names get from sharding / a matrix (fixed here, never taken from config). */
+// The matrix suffix excludes parens inside the group so the match stays linear on a name with many
+// ' (' (XACA-2155-014: / \(.*\)$/ backtracked quadratically, ~100 ms per call at 16 KB, and the
+// watcher passes GitHub job names through unbounded).
+const JOB_SUFFIX_RES = Object.freeze([/ shard \d+\/\d+$/, / \([^()]*\)$/]);
+
+/**
+ * 'long' when the job name maps to long in `jobClasses`; everything else (unknown, bad input) is 'short'.
+ * XACA-2155: an exact key wins; otherwise a shard/matrix name (`shell-suite shard 2/4`, `bats (x)`) is
+ * looked up by its base name.
+ */
 function jobClass(jobName, jobClasses) {
     const table = jobClasses && typeof jobClasses === 'object' ? jobClasses : DEFAULT_JOB_CLASSES;
-    if (typeof jobName !== 'string' || !has(table, jobName)) return 'short';
-    return table[jobName] === 'long' ? 'long' : 'short';
+    if (typeof jobName !== 'string') return 'short';
+    let key = jobName;
+    if (!has(table, key)) {
+        const suffix = JOB_SUFFIX_RES.find((re) => re.test(jobName));
+        if (suffix) key = jobName.replace(suffix, '');
+    }
+    return has(table, key) && table[key] === 'long' ? 'long' : 'short';
 }
 
 // ------------------------------------------------------------- repo binding

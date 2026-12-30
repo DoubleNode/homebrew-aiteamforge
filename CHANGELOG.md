@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2155: Class sharded CI jobs by base name; measure romulus slowdown (XACA-2155)
+- Tap files updated in this publish: `fleet-monitor/server/lib/ci-dispatch-placement.js`,`fleet-monitor/server/package.json` `fleet-monitor/server/tests/xaca-2155-job-class.test.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2180: Bring hotfix/1.76.1 up to master (1.76.2); renumber to 1.76.3 (XACA-2180)
 - XACA-2115: Missing-reporter advice names the enable step for a disabled label (XACA-2115)
 - Tap files updated in this publish: `share/scripts/lcars-health-check.sh`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
