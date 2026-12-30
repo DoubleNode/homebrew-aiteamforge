@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+## [0.21.41] - 2026-12-29
 - XACA-1755: Scope the startup orphan sweep so a detached startup stops killing itself (XACA-1755)
 - Tap files updated in this publish: `share/scripts/kb-host-ready.sh`,`share/scripts/lcars-launch-helpers.sh` `share/scripts/teams/finance-startup.sh`,`share/scripts/teams/freelance-startup.sh` `share/scripts/teams/legal-startup.sh`,`share/scripts/teams/medical-startup.sh` `share/templates/team-startup.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2119 move shipped releases' test records out of the board
@@ -8530,7 +8532,8 @@ Follow-up to XACA-0542. The tap's manual startup-script snapshot (XACA-0483) did
 - **Predecessor:** XACA-0476 corrected the `share/` path prefix; this ticket unblocks the actual render. Sibling site `aiteamforge-migrate.sh::update_launchagents` has a different defect class (in-place sed path rewrite, no template render) tracked separately as XACA-0512.
 - **Three confirmed datapoints of sibling-heuristic drift** in this surface: XACA-0476 (missing prefix), XACA-0510 (no template render in upgrade), XACA-0512 (no template render in migrate).
 
-[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.40...HEAD
+[Unreleased]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.41...HEAD
+[0.21.41]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.40...v0.21.41
 [0.21.40]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.39...v0.21.40
 [0.21.39]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.38...v0.21.39
 [0.21.38]: https://github.com/DoubleNode/homebrew-aiteamforge/compare/v0.21.37...v0.21.38
