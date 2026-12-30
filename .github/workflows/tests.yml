@@ -72,11 +72,6 @@ jobs:
           mkdir -p $(brew --repository)/Library/Taps/doublenode
           ln -s $PWD $(brew --repository)/Library/Taps/doublenode/homebrew-aiteamforge
 
-      - name: Audit formula
-        if: github.ref == 'refs/heads/main'
-        run: |
-          brew audit --strict --online Formula/aiteamforge.rb
-
       - name: Install formula
         run: |
           brew install --verbose --build-from-source aiteamforge
@@ -126,6 +121,14 @@ jobs:
           ! which aiteamforge || exit 1
           ! which aiteamforge-setup || exit 1
           ! which aiteamforge-doctor || exit 1
+
+      # Last, and by name: `brew audit` no longer accepts a path, and as an early
+      # step its failure skipped every install check below it. It still fails the
+      # job, and runs even when a step above failed (XACA-2178).
+      - name: Audit formula
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: |
+          brew audit --strict --online doublenode/aiteamforge/aiteamforge
 
   lint-formula:
     name: Lint Formula
