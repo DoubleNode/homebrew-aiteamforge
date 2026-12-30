@@ -285,15 +285,12 @@ echo "  Creating terminal tabs..."
 if has_iterm_gui; then
 
     # ------------------------------------------------------------------
-    # LCARS tab — update the LCARS Web profile URL to the REMOTE host
-    # BEFORE creating the tab so the inline browser loads the remote dash.
+    # LCARS tab (XACA-1638): the tab gets its OWN Initial URL (the remote
+    # dashboard) via --initial-url; the shared LCARS Web profile is never
+    # rewritten, so concurrent connects/startups cannot swap boards.
     # ------------------------------------------------------------------
+    # Presence of the setter = inline-browser (LCARS Web) support is installed.
     LCARS_BROWSER_SCRIPT="$AITEAMFORGE_DIR/scripts/set-lcars-profile-browser.py"
-    if [[ -f "$LCARS_BROWSER_SCRIPT" ]]; then
-        echo "  Updating LCARS profile URL to http://${HOST}:${LCARS_PORT} ..."
-        "$VENV_PYTHON" "$LCARS_BROWSER_SCRIPT" "http://${HOST}:${LCARS_PORT}" 2>/dev/null
-    fi
-
     LCARS_OPENED=false
     if [[ -f "$LCARS_BROWSER_SCRIPT" ]]; then
         echo "  Opening LCARS tab..."
@@ -301,12 +298,17 @@ if has_iterm_gui; then
             --action create-tab \
             --window-title "$ITERM_WINDOW_NAME" \
             --profile "LCARS Web" \
+            --initial-url "http://${HOST}:${LCARS_PORT}" \
             --tab-name "LCARS" \
             --command "export ITERM_TAB_TITLE='LCARS' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-lcars" \
             2>&1 )
         _lcars_tab_exit=$?
         if [[ $_lcars_tab_exit -eq 0 ]]; then
             LCARS_OPENED=true
+            # XACA-1638: surface a per-tab URL mismatch/unverified warning.
+            # (captured with 2>&1, and the WM prints each warning on both
+            # streams, so de-duplicate.)
+            grep -E '🚨|⚠️' <<<"$_lcars_tab_err" | awk '!seen[$0]++' >&2 || true
         else
             echo "  Warning: iTerm2 LCARS tab failed (exit $_lcars_tab_exit)" >&2
             if [[ -n "$_lcars_tab_err" ]]; then

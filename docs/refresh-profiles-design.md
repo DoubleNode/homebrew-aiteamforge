@@ -108,7 +108,7 @@ concrete real-world case observed: a user changed `Normal Font` in Agent Panel f
 
 | Key | Profiles | Decision | Rationale |
 |-----|----------|----------|-----------|
-| `Initial URL` | LCARS Web | **AITeamForge-owned (source), but runtime-volatile** | The source sets a placeholder URL. `set-lcars-profile-browser.py` overwrites it at team startup with the correct per-team port. `--refresh-profiles` should restore the source placeholder, which will be corrected the next time the team starts. Do NOT treat the live URL as a user value. |
+| `Initial URL` | LCARS Web | **AITeamForge-owned (source)** | The source sets a placeholder URL. Since XACA-1638 team startup/connect no longer rewrites it: each LCARS tab is created with its own per-tab `Initial URL` (`iterm2_window_manager.py create-tab --initial-url`, i.e. the API's `profile_customizations`), so the shared value only matters for manual/AppleScript-fallback tabs. A value written by an older `set-lcars-profile-browser.py` run may still be present; `--refresh-profiles` should restore the source placeholder. Do NOT treat the live URL as a user value. |
 | `Color Space` (inside color objects) | All | **AITeamForge-owned** | This is a sub-field of color objects we own (e.g., `Background Color`). The color space is a technical attribute we control. |
 | `Use Non-ASCII Font` | Any | **User-owned** | Enables/disables the non-ASCII font. Follows `Non Ascii Font`. |
 | `ASCII Anti Aliased` | Any | **User-owned** | Rendering preference. |

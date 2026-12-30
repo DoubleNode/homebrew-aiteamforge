@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1638: Give each LCARS tab its own URL so a team never opens another team's board (XACA-1638)
+- Tap files updated in this publish: `docs/refresh-profiles-design.md`,`share/scripts/iterm2_window_manager.py` `share/scripts/lcars-launch-helpers.sh`,`share/scripts/set-lcars-profile-browser.py` `share/scripts/teams/dns-connect.sh`,`share/scripts/teams/dns-disconnect.sh` `share/templates/team-connect-parametric.sh.template`,`share/templates/team-connect.sh.template` (+3 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1843: Clear iTerm2 tab 'C ' prefix via live-PID set and zsh helper path (XACA-1843)
 - Tap files updated in this publish: `share/kanban-hooks/kanban-session-start.py`,`share/kanban-hooks/kanban-stop.py` `share/scripts/iterm2_badge_helper.sh`,`share/scripts/iterm2_claude_active_watch.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1756: Parametric connect starts a LCARS-only (half-started) team's agents (XACA-1756)

@@ -551,11 +551,10 @@ echo "  Creating terminal tabs..."
 
 if [[ "$ITERM2_AVAILABLE" == "true" ]]; then
 
-    # Set the LCARS Web profile URL for the inline browser tab
+    # XACA-1638: the LCARS tab gets its OWN Initial URL via --initial-url; the
+    # shared LCARS Web profile is never rewritten, so concurrent team startups
+    # cannot swap boards. Presence of the setter = inline-browser support.
     LCARS_BROWSER_SCRIPT="$AITEAMFORGE_DIR/scripts/set-lcars-profile-browser.py"
-    if [[ -f "$LCARS_BROWSER_SCRIPT" ]]; then
-        "$VENV_PYTHON" "$LCARS_BROWSER_SCRIPT" "http://localhost:$LCARS_PORT" 2>/dev/null
-    fi
 
     # LCARS kanban dashboard — prefer iTerm2 inline browser, fall back to system browser
     LCARS_OPENED=false
@@ -566,12 +565,17 @@ if [[ "$ITERM2_AVAILABLE" == "true" ]]; then
             --action create-tab \
             --window-title "$ITERM_WINDOW_NAME" \
             --profile "LCARS Web" \
+            --initial-url "http://localhost:$LCARS_PORT" \
             --tab-name "LCARS" \
             --command "export ITERM_TAB_TITLE='LCARS' && tmux -L ${TMUX_SOCKET} attach -t ${TEAM_ID}-lcars" \
             2>&1 )
         _lcars_tab_exit=$?
         if [[ $_lcars_tab_exit -eq 0 ]]; then
             LCARS_OPENED=true
+            # XACA-1638: surface a per-tab URL mismatch/unverified warning.
+            # (captured with 2>&1, and the WM prints each warning on both
+            # streams, so de-duplicate.)
+            grep -E '🚨|⚠️' <<<"$_lcars_tab_err" | awk '!seen[$0]++' >&2 || true
         else
             echo "  Warning: iTerm2 inline browser tab failed (exit $_lcars_tab_exit)" >&2
             if [[ -n "$_lcars_tab_err" ]]; then

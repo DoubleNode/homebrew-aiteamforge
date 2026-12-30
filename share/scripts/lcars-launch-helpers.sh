@@ -45,12 +45,9 @@
 # LCARS hosts should retain their own remote branch and call start_lcars_server()
 # only for the local-mode branch.
 #
-# IMPORTANT — silent-fail removal:
-# Previous versions of team-startup scripts suppressed all errors from
-# set-lcars-profile-browser.py with "2>/dev/null". This meant a missing or
-# mis-named Dynamic Profile would cause the LCARS tab to open on the WRONG URL
-# with no diagnostic output — a confusing failure. open_lcars_tab() removes that
-# suppression and logs errors loudly so they are actionable.
+# IMPORTANT — no shared-profile URL: open_lcars_tab() gives each LCARS tab its
+# own URL (XACA-1638) instead of rewriting the shared "LCARS Web" profile, and
+# a wrong or unverifiable tab URL is reported loudly, never silently.
 
 # ---------------------------------------------------------------------------
 # lcars_runtime_target_file
@@ -2464,23 +2461,19 @@ start_lcars_server() {
 #   lcars_session  — tmux session name for the LCARS terminal (e.g. "academy-lcars")
 #   startup_log    — path to the ITERM_STARTUP_LOG file for error capture
 #
-# 1. Calls set-lcars-profile-browser.py to update the "LCARS Web" Dynamic
-#    Profile URL. Errors are printed loudly (no 2>/dev/null) so misconfigurations
-#    are immediately visible. Returns non-zero on failure.
-#    XACA-1661: passes --verify; on mismatch (3) or unverifiable (4) it warns
-#    loudly on stderr but STILL opens the tab (only a write failure returns 1).
-#
-# 2. Creates an iTerm2 tab using the "LCARS Web" profile via iterm2_window_manager.py,
-#    with up to 3 retries on failure.
-#
-# NOTE: The setter script (set-lcars-profile-browser.py) includes its own
-# wait-for-reload logic (added in XACA-0225 subitem 003). This function does
-# NOT add a secondary wait on top of that.
+# XACA-1638: creates an iTerm2 tab from the shared "LCARS Web" profile with a
+# PER-TAB 'Initial URL' override (iterm2_window_manager.py --initial-url, i.e.
+# the API's profile_customizations). The shared profile is never mutated, so
+# two teams starting at once cannot hand each other their board, and there
+# is no reload wait: iTerm2 3.7.6 never reloads DynamicProfiles/ while
+# running (XACA-1707), which is what made the old just-in-time file rewrite
+# open another team's board. The window manager reads the new session's URL
+# back and warns loudly on a mismatch. Up to 3 retries on failure.
 #
 # Returns:
 #   0  — tab created successfully
-#   1  — profile setter failed (caller should treat as fatal)
 #   2  — tab creation failed after 3 attempts
+#   (1 — "profile setter failed" — is no longer produced: there is no setter.)
 # ---------------------------------------------------------------------------
 open_lcars_tab() {
     local port="${1:?open_lcars_tab: port argument is required}"
@@ -2494,57 +2487,9 @@ open_lcars_tab() {
     # XACA-0562: portable base — identical to start_lcars_server. Dev machine
     # (AITEAMFORGE_DIR unset) → $HOME/dev-team; tap machine → $AITEAMFORGE_DIR.
     local _atf_base="${AITEAMFORGE_DIR:-$HOME/dev-team}"
-    local setter_script="${_atf_base}/scripts/set-lcars-profile-browser.py"
     local wm_script="${_atf_base}/iterm2_window_manager.py"
 
-    # ---- Step 1: Update the Dynamic Profile URL ----
-    #
-    # NOT using 2>/dev/null here. Previous scripts silently swallowed failures,
-    # which caused the LCARS tab to open on a stale URL with no indication of
-    # why. If the setter fails — missing profile file, wrong GUID, etc. — we
-    # need to know about it immediately.
-    #
-    # XACA-1661: --verify makes the setter read the URL back from the profile
-    # file AND from iTerm2's live in-memory profile (iTerm2 3.7 can keep serving
-    # a stale URL, i.e. another team's board). XACA-1707: on a mismatch the
-    # setter pushes the URL into iTerm2 via its API first, so 3 means even
-    # that failed. Exit codes: 0 ok, 3 mismatch, 4 could not verify,
-    # 1/other write failure. The `|| setter_rc=$?` form
-    # captures the code without tripping `set -e` in callers.
-    local setter_rc=0
-    python3 "${setter_script}" "${lcars_url}" --verify || setter_rc=$?
-
-    case "${setter_rc}" in
-        0)
-            ;;
-        3)
-            # Still open the tab: refusing would strand the user with no LCARS
-            # tab at all, and the setter has already printed the file/memory
-            # URL detail above. The warning below must be unmissable.
-            echo "" >&2
-            echo "🚨🚨 LCARS PROFILE URL MISMATCH -- the LCARS tab will open the WRONG team's board!" >&2
-            echo "   Expected: ${lcars_url}" >&2
-            echo "   iTerm2 is serving a stale 'LCARS Web' profile URL and the API push did not fix it (see details above)." >&2
-            echo "   Fix: QUIT iTerm2 (Cmd-Q), relaunch it, and start this team first." >&2
-            echo "        Check with:  ${_atf_base}/scripts/iterm2-lcars-profile-repair.sh --verify" >&2
-            echo "   Opening the tab anyway so you are not left without one." >&2
-            echo "" >&2
-            ;;
-        4)
-            echo "    ⚠️  Could not verify the LCARS profile URL for ${lcars_url} (iTerm2 API unavailable or profile not found)." >&2
-            echo "       The URL is UNVERIFIED -- the tab may or may not show the right board." >&2
-            echo "       If it looks wrong: quit iTerm2 (Cmd-Q), relaunch it, and start this team first." >&2
-            ;;
-        *)
-            echo "🚨 LCARS profile setter FAILED for ${lcars_url} (exit ${setter_rc})" >&2
-            echo "   Script: ${setter_script}" >&2
-            echo "   Check that the 'LCARS Web' Dynamic Profile exists in iTerm2." >&2
-            echo "   Without this, the LCARS tab will open on the wrong URL." >&2
-            return 1
-            ;;
-    esac
-
-    # ---- Step 2: Create the LCARS Web tab in iTerm2 ----
+    # ---- Create the LCARS Web tab in iTerm2 (per-tab URL, XACA-1638) ----
     #
     # We attach to the team's LCARS tmux session. The "LCARS Web" iTerm2 profile
     # renders the tab as an inline browser, but a tmux session backing is still
@@ -2558,6 +2503,7 @@ open_lcars_tab() {
             --action create-tab \
             --window-title "${window_title}" \
             --profile "LCARS Web" \
+            --initial-url "${lcars_url}" \
             --tab-name "${tab_name}" \
             --command "${attach_cmd}" \
             2>>"${startup_log}"; then

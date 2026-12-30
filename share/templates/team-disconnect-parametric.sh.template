@@ -6,7 +6,7 @@
 #
 # Symmetric counterpart to {{TEAM_ID}}-connect.sh. Purely local cleanup:
 # closes the iTerm2 window(s) opened by connect for THIS team's project
-# instances and resets the local LCARS Web profile URL back to localhost.
+# instances. (XACA-1638: no LCARS profile URL reset is needed any more.)
 # Does NOT touch the remote host — the remote instances keep running.
 #
 # Connect names each window "<instance> @ <host>" where instance is
@@ -28,10 +28,6 @@
 TEAM_ID="{{TEAM_ID}}"
 # shellcheck disable=SC1083,SC2039
 TEAM_NAME="{{TEAM_NAME}}"
-# shellcheck disable=SC1083,SC2039
-AITEAMFORGE_DIR="{{AITEAMFORGE_DIR}}"
-# shellcheck disable=SC1083,SC2039
-PORT_BASE="{{TEAM_LCARS_PORT_BASE}}"
 
 # XACA-1871: -h/--help prints usage (exit 0); any other leading "-" is an
 # unknown option, never a host filter.
@@ -69,19 +65,9 @@ fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
-# ============================================================================
-# Reset local LCARS Web profile URL back to localhost
-# ============================================================================
-# connect updates the LCARS Web profile to the remote serving port. After
-# disconnect, point it back at localhost so the next freshly-opened LCARS tab
-# doesn't try to load a stale remote host. We don't know the exact per-project
-# port here, so reset to the team's port base (best-effort, matches the flat
-# template's localhost-reset intent).
-LCARS_BROWSER_SCRIPT="$AITEAMFORGE_DIR/scripts/set-lcars-profile-browser.py"
-if [[ -f "$LCARS_BROWSER_SCRIPT" ]]; then
-    echo "  Resetting LCARS profile URL → http://localhost:${PORT_BASE}"
-    python3 "$LCARS_BROWSER_SCRIPT" "http://localhost:${PORT_BASE}" 2>/dev/null || true
-fi
+# XACA-1638: no LCARS profile URL reset here. Connect gives its LCARS tab a
+# per-tab URL and never rewrites the shared LCARS Web profile, so there is
+# nothing to put back.
 
 # ============================================================================
 # Close matching iTerm2 windows

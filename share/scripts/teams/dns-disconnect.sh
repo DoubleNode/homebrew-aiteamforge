@@ -3,8 +3,7 @@
 # Hand-authored counterpart to dns-connect.sh (DNS has no tap conf).
 #
 # Symmetric counterpart to dns-connect.sh. Purely local cleanup:
-# closes the iTerm2 window opened by connect and resets the local LCARS
-# Web profile URL back to localhost. Does NOT touch the remote host —
+# closes the iTerm2 window opened by connect. Does NOT touch the remote host —
 # the remote team keeps running, remote tmux sessions persist.
 #
 # Usage:
@@ -84,14 +83,9 @@ fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
-# ============================================================================
-# Reset local LCARS Web profile URL back to localhost
-# ============================================================================
-LCARS_BROWSER_SCRIPT="$AITEAMFORGE_DIR/scripts/set-lcars-profile-browser.py"
-if [[ -f "$LCARS_BROWSER_SCRIPT" ]]; then
-    echo "  Resetting LCARS profile URL → http://localhost:${LCARS_PORT}"
-    python3 "$LCARS_BROWSER_SCRIPT" "http://localhost:${LCARS_PORT}" 2>/dev/null || true
-fi
+# XACA-1638: no LCARS profile URL reset here. Connect gives its LCARS tab a
+# per-tab URL and never rewrites the shared LCARS Web profile, so there is
+# nothing to put back.
 
 # ============================================================================
 # Close matching iTerm2 windows

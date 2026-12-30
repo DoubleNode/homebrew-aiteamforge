@@ -314,13 +314,72 @@ async def _create_tab_applescript(connection, window, profile, tab_name=None, co
     return True  # Sentinel — caller just needs to know it succeeded
 
 
-async def create_tab_in_window(connection, window_title, profile=None, tab_name=None, command=None):
+def _warn_loud(msg):
+    """Print to stdout AND stderr: callers often send stderr to a log file."""
+    print(msg)
+    print(msg, file=sys.stderr)
+
+
+async def _verify_tab_initial_url(tab, url):
+    """Read the new session's own profile back; warn loudly on a mismatch.
+
+    Returns True only on a positive match. Never raises: the tab exists, so
+    a failed check must not make the caller retry and open a duplicate.
+    """
+    try:
+        session = tab.current_session
+        got = (await session.async_get_profile()).all_properties.get("Initial URL")
+    except Exception as e:  # noqa: BLE001 -- any API failure = unverified
+        _warn_loud(f"⚠️  LCARS tab URL UNVERIFIED (expected {url}): {type(e).__name__}: {e}")
+        return False
+    if got == url:
+        print(f"verified: tab Initial URL = {url}")
+        return True
+    _warn_loud(
+        f"🚨 LCARS tab URL MISMATCH: expected {url}, the new tab has {got}. "
+        "It may show the WRONG team's board."
+    )
+    return False
+
+
+async def _push_shared_initial_url(connection, profile, url):
+    """Best-effort: set the shared profile's in-memory 'Initial URL' (XACA-1707).
+
+    Only used when a tab must be created WITHOUT per-tab customizations (the
+    AppleScript fallback). Never raises; warns loudly when it cannot.
+    """
+    if not profile:
+        return
+    try:
+        profs = await iterm2.PartialProfile.async_query(connection)
+        partial = next((p for p in profs if p.name == profile), None)
+        if partial is None:
+            raise LookupError(f"profile {profile!r} not found")
+        full = await partial.async_get_full_profile()
+        await full._async_simple_set("Initial URL", url)
+    except Exception as e:  # noqa: BLE001
+        _warn_loud(
+            f"⚠️  AppleScript fallback: could not point shared profile {profile!r} at {url} "
+            f"({type(e).__name__}: {e}); the tab URL is UNVERIFIED."
+        )
+
+
+async def create_tab_in_window(connection, window_title, profile=None, tab_name=None, command=None,
+                               initial_url=None):
     """Create a new tab in the specified window.
 
     Logic:
     1. First, look for an existing window with the title
     2. If not found, rename the CURRENT window to that title (instead of creating new)
     3. ALWAYS create a new tab (never reuse the startup tab)
+
+    initial_url (XACA-1638): give THIS tab its own 'Initial URL' through
+    profile_customizations instead of relying on the shared profile's URL.
+    The shared profile (e.g. 'LCARS Web') is never mutated on this path, so
+    two teams starting at once cannot hand each other their board, and no
+    reload wait is needed. Measured on iTerm2 3.7.6: the session's profile
+    reports the custom URL, the browser requests it, and the shared profile
+    keeps its own URL.
     """
     app = await iterm2.async_get_app(connection)
 
@@ -347,9 +406,15 @@ async def create_tab_in_window(connection, window_title, profile=None, tab_name=
                 return None
 
     # ALWAYS create a new tab (never reuse the startup tab)
+    customizations = None
+    if initial_url:
+        customizations = iterm2.LocalWriteOnlyProfile()
+        customizations._simple_set("Initial URL", initial_url)
     try:
-        if profile:
-            tab = await window.async_create_tab(profile=profile)
+        if profile or customizations is not None:
+            tab = await window.async_create_tab(
+                profile=profile, profile_customizations=customizations
+            )
         else:
             tab = await window.async_create_tab()
     except Exception as e:
@@ -360,8 +425,21 @@ async def create_tab_in_window(connection, window_title, profile=None, tab_name=
         # Python API can return None for browser-mode profiles and sometimes
         # after plist modifications. Fall back to AppleScript.
         print(f"Python API returned None, trying AppleScript fallback...")
+        if initial_url:
+            # AppleScript cannot carry per-tab customizations: the tab takes
+            # the shared profile's URL, so point that at ours first.
+            await _push_shared_initial_url(connection, profile, initial_url)
         tab = await _create_tab_applescript(connection, window, profile, tab_name, command, window_title)
         if tab:
+            if initial_url:
+                # The shared profile may have been changed again by a
+                # concurrent start between our push and the AppleScript tab:
+                # verify the tab we actually got, never assume it.
+                if tab is True:
+                    _warn_loud(f"⚠️  LCARS tab URL UNVERIFIED (expected {initial_url}): "
+                               "AppleScript fallback tab has no API handle.")
+                else:
+                    await _verify_tab_initial_url(tab, initial_url)
             return tab
         print(f"AppleScript fallback also failed for '{tab_name or profile}'", file=sys.stderr)
         return None
@@ -375,6 +453,9 @@ async def create_tab_in_window(connection, window_title, profile=None, tab_name=
             await tab.async_set_variable("user.tab_name", tab_name)
         except Exception:
             pass
+
+    if initial_url:
+        await _verify_tab_initial_url(tab, initial_url)
 
     if command and tab.current_session:
         session = tab.current_session
@@ -1124,6 +1205,11 @@ async def main_async(args):
     if not connection:
         if args.action == "create-tab":
             print("Using AppleScript-only fallback for tab creation...")
+            if args.initial_url:
+                _warn_loud(
+                    f"⚠️  iTerm2 API unavailable: the tab uses the shared {args.profile!r} "
+                    f"profile URL, not {args.initial_url} (UNVERIFIED)."
+                )
             tab = await _create_tab_applescript(None, None, args.profile, args.tab_name, args.command, args.window_title)
             if tab is None:
                 sys.exit(1)
@@ -1214,7 +1300,8 @@ async def main_async(args):
             args.window_title,
             args.profile,
             args.tab_name,
-            args.command
+            args.command,
+            initial_url=args.initial_url,
         )
 
     elif args.action == "set-title":
@@ -1292,6 +1379,11 @@ def main():
     parser.add_argument("--tab-name", "-n", help="Name for the new tab")
     parser.add_argument("--command", "-c", help="Command to execute in the tab")
     parser.add_argument("--url", "-u", help="(deprecated) URL for agent panel")
+    parser.add_argument(
+        "--initial-url",
+        help="create-tab: per-tab 'Initial URL' override for a browser profile "
+             "(XACA-1638; the shared profile is not modified)",
+    )
     parser.add_argument("--target-cols", help=f"Target column width for resize-pane action (default: {DEFAULT_PANEL_COLS}, override with ${ENV_PANEL_COLS})")
     parser.add_argument("--min-rows", help=f"Minimum row height; only grows pane if shorter (default: {DEFAULT_ROWS}, override with ${ENV_ROWS})")
     parser.add_argument("--font", "-f", help="Font spec for set-font action (e.g. 'FiraCodeNFM-Light 8')")

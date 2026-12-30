@@ -14,6 +14,11 @@ Profile loader bug. Having the same GUID in both locations raises an
 iTerm2 "GUID collision" error dialog on every team startup, so we
 clean up the plist copy here to self-heal affected installs.
 
+XACA-1638: team startup/connect scripts no longer call this setter; each LCARS
+tab gets its own URL (iterm2_window_manager.py create-tab --initial-url) and
+the shared LCARS Web profile is left alone. This script stays as a manual /
+diagnostic tool and for tap consumers that still call it.
+
 Usage: python3 set-lcars-profile-browser.py [--verify] <url>
   e.g. python3 set-lcars-profile-browser.py http://localhost:8203
        python3 set-lcars-profile-browser.py --verify http://localhost:8203
@@ -413,34 +418,52 @@ def _file_url() -> str:
 
 
 def _verify(url: str, timeout: float) -> int:
-    """Poll iTerm2's in-memory profile until it matches url or timeout."""
-    deadline = time.monotonic() + timeout
-    last = None
-    while True:
-        try:
-            last = _read_inmemory_url()
-        except _VerifyUnavailable as exc:
-            print(
-                f"🚨 VERIFY UNAVAILABLE: cannot confirm iTerm2 loaded {url}: {exc}\n"
-                "   The LCARS tab URL is UNVERIFIED. Not reporting success.",
-                file=sys.stderr,
-            )
-            return EXIT_VERIFY_UNAVAILABLE
-        if last == url:
-            print(f"verified: iTerm2 in-memory LCARS Web Initial URL = {url}")
-            return EXIT_OK
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(_VERIFY_POLL_INTERVAL)
+    """Confirm iTerm2's in-memory LCARS Web URL is url; push it if not.
+
+    XACA-1638-019: iTerm2 3.7.6 never reloads the profile file, so a first
+    mismatch is pushed through the API at once instead of polling out the
+    whole timeout first; the timeout now bounds the post-push read-back.
+    Exit codes keep the two failures apart:
+      3 -- iTerm2 answered and is still serving the WRONG URL (the push
+           raised, or it was accepted but did not take);
+      4 -- the push was sent but the read-back could not be obtained, so
+           the result is UNVERIFIED. Never a false 0.
+    """
+    def _unavailable(exc, what):
+        print(
+            f"🚨 VERIFY UNAVAILABLE: {what} {url}: {exc}\n"
+            "   The LCARS tab URL is UNVERIFIED. Not reporting success.",
+            file=sys.stderr,
+        )
+        return EXIT_VERIFY_UNAVAILABLE
+
+    try:
+        last = _read_inmemory_url()
+    except _VerifyUnavailable as exc:
+        return _unavailable(exc, "cannot confirm iTerm2 loaded")
+    if last == url:
+        print(f"verified: iTerm2 in-memory LCARS Web Initial URL = {url}")
+        return EXIT_OK
     # XACA-1707: iTerm2 ignored the file. Push the URL into its in-memory
     # profile and read it back; success only on a matching read-back.
     stale = last
     try:
         _push_inmemory_url(url)
-        last = _read_inmemory_url()
-        push_note = "API push did not take"
     except _VerifyUnavailable as exc:
         push_note = f"API push failed: {exc}"
+    else:
+        push_note = "API push did not take"
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                last = _read_inmemory_url()
+            except _VerifyUnavailable as exc:
+                return _unavailable(
+                    exc, "API push sent, but cannot read back"
+                )
+            if last == url or time.monotonic() >= deadline:
+                break
+            time.sleep(_VERIFY_POLL_INTERVAL)
     if last == url:
         print(
             f"repaired: iTerm2 ignored the profile file (was {stale}); "
@@ -498,10 +521,13 @@ def main(url: str, verify: bool = False) -> int:
     if not _update_dynamic_profile_url(url):
         return EXIT_WRITE_FAILED
     delay = _get_reload_delay()
+    if verify:
+        # XACA-1638: no blind sleep -- 3.7.6 never reloads the file, and
+        # _verify reads the live value (and pushes) instead of guessing.
+        print(f"LCARS Web profile: url={url}")
+        return _verify(url, delay)
     _wait_for_iterm2_reload(delay)
     print(f"LCARS Web profile: url={url}")
-    if verify:
-        return _verify(url, delay)
     _best_effort_push(url)
     return EXIT_OK
 
