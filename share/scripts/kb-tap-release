@@ -19,7 +19,7 @@
 #
 # XACA-1170-041: --push-tap-edit is the sanctioned way to push an already-prepared
 # TAP-ONLY commit (a file with no dev-team canonical: tests/, libexec/, bin/, ...)
-# to tap main as the release App once STRICT tap protection leaves no other write
+# to tap main as the release App because the tap-main ruleset leaves no other write
 # path. It is not a release cut: it tags nothing and bumps no version.
 # XACA-1828: still under the tap-writer lock it then records the new tap head in
 # <outer-remote>/develop's homebrew-tap gitlink (one plumbing-only commit), so the
@@ -84,8 +84,8 @@ Flags:
                 those two directions.
   --as-human    EMERGENCY ESCAPE HATCH (also TAP_RELEASE_PUSH_AS_HUMAN=1): push the
                 tap as the invoking human instead of the aiteamforge-release App.
-                Prints a loud banner. Once STRICT tap protection is applied this
-                push is REFUSED by GitHub unless that human holds an admin bypass.
+                Prints a loud banner. The tap-main ruleset makes GitHub REFUSE this
+                push unless that human can bypass it.
                 There is NO silent fallback: without this flag any credential or
                 mint failure aborts BEFORE anything is committed or pushed.
   --push-only   Recovery: re-run ONLY the tap pushes (main + the single v* tag
@@ -1234,8 +1234,8 @@ tap_release_identity_prepare() {
       echo "  *  WARNING: --as-human / TAP_RELEASE_PUSH_AS_HUMAN=1          *"
       echo "  *  Pushing the TAP as the HUMAN, not as aiteamforge-release.  *"
       echo "  ***************************************************************"
-      echo "  Once STRICT tap protection is applied, GitHub REFUSES this push"
-      echo "  unless you hold an admin bypass. Emergency use only."
+      echo "  Under the tap-main ruleset GitHub REFUSES this push"
+      echo "  unless you can bypass it. Emergency use only."
       echo ""
     } >&2
     TAP_PUSH_MODE="human"

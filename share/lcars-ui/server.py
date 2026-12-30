@@ -56,7 +56,7 @@ import base64
 import glob
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse, urlencode, parse_qs
+from urllib.parse import urlparse, urlencode, parse_qs, unquote
 
 # Defensive MIME registrations — idempotent even if the OS db already maps these.
 # RFC 8081 defines font/woff2 and font/woff; macOS mimetypes DB covers woff2 in
@@ -239,6 +239,14 @@ try:
 except ImportError as e:  # pragma: no cover
     _release_branches = None
     print(f"[LCARS] Warning: release_branches unavailable, PLANNED->DEV branch cut fails closed: {e}")
+
+# Terminal routing warnings (XACA-1865 doctor rows) for GET/POST /api/terminal-routing (XACA-1868). Missing module =
+# the routes still read and write (kb-terminals owns the rules) but report warningsAvailable:false.
+try:
+    import terminal_roles as _terminal_roles
+except ImportError as e:  # pragma: no cover
+    _terminal_roles = None
+    print(f"[LCARS] Warning: terminal_roles unavailable, /api/terminal-routing reports no team warnings: {e}")
 
 # Test records of shipped releases, moved out of the board (XACA-2119). Missing module = an archived release cannot
 # be graded or shown in full (fails closed), and nothing is archived.
@@ -7028,6 +7036,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # XACA-1485: releaseConfig.leads roster setter
         elif path == '/api/release-leads':
             self.handle_update_release_leads()
+        # XACA-1868: board.terminals.<name>.roles / .coordinatorOnly setter (via kb-terminals set)
+        elif path.startswith(self._TERMINAL_ROUTING_PREFIX):
+            self.handle_update_terminal_routing(path[len(self._TERMINAL_ROUTING_PREFIX):])
         # XACA-1484-004: releaseConfig.branches.integration / .production setter
         elif path == '/api/release-branches':
             self.handle_update_release_branches()
@@ -20870,6 +20881,327 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_response({'success': False, 'error': str(e)}, status=500)
 
     # ------------------------------------------------------------------
+    # XACA-1868: terminal routing (board.terminals.<name>.roles / .coordinatorOnly)
+    # ------------------------------------------------------------------
+    # kb-terminals (kanban-helpers.sh) OWNS these rules and the write. The POST shells out to
+    # `kb-terminals set`, and its jq validator runs inside its own locked write on <board>.json.lock,
+    # so this file has no second copy of the rules. The Python checks below only refuse what argv
+    # cannot carry: a non-list roles, a non-string or comma-bearing role, a non-boolean
+    # coordinatorOnly. tests/fixtures/xaca1868_terminal_rules_parity.json pins both paths to one
+    # accept/reject table. The read is `kb-terminals status --json`, so tmux state has one owner.
+    # These routes are separate from the /api/terminals bridge routes (XACA-0161) on purpose: those
+    # 404 when the bridge is off and carry ttyd ports. Nothing here does either.
+
+    _TERMINAL_ROUTING_PREFIX = '/api/terminal-routing/'
+    _TERMINAL_ROUTING_ALLOWED_KEYS = frozenset({'team', 'roles', 'coordinatorOnly'})
+    # The first character excludes '-', so kb-terminals can never read a name as an option.
+    _TERMINAL_ROUTING_NAME_RE = re.compile(r'[a-z0-9_][a-z0-9_-]{0,31}')
+    _TERMINAL_ROUTING_ROW_KEYS = ('name', 'developer', 'avatar', 'roles', 'coordinatorOnly',
+                                  'session', 'session_exists', 'state', 'lane_windows')
+    _TERMINAL_ROUTING_KINDS = ('code', 'test', 'docs', 'ui')   # = kb_terminal_valid_roles (parity-tested)
+    _TERMINAL_ROUTING_TIMEOUT = 30
+    _TERMINAL_ROUTING_JQ_TYPES = ((bool, 'boolean'), (int, 'number'), (float, 'number'), (str, 'string'),
+                                  (list, 'array'), (dict, 'object'))
+
+    class TerminalRoutingError(Exception):
+        """kb-terminals could not be run, or its output was unusable."""
+
+    # Every error body from both routes is {success: false, code, error[, field]} (XACA-1868-019),
+    # so a client (XACA-1869) can tie an error to the roles checkboxes or the coordinatorOnly
+    # toggle without parsing `error`, which stays human-readable text. `field` is present only
+    # when one request field is at fault. 409 LANE_HELD adds terminal and lanes.
+    _TERMINAL_ROUTING_ERROR_CODES = frozenset({
+        'UNKNOWN_TEAM', 'NO_BOARD', 'INVALID_NAME', 'INVALID_BODY', 'UNKNOWN_KEY', 'NOTHING_TO_SET',
+        'INVALID_TYPE', 'INVALID_ROLE', 'COORDINATOR_WITH_ROLES', 'RULE_REJECTED', 'UNKNOWN_TERMINAL',
+        'LANE_HELD', 'BOARD_READ_FAILED', 'WRITE_FAILED', 'HELPERS_UNAVAILABLE', 'INTERNAL'})
+
+    @classmethod
+    def _terminal_routing_error(cls, code, error, field=None, **extra):
+        """The one error envelope for /api/terminal-routing (see _TERMINAL_ROUTING_ERROR_CODES)."""
+        if code not in cls._TERMINAL_ROUTING_ERROR_CODES:
+            raise ValueError('unregistered terminal-routing error code: %s' % code)
+        body = {'success': False, 'code': code, 'error': error}
+        if field is not None:
+            body['field'] = field
+        body.update(extra)
+        return body
+
+    @staticmethod
+    def _terminal_routing_classify_rejection(detail):
+        """(code, field) for a kb-terminals `rejected:` detail, keyed on its stable message stems."""
+        if detail.startswith('unknown terminal'):
+            return 'UNKNOWN_TERMINAL', None
+        if 'contradicts a non-empty roles array' in detail:
+            return 'COORDINATOR_WITH_ROLES', 'coordinatorOnly'
+        if 'unknown role' in detail:
+            return 'INVALID_ROLE', 'roles'
+        if 'roles must be an array' in detail:
+            return 'INVALID_TYPE', 'roles'
+        if 'coordinatorOnly must be a boolean' in detail:
+            return 'INVALID_TYPE', 'coordinatorOnly'
+        return 'RULE_REJECTED', None
+
+    @classmethod
+    def _jq_type(cls, value):
+        """jq's `type` name for a decoded JSON value, so messages match kb-terminals' wording."""
+        if value is None:
+            return 'null'
+        for py, name in cls._TERMINAL_ROUTING_JQ_TYPES:
+            if isinstance(value, py):
+                return name
+        return type(value).__name__
+
+    def _run_kb_terminals(self, team, board_file, args):
+        """(rc, stdout, stderr) of `kb-terminals <args> --team <team>` against board_file.
+
+        KB_BOARD_FILE pins the exact board this server resolved for `team`. Values go in argv
+        only: no request value is ever interpolated into the zsh script. Raises
+        TerminalRoutingError when the helpers are not installed, do not define kb-terminals,
+        or the run times out."""
+        root = self._resolve_lcars_helpers_root()
+        if root is None:
+            raise self.TerminalRoutingError('kanban-helpers.sh not found in any install root (%s)' % ', '.join(
+                str(r) for r in self._lcars_helpers_candidate_roots()))
+        child_env = dict(os.environ)
+        child_env['KB_BOARD_FILE'] = str(board_file)
+        for k in ('GIT_DIR', 'GIT_WORK_TREE'):
+            child_env.pop(k, None)
+        script = ('source "$1" >/dev/null 2>&1; typeset -f kb-terminals >/dev/null 2>&1 || exit 97; '
+                  'shift; kb-terminals "$@"')
+        try:
+            p = subprocess.run(['zsh', '-c', script, '_', str(root / 'kanban-helpers.sh')]
+                               + list(args) + ['--team', team],
+                               capture_output=True, text=True, timeout=self._TERMINAL_ROUTING_TIMEOUT,
+                               env=child_env, check=False)
+        except subprocess.TimeoutExpired:
+            raise self.TerminalRoutingError(
+                'kb-terminals %s timed out after %ss' % (args[0], self._TERMINAL_ROUTING_TIMEOUT))
+        except OSError as e:
+            raise self.TerminalRoutingError('kb-terminals %s could not start: %s' % (args[0], e))
+        if p.returncode == 97:
+            raise self.TerminalRoutingError(
+                '%s does not define kb-terminals (helpers too old?)' % (root / 'kanban-helpers.sh'))
+        return p.returncode, p.stdout, p.stderr
+
+    def _terminal_routing_rows(self, team, board_file):
+        """`kb-terminals status --json` terminals[], reduced to the routing contract (no ports)."""
+        rc, out, err = self._run_kb_terminals(team, board_file, ['status', '--json'])
+        try:
+            data = json.loads(out) if rc == 0 else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get('terminals'), list):
+            raise self.TerminalRoutingError('kb-terminals status --json rc=%s gave no usable JSON: %s'
+                                            % (rc, (err or '').strip()[-300:]))
+        return [{k: t.get(k) for k in self._TERMINAL_ROUTING_ROW_KEYS}
+                for t in data['terminals'] if isinstance(t, dict)]
+
+    _TERMINAL_ROUTING_DONE_STATUSES = frozenset({'completed', 'cancelled', 'done', 'archived'})
+
+    @classmethod
+    def _terminal_routing_board_lanes(cls, board, name):
+        """Ids of in-flight orchestrated items that may be on terminal `name`, read from the board alone.
+
+        The tmux count (`lane_windows`) is NOT enough on its own. `kb-terminals status` finds the
+        team's socket with the reconciler's ladder (_kb_tmux_team_socket_args), but on a host where
+        tmux cannot be reached at all it reports 0 lanes for a busy terminal (PR #1573 review). The
+        board's orchestration.runId does not depend on tmux, so it is the fail-closed half of the
+        guard. An
+        item counts for `name` when its worktreeWindowId is "<name>:..." or when it has no
+        worktreeWindowId (dispatch does not always record one, so its terminal is unknown and we
+        assume it may be this one). It does not count when the field names another terminal."""
+        if not isinstance(board, dict) or not isinstance(board.get('backlog'), list):
+            return []
+        out = []
+        for item in board['backlog']:
+            if not isinstance(item, dict):
+                continue
+            orch = item.get('orchestration')
+            if not isinstance(orch, dict) or not str(orch.get('runId') or '').strip():
+                continue
+            if str(item.get('status') or '').lower() in cls._TERMINAL_ROUTING_DONE_STATUSES:
+                continue
+            win = item.get('worktreeWindowId')
+            if isinstance(win, str) and ':' in win and win.split(':', 1)[0] != name:
+                continue
+            out.append(str(item.get('id')))
+        return out
+
+    @staticmethod
+    def _terminal_routing_warnings(board):
+        """(warnings, available). warnings = [{code, message}] from terminal_roles.team_warnings."""
+        if _terminal_roles is None or not isinstance(board, dict):
+            return [], False
+        return [{'code': c, 'message': _terminal_roles.WARNING_MESSAGES.get(c, c)}
+                for c in _terminal_roles.team_warnings(board)], True
+
+    def serve_terminal_routing(self, query_string: str):
+        """GET /api/terminal-routing?team=<team> (XACA-1868).
+
+        200 {team, terminals: [{name, developer, avatar, roles, coordinatorOnly, session,
+        session_exists, state, lane_windows}], warnings: [{code, message}], warningsAvailable}.
+        An unknown or missing team is 400, no board is 404, a kb-terminals failure is 500."""
+        try:
+            params = parse_qs(query_string) if query_string else {}
+            team = params.get('team', [None])[0]
+            if not team or team not in TEAM_KANBAN_DIRS:
+                return self._send_json_response(
+                    self._terminal_routing_error('UNKNOWN_TEAM', 'Unknown team: %s' % (team,)), status=400)
+            board, err, status = self._read_board_shared_for_gate(team)
+            if err:
+                return self._send_json_response(self._terminal_routing_error(
+                    'NO_BOARD' if status == 404 else 'BOARD_READ_FAILED', err), status=status)
+            rows = self._terminal_routing_rows(team, self._get_board_file(team))
+            warnings, available = self._terminal_routing_warnings(board)
+            return self._send_json_response({'team': team, 'terminals': rows, 'warnings': warnings,
+                                             'warningsAvailable': available})
+        except self.TerminalRoutingError as e:
+            print(f"[LCARS] ERROR reading terminal routing: {e}")
+            return self._send_json_response(self._terminal_routing_error('HELPERS_UNAVAILABLE', str(e)), status=500)
+        except Exception as e:
+            print(f"[LCARS] ERROR reading terminal routing: {e}")
+            return self._send_json_response(self._terminal_routing_error('INTERNAL', str(e)), status=500)
+
+    def _terminal_routing_validate_body(self, name, body):
+        """(roles or None, coordinatorOnly or None, (code, message, field) or None). These are shape
+        checks only: the role and contradiction RULES belong to kb-terminals. Messages use
+        kb-terminals' wording."""
+        unknown = set(body) - self._TERMINAL_ROUTING_ALLOWED_KEYS
+        if unknown:
+            return None, None, ('UNKNOWN_KEY', 'Unknown key(s): %s' % ', '.join(sorted(unknown)), None)
+        if 'roles' not in body and 'coordinatorOnly' not in body:
+            return None, None, ('NOTHING_TO_SET', 'nothing to set (send roles and/or coordinatorOnly)', None)
+        roles = co = None
+        if 'roles' in body:
+            roles = body['roles']
+            if not isinstance(roles, list):
+                return None, None, ('INVALID_TYPE', 'terminal %s: roles must be an array (got %s)' % (
+                    name, self._jq_type(roles)), 'roles')
+            for r in roles:
+                if not isinstance(r, str) or r not in self._TERMINAL_ROUTING_KINDS:
+                    return None, None, ('INVALID_ROLE', 'terminal %s: unknown role %s (allowed: code, test, docs, ui)' % (
+                        name, json.dumps(r)), 'roles')
+        if 'coordinatorOnly' in body:
+            co = body['coordinatorOnly']
+            if not isinstance(co, bool):
+                return None, None, ('INVALID_TYPE', 'terminal %s: coordinatorOnly must be a boolean (got %s)' % (
+                    name, self._jq_type(co)), 'coordinatorOnly')
+        return roles, co, None
+
+    def handle_update_terminal_routing(self, raw_name):
+        """POST /api/terminal-routing/<name> (XACA-1868). Body {team, roles?, coordinatorOnly?}.
+
+        Responses:
+        - 200 {success, changed, terminal, warnings, warningsAvailable}. `terminal` is re-read
+          from kb-terminals after the write, never an echo of the request.
+        - 400 validation: a Python shape check, or kb-terminals' `rejected:` message.
+        - 404 no board, or an unknown terminal.
+        - 409 LANE_HELD: the change removes a role the terminal holds, or turns coordinatorOnly
+          on (USER DECISION 3 A), while the terminal may hold an orchestrated lane. A lane is a
+          live tmux lane window (lane_windows > 0), OR an in-flight orchestrated board item that
+          is on this terminal or on no recorded terminal (_terminal_routing_board_lanes; fail
+          closed, for hosts where tmux cannot be reached). Adding a role is always allowed.
+        - 500 kb-terminals is unavailable or the write failed. Its write is atomic, so nothing
+          changed.
+        Each change logs one `[LCARS] terminal-routing` audit line.
+
+        An in-process lock per board serialises status -> lane check -> set -> re-read.
+        kb-terminals' own flock serialises against every other writer. This handler holds no
+        board flock: kb-terminals takes it, and fcntl locks are not reentrant (see
+        _board_write_transaction)."""
+        try:
+            name = unquote(raw_name or '')
+            if not self._TERMINAL_ROUTING_NAME_RE.fullmatch(name):
+                return self._send_json_response(self._terminal_routing_error(
+                    'INVALID_NAME', 'invalid terminal name %s (1-32 of a-z 0-9 _ -)' % json.dumps(name)), status=400)
+            body, err = self._read_release_json_body()
+            if err:
+                return self._send_json_response(self._terminal_routing_error('INVALID_BODY', err), status=400)
+            team = body.get('team')
+            if not isinstance(team, str) or team not in TEAM_KANBAN_DIRS:
+                return self._send_json_response(self._terminal_routing_error(
+                    'UNKNOWN_TEAM', 'Unknown team: %s' % (team,), 'team'), status=400)
+            roles, co, verr = self._terminal_routing_validate_body(name, body)
+            if verr:
+                return self._send_json_response(self._terminal_routing_error(verr[0], verr[1], verr[2]), status=400)
+
+            board_file = self._get_board_file(team)
+            with _get_path_lock(str(board_file) + '.terminal-routing'):
+                status, payload, audit = self._terminal_routing_apply(team, board_file, name, roles, co)
+            if audit:
+                print("[LCARS] terminal-routing team=%s terminal=%s roles %s -> %s coordinatorOnly %s -> %s" % audit)
+            return self._send_json_response(payload, status=status)
+        except self.TerminalRoutingError as e:
+            print(f"[LCARS] ERROR terminal-routing: {e}")
+            return self._send_json_response(self._terminal_routing_error('HELPERS_UNAVAILABLE', str(e)), status=500)
+        except Exception as e:
+            print(f"[LCARS] ERROR updating terminal routing: {e}")
+            return self._send_json_response(self._terminal_routing_error('INTERNAL', str(e)), status=500)
+
+    def _terminal_routing_apply(self, team, board_file, name, roles, co):
+        """(status, payload, audit tuple or None). Runs under the per-board routing lock."""
+        if not board_file.exists():
+            return 404, self._terminal_routing_error('NO_BOARD', 'No board for team %s' % team), None
+        rows = self._terminal_routing_rows(team, board_file)
+        before = next((r for r in rows if r.get('name') == name), None)
+        if before is None:
+            return 404, self._terminal_routing_error('UNKNOWN_TERMINAL', 'unknown terminal: %s (known: %s)' % (
+                name, ', '.join(sorted(str(r.get('name')) for r in rows)))), None
+        held = [r for r in (before.get('roles') or []) if isinstance(r, str)]
+        removed = [r for r in held if roles is not None and r not in roles]
+        co_on = co is True and before.get('coordinatorOnly') is not True
+        if removed or co_on:
+            lanes = before.get('lane_windows')
+            tmux_lanes = lanes if isinstance(lanes, int) and not isinstance(lanes, bool) and lanes > 0 else 0
+            board, berr, bstatus = self._read_board_shared_for_gate(team)
+            if berr:
+                return (bstatus if bstatus in (404,) else 500), self._terminal_routing_error(
+                    'NO_BOARD' if bstatus == 404 else 'BOARD_READ_FAILED', berr), None
+            board_lanes = self._terminal_routing_board_lanes(board, name)
+            if tmux_lanes or board_lanes:
+                why = ('it would remove role(s) %s' % ', '.join(removed)) if removed else 'it would set coordinatorOnly'
+                held_by = []
+                if tmux_lanes:
+                    held_by.append('%d live lane window(s)' % tmux_lanes)
+                if board_lanes:
+                    held_by.append('in-flight orchestrated item(s) %s' % ', '.join(board_lanes))
+                return 409, self._terminal_routing_error(
+                    'LANE_HELD',
+                    'terminal %s may hold an orchestrated lane (%s), so this change is refused: '
+                    '%s. Wait for the lane to finish, or only add roles.' % (name, '; '.join(held_by), why),
+                    'roles' if removed else 'coordinatorOnly',
+                    terminal=before, lanes={'tmuxWindows': tmux_lanes, 'boardItems': board_lanes}), None
+        args = ['set', name]
+        if roles is not None:
+            args += ['--roles', ','.join(roles) if roles else 'none']
+        if co is not None:
+            args.append('--coordinator-only' if co else '--no-coordinator-only')
+        rc, _out, err = self._run_kb_terminals(team, board_file, args)
+        lines = (err or '').strip().splitlines()
+        msg = lines[-1] if lines else ''
+        if rc != 0:
+            if 'rejected:' in msg:
+                detail = msg.split('rejected:', 1)[1].strip()
+                code, field = self._terminal_routing_classify_rejection(detail)
+                return (404 if code == 'UNKNOWN_TERMINAL' else 400), self._terminal_routing_error(
+                    code, detail, field), None
+            if rc == 2:
+                return 400, self._terminal_routing_error('INVALID_BODY', msg or 'kb-terminals usage error'), None
+            return 500, self._terminal_routing_error(
+                'WRITE_FAILED', 'kb-terminals set failed (rc=%s), nothing changed: %s' % (rc, msg)), None
+        after = next((r for r in self._terminal_routing_rows(team, board_file) if r.get('name') == name), None)
+        board, berr, _bstatus = self._read_board_shared_for_gate(team)
+        warnings, available = self._terminal_routing_warnings(None if berr else board)
+        changed = after is None or (after.get('roles'), after.get('coordinatorOnly')) != (
+            before.get('roles'), before.get('coordinatorOnly'))
+        audit = None
+        if changed:
+            audit = (team, name, json.dumps(before.get('roles')), json.dumps((after or {}).get('roles')),
+                     json.dumps(before.get('coordinatorOnly')), json.dumps((after or {}).get('coordinatorOnly')))
+        return 200, {'success': True, 'changed': changed, 'terminal': after, 'warnings': warnings,
+                     'warningsAvailable': available}, audit
+
+    # ------------------------------------------------------------------
     # XACA-1484-004: supported setter for releaseConfig.branches.integration / .production
     # ------------------------------------------------------------------
     # The ONLY writer of those two keys (kb-release branches calls it; there is no offline
@@ -24336,6 +24668,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # XACA-1485: releaseConfig.leads roster
         elif path == '/api/release-leads':
             self.serve_release_leads(parsed.query)
+        # XACA-1868: terminal routing (roles, coordinatorOnly, lanes, team warnings; no ports)
+        elif path == '/api/terminal-routing':
+            self.serve_terminal_routing(parsed.query)
         # XACA-1484-004: releaseConfig.branches (integration / production, validated)
         elif path == '/api/release-branches':
             self.serve_release_branches(parsed.query)
@@ -28722,6 +29057,14 @@ end tell
         if path.startswith(_TERMINAL_ROUTE_PREFIX) or path == '/api/terminals':
             self.send_response(405)
             self.send_header('Allow', 'GET')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        # XACA-1868: the terminal-routing routes are API-only. Without this a HEAD would fall
+        # through to the static file server. The read is a subprocess, so HEAD does not run it.
+        if path == '/api/terminal-routing' or path.startswith(self._TERMINAL_ROUTING_PREFIX):
+            self.send_response(405)
+            self.send_header('Allow', 'GET' if path == '/api/terminal-routing' else 'POST')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return

@@ -983,7 +983,8 @@ HELP
 #                    (validate is stricter: an explicit null is flagged as non-boolean)
 #                    (fail-closed for hand-edited garbage)
 #   session          "<team>-<terminal>" (the tmux session name kb-run expects)
-#   session_exists   bool: `tmux has-session -t =<session>` succeeded
+#   session_exists   bool: <session> is listed on the team's tmux socket, found with
+#                    the reconciler's ladder (_kb_tmux_team_socket_args, XACA-1868)
 #   lane_windows     int: windows in that session whose name is a backlog id whose
 #                    item carries .orchestration.runId (0 when session absent)
 #   state            "present" | "absent". Missing tmux binary, no tmux server or
@@ -1161,26 +1162,50 @@ kb-terminals() {
     fi
 
     # ── list / status ──────────────────────────────────────────────────────
-    local rows="" tn sess exists lanes lane_ids="" wname
+    local rows="" tn sess exists lanes lane_ids="" wname wline
     if [[ "$sub" == "status" ]]; then
-        local have_tmux=0
-        command -v tmux >/dev/null 2>&1 && have_tmux=1
         lane_ids=$(_kb_jq_read "$board_file" \
             '[.backlog[]? | select(((.orchestration.runId // "") | tostring) != "") | .id] | .[]' -r 2>/dev/null) || lane_ids=""
         local names
         names=$(_kb_jq_read "$board_file" '(.terminals // {}) | keys_unsorted | .[]' -r 2>/dev/null) || names=""
+        # XACA-1868: find the team's tmux socket with the same ladder the
+        # reconciler uses (_kb_tmux_team_socket_args: -L/TMUX_SOCKET/$TMUX/
+        # socket-dir scan/bare tmux, every probe bounded). A bare
+        # `tmux has-session` only sees the caller's own socket, so a daemon or
+        # LCARS server started outside the team's tmux reported every terminal
+        # absent -- which made the LANE_HELD guard in lcars-ui/server.py fail
+        # open. When the ladder matches nothing, fall back to ONE bounded bare
+        # list-sessions (the old default-socket view, so nothing that used to
+        # read present now reads absent). Read-only: list-* probes only.
+        # Worst case ~= ladder (rungs 1-3 + 6s rung-4 deadline + rung 5, ~12s)
+        # + one fallback probe + one list-windows -a probe (1.5s each).
+        local -a _kb_ttsa_args=() _kb_ttsa_sessions=() _kb_term_sessions=() _kb_term_windows=()
+        local -i _kb_term_probe_cs=${KB_TMUX_PROBE_TIMEOUT_CS:-150}
+        if [[ -n "$team" ]] && command -v tmux >/dev/null 2>&1; then
+            if _kb_tmux_team_socket_args "$team" >/dev/null; then
+                _kb_term_sessions=("${_kb_ttsa_sessions[@]}")
+            else
+                _kb_ttsa_args=()
+                _kb_term_sessions=("${(f)$(_kb_tmux_bounded_probe "$_kb_term_probe_cs" tmux list-sessions -F '#{session_name}')}") \
+                    || _kb_term_sessions=()
+            fi
+            if [[ -n "$lane_ids" && -n "${_kb_term_sessions[*]}" ]]; then
+                _kb_term_windows=("${(f)$(_kb_tmux_bounded_probe "$_kb_term_probe_cs" tmux "${_kb_ttsa_args[@]}" list-windows -a -F '#{session_name}'$'\t''#{window_name}')}") \
+                    || _kb_term_windows=()
+            fi
+        fi
         for tn in ${(f)names}; do
             sess="${team}-${tn}"
             exists="false"; lanes=0
-            if [[ $have_tmux -eq 1 && -n "$team" ]] && tmux has-session -t "=${sess}" >/dev/null 2>&1; then
+            if [[ -n "$team" ]] && (( ${_kb_term_sessions[(Ie)$sess]} )); then
                 exists="true"
-                if [[ -n "$lane_ids" ]]; then
-                    for wname in ${(f)"$(tmux list-windows -t "=${sess}" -F '#{window_name}' 2>/dev/null)"}; do
-                        if print -r -- "$lane_ids" | grep -qxF -- "$wname"; then
-                            lanes=$((lanes + 1))
-                        fi
-                    done
-                fi
+                for wline in "${_kb_term_windows[@]}"; do
+                    [[ "${wline%%$'\t'*}" == "$sess" ]] || continue
+                    wname="${wline#*$'\t'}"
+                    if print -r -- "$lane_ids" | grep -qxF -- "$wname"; then
+                        lanes=$((lanes + 1))
+                    fi
+                done
             fi
             rows+="${tn}"$'\t'"${sess}"$'\t'"${exists}"$'\t'"${lanes}"$'\n'
         done
@@ -8057,7 +8082,30 @@ _kb_tmux_bounded_probe() {
 #   axis as the REACHABLE/UNREACHABLE tri-state above, which is about
 #   whether the tmux SOCKET could be reached. A caller can get rc=0
 #   (reachable) with assume_live set, and that combination is deliberate.
-_kb_tmux_live_window_ids() {
+# Internal (XACA-1868): find the tmux socket that hosts <team>'s sessions,
+# using the XACA-0830 candidate ladder. Extracted VERBATIM from
+# _kb_tmux_live_window_ids (same rungs, same order, same bounded probes,
+# same rung-4 overall deadline, same team predicate `session%-*` == team)
+# so kb-terminals status can ask the same question without its own,
+# weaker, default-socket-only probe (XACA-1868 review: a daemon or an LCARS
+# server started outside the team's tmux reported every terminal absent).
+# READ-ONLY: list-sessions probes only; never creates or kills anything.
+#
+# Usage: _kb_tmux_team_socket_args <team> [explicit_socket]
+# The CALLER declares `local -a _kb_ttsa_args _kb_ttsa_sessions` (zsh
+# dynamic scoping, same idiom as the _kb_tlwi_* snapshot below); on rc 0
+# they hold the matched socket's tmux args (`-L name`, `-S path`, or empty
+# for bare tmux) and that socket's FULL session list. The args are also
+# printed one per line for callers that only want them.
+# Returns:
+#   0  a candidate socket hosts at least one <team>-* session
+#   1  UNREACHABLE: no candidate answered, or the rung-4 scan was cut short
+#      by its deadline before the ladder could rule the team out
+#   2  REACHABLE, confirmed: no candidate hosts a <team>-* session
+#      (a refinement of the ladder's old 0 = reachable, so callers can tell
+#      'confirmed empty' from 'matched'; _kb_tmux_live_window_ids maps it
+#      back to its own rc 0).
+_kb_tmux_team_socket_args() {
     local team="${1-}"
     local explicit_socket="${2-}"
     [[ -n "$team" ]] || return 1
@@ -8153,48 +8201,10 @@ _kb_tmux_live_window_ids() {
     local -i _kb_tlwi_rung4_armed=0
     local -i _kb_tlwi_rung4_truncated=0
 
-    # Loop-body locals declared ONCE before the loop (zsh: re-declaring
-    # `local` inside a loop body can leak the assignment expression to
-    # stdout on some zsh versions -- see kanban-helpers.sh house style).
     local -i reached=1   # flips to 0 the moment ANY candidate is queried successfully
     local -i i any_session_for_team
-    local flag value session sess_terminal sess_team wname
-    local -a tmux_args sessions windows
-
-    # XACA-0830-004 PERFORMANCE (reopened a second time): once a candidate
-    # socket is confirmed to host this team (any_session_for_team=1), the
-    # OLD code called `list-windows` once per matching session and then
-    # `list-panes` once per window inside THAT -- measured on academy (5
-    # sessions, 17 windows): 5 list-windows + 17 list-panes + 17 per-pane
-    # `ps` snapshots (see _kb_pid_has_claude_descendant) = ~38 tmux
-    # invocations + 17 ps forks per call, ~9.8s, occasionally exceeding
-    # lcars-ui/server.py's 20s subprocess timeout outright. Fixed by
-    # collapsing ALL of that into: one `tmux list-panes -a` (every pane on
-    # the whole socket, in one call -- also removes the need for a separate
-    # `list-windows` call, since list-panes -a already reports each pane's
-    # session/window name) + one `ps -eo ...` snapshot, both taken once
-    # below and shared down the call chain via zsh dynamic `local` scoping
-    # (`_kb_tlwi_*` -- see _kb_tmux_window_has_live_claude /
-    # _kb_pid_has_claude_descendant above, which deliberately do NOT
-    # re-declare these names so they see this exact instance). Declared
-    # here, once, before the candidate loop -- populated only for the ONE
-    # candidate that ends up matching (this loop returns immediately after,
-    # so it can never populate them twice).
-    local -A _kb_tlwi_comm_of _kb_tlwi_args_of _kb_tlwi_children_map
-    local -i _kb_tlwi_assume_live=0
-    local -A window_panes_map
-    local -a panes_raw ps_snapshot ps_snapshot_comm
-    local -i panes_rc
-    local pane_line pane_combined pane_pid pane_session pane_window
-    local pane_sess_terminal pane_sess_team window_key
-    local ps_line ps_pid ps_ppid
-    # XACA-0830-020 (third pass): REGEX patterns for the two-snapshot,
-    # REST-OF-LINE-preserving `ps` parse -- see the BUDGET/PARSING comment
-    # at the snapshot call site below for why these exist and are declared
-    # ONCE here rather than inline in the loop body (house style: avoid
-    # re-declaring `local` inside a loop body).
-    local ps_re_args='^[[:space:]]*([0-9]+)[[:space:]]+([0-9]+)[[:space:]]*(.*)$'
-    local ps_re_comm='^[[:space:]]*([0-9]+)[[:space:]]+(.*)$'
+    local flag value session sess_team
+    local -a tmux_args sessions
 
     for (( i = 1; i <= ${#cand_flags[@]}; i++ )); do
         # Rung-4 overall deadline (XACA-0830-002, see BUDGET ARITHMETIC
@@ -8238,6 +8248,108 @@ _kb_tmux_live_window_ids() {
             any_session_for_team=1
         done
 
+        # This candidate socket genuinely hosts (a) session(s) for this
+        # team -- it IS the team's socket. Stop the ladder here; do NOT
+        # keep trying further rungs (that would risk picking up an
+        # unrelated team's stray session on a later candidate).
+        if (( any_session_for_team )); then
+            _kb_ttsa_args=("${tmux_args[@]}")
+            _kb_ttsa_sessions=("${sessions[@]}")
+            (( ${#tmux_args[@]} )) && printf '%s\n' "${tmux_args[@]}"
+            return 0
+        fi
+        # else: reachable but hosts none of this team's sessions -- fall
+        # through to the next rung rather than concluding "nothing is
+        # live" (see UNVERIFIED TRUST above).
+    done
+
+    # Exhausted every rung without finding a socket that hosts this team.
+    #
+    # XACA-0830-022/024 (same fix; -022's failure shape is subsumed by -024's
+    # truncation tracking): `reached` alone is not sufficient evidence of a
+    # confirmed-empty result. `reached` flips to 0 the moment ANY candidate
+    # answers -- including a rung-2/3 socket that turns out to host a
+    # DIFFERENT team (UNVERIFIED TRUST, see header comment above). If that
+    # happens and the team's OWN socket lives in rung 4 but the rung-4 scan
+    # is then cut short by the overall deadline before reaching it
+    # (_kb_tlwi_rung4_truncated), the old code still reported REACHABLE
+    # (confirmed empty) purely off the earlier wrong-team hit -- a scan that
+    # never actually checked the team's real socket masquerading as "I
+    # checked, nothing's there". Gate the confirmed-empty verdict on the
+    # scan having run to completion: a truncated rung-4 scan degrades to
+    # UNREACHABLE instead, so callers treat it as "I could not fully look"
+    # rather than "I looked and it's clear" (see TRI-STATE CONTRACT above
+    # and _kb_reconcile_inprogress's live_reachable handling).
+    if (( reached == 0 )); then
+        (( _kb_tlwi_rung4_truncated )) && return 1
+        return 2   # REACHABLE somewhere, confirmed empty for this team
+    fi
+    return 1                          # UNREACHABLE: nothing in the ladder ever connected
+}
+
+_kb_tmux_live_window_ids() {
+    local team="${1-}"
+    local explicit_socket="${2-}"
+    [[ -n "$team" ]] || return 1
+    command -v tmux >/dev/null 2>&1 || return 1
+
+    # XACA-1868: the candidate ladder (rungs 1-5), its per-probe cap and the
+    # rung-4 overall deadline live in _kb_tmux_team_socket_args (shared with
+    # kb-terminals status); see BUDGET ARITHMETIC there. The one post-match
+    # list-panes probe below uses the same per-probe cap.
+    local -i _kb_tlwi_probe_timeout_cs=${KB_TMUX_PROBE_TIMEOUT_CS:-150}
+    local -a _kb_ttsa_args=() _kb_ttsa_sessions=()
+    local -i sock_rc
+    _kb_tmux_team_socket_args "$team" "$explicit_socket" >/dev/null
+    sock_rc=$?
+    (( sock_rc == 2 )) && return 0   # REACHABLE somewhere, confirmed empty for this team
+    (( sock_rc == 0 )) || return 1   # UNREACHABLE, or a truncated rung-4 scan (XACA-0830-024)
+
+    local -i any_session_for_team=1
+    local session sess_terminal sess_team wname
+    local -a tmux_args sessions windows
+    tmux_args=("${_kb_ttsa_args[@]}")
+    sessions=("${_kb_ttsa_sessions[@]}")
+
+    # XACA-0830-004 PERFORMANCE (reopened a second time): once a candidate
+    # socket is confirmed to host this team (any_session_for_team=1), the
+    # OLD code called `list-windows` once per matching session and then
+    # `list-panes` once per window inside THAT -- measured on academy (5
+    # sessions, 17 windows): 5 list-windows + 17 list-panes + 17 per-pane
+    # `ps` snapshots (see _kb_pid_has_claude_descendant) = ~38 tmux
+    # invocations + 17 ps forks per call, ~9.8s, occasionally exceeding
+    # lcars-ui/server.py's 20s subprocess timeout outright. Fixed by
+    # collapsing ALL of that into: one `tmux list-panes -a` (every pane on
+    # the whole socket, in one call -- also removes the need for a separate
+    # `list-windows` call, since list-panes -a already reports each pane's
+    # session/window name) + one `ps -eo ...` snapshot, both taken once
+    # below and shared down the call chain via zsh dynamic `local` scoping
+    # (`_kb_tlwi_*` -- see _kb_tmux_window_has_live_claude /
+    # _kb_pid_has_claude_descendant above, which deliberately do NOT
+    # re-declare these names so they see this exact instance). Declared
+    # here, once -- populated only for the ONE candidate socket that
+    # _kb_tmux_team_socket_args matched (XACA-1868: the candidate loop now
+    # lives there; this function runs the pane block below at most once).
+    local -A _kb_tlwi_comm_of _kb_tlwi_args_of _kb_tlwi_children_map
+    local -i _kb_tlwi_assume_live=0
+    local -A window_panes_map
+    local -a panes_raw ps_snapshot ps_snapshot_comm
+    local -i panes_rc
+    local pane_line pane_combined pane_pid pane_session pane_window
+    local pane_sess_terminal pane_sess_team window_key
+    local ps_line ps_pid ps_ppid
+    # XACA-0830-020 (third pass): REGEX patterns for the two-snapshot,
+    # REST-OF-LINE-preserving `ps` parse -- see the BUDGET/PARSING comment
+    # at the snapshot call site below for why these exist and are declared
+    # ONCE here rather than inline in the loop body (house style: avoid
+    # re-declaring `local` inside a loop body).
+    local ps_re_args='^[[:space:]]*([0-9]+)[[:space:]]+([0-9]+)[[:space:]]*(.*)$'
+    local ps_re_comm='^[[:space:]]*([0-9]+)[[:space:]]+(.*)$'
+
+    # The matched-socket block keeps its original nesting depth (it used to
+    # sit inside the candidate loop): the XACA-0830 mutation fixtures anchor
+    # on its exact text, indentation included.
+    if (( sock_rc == 0 )); then
         if (( any_session_for_team )); then
             # ONE call for every pane on this whole socket (all sessions,
             # not just this team's -- cheap and avoids an extra per-session
@@ -8461,40 +8573,8 @@ _kb_tmux_live_window_ids() {
                 done
             fi
         fi
-
-        # This candidate socket genuinely hosts (a) session(s) for this
-        # team -- it IS the team's socket, whether or not any window on it
-        # turned out to be live+Claude-backed. Stop the ladder here; do NOT
-        # keep trying further rungs (that would risk picking up an
-        # unrelated team's stray session on a later candidate).
-        (( any_session_for_team )) && return 0
-        # else: reachable but hosts none of this team's sessions -- fall
-        # through to the next rung rather than concluding "nothing is
-        # live" (see UNVERIFIED TRUST above).
-    done
-
-    # Exhausted every rung without finding a socket that hosts this team.
-    #
-    # XACA-0830-022/024 (same fix; -022's failure shape is subsumed by -024's
-    # truncation tracking): `reached` alone is not sufficient evidence of a
-    # confirmed-empty result. `reached` flips to 0 the moment ANY candidate
-    # answers -- including a rung-2/3 socket that turns out to host a
-    # DIFFERENT team (UNVERIFIED TRUST, see header comment above). If that
-    # happens and the team's OWN socket lives in rung 4 but the rung-4 scan
-    # is then cut short by the overall deadline before reaching it
-    # (_kb_tlwi_rung4_truncated), the old code still reported REACHABLE
-    # (confirmed empty) purely off the earlier wrong-team hit -- a scan that
-    # never actually checked the team's real socket masquerading as "I
-    # checked, nothing's there". Gate the confirmed-empty verdict on the
-    # scan having run to completion: a truncated rung-4 scan degrades to
-    # UNREACHABLE instead, so callers treat it as "I could not fully look"
-    # rather than "I looked and it's clear" (see TRI-STATE CONTRACT above
-    # and _kb_reconcile_inprogress's live_reachable handling).
-    if (( reached == 0 )); then
-        (( _kb_tlwi_rung4_truncated )) && return 1
-        return 0   # REACHABLE somewhere, confirmed empty for this team
     fi
-    return 1                          # UNREACHABLE: nothing in the ladder ever connected
+    return 0
 }
 
 # Internal: resolve a plan-doc directory for an item/subitem id IF it exists

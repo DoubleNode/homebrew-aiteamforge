@@ -246,6 +246,14 @@ def board_summary(board):
     return {"terminals": len(terms), "dispatchable": dispatchable, "coordinators": coordinators}
 
 
+# The doctor wording for each team_warnings code. ONE copy: the CLI `check` rows and LCARS GET/POST
+# /api/terminal-routing (XACA-1868) both read it, so the panel and the doctor can never disagree.
+WARNING_MESSAGES = {
+    "no-dispatchable": "no dispatchable terminal (no terminal has routing roles)",
+    "no-coordinator": "no coordinator-capable terminal (none is coordinatorOnly or role-less)",
+}
+
+
 def team_warnings(board):
     """Warning codes for a board: "no-dispatchable", "no-coordinator" (in that order)."""
     s = board_summary(board)
@@ -417,9 +425,7 @@ def main(argv=None):
                     print("ERROR %s: unreadable board (%s)" % (r["team"] or r["board"], r["error"]))
                     continue
                 for w in r["warnings"]:
-                    msg = ("no dispatchable terminal (no terminal has routing roles)" if w == "no-dispatchable"
-                           else "no coordinator-capable terminal (none is coordinatorOnly or role-less)")
-                    print("WARN %s: %s" % (r["team"], msg))
+                    print("WARN %s: %s" % (r["team"], WARNING_MESSAGES.get(w, w)))
                 if not r["warnings"]:
                     print("OK %s: dispatchable=%s coordinator-capable=%s" % (
                         r["team"], ",".join(r["dispatchable"]), ",".join(r["coordinators"])))
