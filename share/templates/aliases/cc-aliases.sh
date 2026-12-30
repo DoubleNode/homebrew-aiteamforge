@@ -822,6 +822,66 @@ _cc_saved_session_label() {
     printf '%s' "$saved_name"
 }
 
+# XACA-2017: durable LAUNCH name per session uuid. A kb-run session exports
+# CC_SESSION_NAME ("<ID>: <title>"), and the ticket-lamp mod reads its ticket from
+# that variable. A process resumed by ccc after a restart inherits none, and the
+# sidecar's name field cannot supply it: _cc_save_session re-derives that field
+# from the transcript on every save (observed 2026-11-29: the REL-2026-Q4-073
+# coordinator's sidecar said "Pane watch"). So the launch name is written ONCE,
+# when cc starts the session, to its own one-line file keyed by the uuid, and
+# ccc reads it back. The directory is deliberately outside terminal-sessions/,
+# whose files are scanned as sidecars. Every failure here is silent and
+# non-fatal: a missing record only means the lamp stays hidden, as it did before.
+_cc_launch_name_path() {
+    [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    print -r -- "$HOME/.claude/session-launch-names/$1"
+}
+
+# $1 = session uuid, $2 = name, $3 = "keep" to leave an existing record alone.
+# Empty uuid or name -> no write. Newlines become spaces (one-line file).
+_cc_launch_name_record() {
+    local uuid="$1" name="$2" mode="${3:-}" p tmp
+    [[ -n "$uuid" && -n "$name" ]] || return 0
+    p=$(_cc_launch_name_path "$uuid") || return 0
+    [[ "$mode" == keep && -s "$p" ]] && return 0
+    name="${name//$'\n'/ }"
+    name="${name//$'\r'/ }"
+    (( ${#name} > 512 )) && name="${name:0:512}"
+    mkdir -p "${p%/*}" 2>/dev/null || return 0
+    tmp="${p}.tmp.$$"
+    if print -r -- "$name" > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$p" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    else
+        rm -f "$tmp" 2>/dev/null
+    fi
+    return 0
+}
+
+# Echo the recorded launch name for uuid $1; return 1 when there is none.
+_cc_launch_name_lookup() {
+    local p name=""
+    p=$(_cc_launch_name_path "$1") || return 1
+    [[ -s "$p" ]] || return 1
+    IFS= read -r name < "$p"
+    [[ -n "$name" ]] || return 1
+    print -r -- "$name"
+}
+
+# Run "$@" with CC_SESSION_NAME=$1 in ITS environment only, and only when the
+# caller has none. zsh's prefix assignment on a function exports the value to
+# every child for the call and restores the shell's own state afterwards, so the
+# interactive shell never keeps it: a later `cc` in this window must not launch
+# a new session under the old ticket's name.
+_cc_with_launch_name() {
+    local _cc_ln="$1"
+    shift
+    if [[ -n "$_cc_ln" && -z "${CC_SESSION_NAME:-}" ]]; then
+        CC_SESSION_NAME="$_cc_ln" "$@"
+    else
+        "$@"
+    fi
+}
+
 # XACA-1380-004: Claude LIVENESS marker. Written when claude is launched,
 # removed when claude returns control to the shell (any rc, incl. Ctrl-C). A
 # crash or power loss kills the shell first, so the marker survives and tells
@@ -1157,6 +1217,12 @@ _cc_launch() {
     # but never this save, so a crash left the sidecar on the previous session).
     [[ -n "$_cc_pinned_id" ]] && _cc_save_session "$_cc_pinned_id"
 
+    # XACA-2017: record the caller's CC_SESSION_NAME for this uuid so ccc can give
+    # it back to the resumed process (dev parity). The raw variable, not the
+    # 40-char --name form, and nothing when the caller exported none. An
+    # unpinned launch (claude without --session-id) has no uuid here: no record.
+    _cc_launch_name_record "$_cc_pinned_id" "${CC_SESSION_NAME:-}"
+
     # XACA-1312 (design doc §0 D3 correction, §4 CLAUDE_BILLED_ACCOUNT_ID
     # contract): record via the shared helper with the GATED billed
     # identity _cc_route_prepare just resolved — NOT the old headless
@@ -1258,6 +1324,7 @@ cc() {
             _cc_fb_sid=$(uuidgen | tr 'A-Z' 'a-z')
             _cc_fb_extra=(--session-id "$_cc_fb_sid")
         fi
+        _cc_launch_name_record "$_cc_fb_sid" "${CC_SESSION_NAME:-}"   # XACA-2017
         _cc_live_marker_set "$_cc_fb_sid"   # XACA-1380-004
         _cc_run_claude_with_auth "$_CC_RESOLVED_TOKEN" "$_CC_RESOLVED_AUTH_TYPE" \
             --permission-mode bypassPermissions "${_cc_fb_extra[@]}" "$@"
@@ -1289,6 +1356,7 @@ cc() {
         local _cc_fb_sid2
         _cc_fb_sid2=$("$AITEAMFORGE_DIR/scripts/session-account-map-headless.sh" </dev/null)
         [[ -n "$_cc_fb_sid2" ]] && _cc_fb_args=(--session-id "$_cc_fb_sid2")
+        _cc_launch_name_record "$_cc_fb_sid2" "${CC_SESSION_NAME:-}"   # XACA-2017
     fi
     claude --permission-mode bypassPermissions "${_cc_fb_args[@]}" "$@"
 }
@@ -1463,8 +1531,21 @@ ccc() {
             command -v _cc_resume_context_warning >/dev/null 2>&1 && \
                 _cc_resume_context_warning "$session_id"
 
+            # XACA-2017: give the resumed process the CC_SESSION_NAME it was
+            # launched with (ticket-lamp reads its ticket from it). One the
+            # caller exported wins and is recorded if this uuid has no record
+            # yet (a session launched before this fix); otherwise the record is
+            # exported to claude's environment only, never to this shell.
+            local _ccc_launch_name="${CC_SESSION_NAME:-}"
+            if [[ -n "$_ccc_launch_name" ]]; then
+                _cc_launch_name_record "$session_id" "$_ccc_launch_name" keep
+            else
+                _ccc_launch_name=$(_cc_launch_name_lookup "$session_id") || _ccc_launch_name=""
+            fi
+
             _cc_live_marker_set "$session_id"   # XACA-1380-004
-            _cc_run_claude_with_auth "$_CC_RESOLVED_TOKEN" "$_CC_RESOLVED_AUTH_TYPE" \
+            _cc_with_launch_name "$_ccc_launch_name" \
+                _cc_run_claude_with_auth "$_CC_RESOLVED_TOKEN" "$_CC_RESOLVED_AUTH_TYPE" \
                 --permission-mode bypassPermissions --resume "$session_id"
             local _ccc_claude_rc=$?
             _cc_live_marker_clear "$_ccc_claude_rc"   # XACA-1380-004
@@ -1513,6 +1594,10 @@ ccc() {
         _ccc_cont_sid=$(uuidgen | tr 'A-Z' 'a-z')
         _ccc_cont_args=(--continue --fork-session --session-id "$_ccc_cont_sid")
     fi
+    # XACA-2017: --continue picks its conversation itself, so there is no uuid to
+    # look a launch name up by; nothing is exported. A name the caller exported
+    # is recorded for the forked uuid so the NEXT ccc of this window restores it.
+    # Recorded only once claude has left a transcript (below), never for a phantom.
     _cc_live_marker_set "$_ccc_cont_sid"   # XACA-1380-004 (4th site: ccc --continue)
     _cc_run_claude_with_auth "$_CC_RESOLVED_TOKEN" "$_CC_RESOLVED_AUTH_TYPE" \
         --permission-mode bypassPermissions "${_ccc_cont_args[@]}"
@@ -1528,6 +1613,7 @@ ccc() {
         _cc_save_session
     elif _cc_transcript_exists "$_ccc_cont_sid"; then
         _cc_save_session "$_ccc_cont_sid"
+        _cc_launch_name_record "$_ccc_cont_sid" "${CC_SESSION_NAME:-}" keep   # XACA-2017
     else
         print -u2 "ccc: XACA-1074-018: claude left no transcript for pinned session ${_ccc_cont_sid} (rc=${_ccc_claude_rc}); not saving it"
     fi

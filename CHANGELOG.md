@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2017: Ship the ccc CC_SESSION_NAME restore in the tap cc-aliases (XACA-2017, part 2)
+- Tap files updated in this publish: `share/templates/aliases/cc-aliases.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1591: Headless *-startup.sh; *-connect.sh owns all windows and gains local mode (XACA-1591)
 - Tap files updated in this publish: `share/scripts/kb-host-ready.sh`,`share/scripts/lcars-launch-helpers.sh` `share/scripts/teams/dns-connect.sh`,`share/scripts/teams/finance-startup.sh` `share/scripts/teams/freelance-startup.sh`,`share/scripts/teams/legal-startup.sh` `share/scripts/teams/medical-startup.sh`,`share/templates/team-connect-parametric.sh.template` (+3 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1638: Give each LCARS tab its own URL so a team never opens another team's board (XACA-1638)
