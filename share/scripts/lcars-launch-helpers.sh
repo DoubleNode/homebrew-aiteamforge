@@ -688,6 +688,12 @@ iterm_app_running() {
 #   ATF_FORCE_HEADLESS=1  -> always returns 0 (headless), even on a GUI box.
 #   ATF_FORCE_GUI=1       -> always returns 1 (GUI present). ATF_FORCE_HEADLESS wins.
 # (XACA-0614)
+#
+# XACA-1591: NO <team>-startup.sh (nor team-startup.sh.template /
+# team-project-startup.sh.template) calls this or has_iterm_gui() any more.
+# Startup is unconditionally headless; both helpers stay only for
+# <team>-connect.sh and other window-owning callers. Do not reintroduce a
+# GUI branch in startup (tests/test-xaca-1591-startup-headless.sh fails it).
 is_headless() {
     # Override: force headless wins over force GUI.
     if [[ "${ATF_FORCE_HEADLESS:-}" == "1" ]]; then return 0; fi
@@ -707,7 +713,8 @@ is_headless() {
     # comment for why -a is load-bearing, XACA-1340/1341). Terminal.app gets
     # the same -a for uniformity with the lint added in XACA-1341-005, even
     # though is_headless() is not itself reached from inside a pane it is
-    # probing (it is called by *-startup.sh, launched pre-pane).
+    # probing (its callers run pre-pane; *-startup.sh stopped calling it in
+    # XACA-1591).
     if ! iterm_app_running \
        && ! pgrep -a -f "Terminal.app" >/dev/null 2>&1; then
         return 0
@@ -728,9 +735,12 @@ is_headless() {
 # then drive tabs into a window that isn't ready yet (XACA-1066-001-design.md
 # §9 R3 — "a genuine problem with the approach as specified"). A headless
 # restore (tmux sessions created, no iTerm tabs opened) satisfies "restore
-# team sessions" for that caller, so kb-host-ready.sh sets this before
+# team sessions" for that caller, so kb-host-ready.sh set this before
 # invoking any `<team>-startup.sh`. Every other caller is unaffected — this
 # only changes behavior when the caller has explicitly opted in.
+# XACA-1591: startup no longer calls this (it is always headless) and
+# kb-host-ready.sh no longer sets the override. The override is kept for the
+# remaining callers (connect, and the compiled host helper still exports it).
 has_iterm_gui() {
     if [[ "${AITF_NO_ITERM_GUI:-}" == "1" ]]; then return 1; fi
     [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]] || iterm_app_running

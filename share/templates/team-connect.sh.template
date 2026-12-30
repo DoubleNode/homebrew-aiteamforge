@@ -4,6 +4,11 @@
 # Opens an iTerm2 window pointed at a REMOTE machine's running team via SSH.
 # Pure viewer — no remote mutations, no startup, no cleanup, no port forwards.
 #
+# XACA-1591: this script owns ALL of the team's iTerm2 windows (startup is
+# headless). With no host, --local, or a host naming THIS machine it runs in
+# LOCAL mode: same full window (LCARS tab, every agent tab and panel), but it
+# attaches the local tmux socket directly with no ssh. See "LOCAL vs REMOTE".
+#
 # CANONICAL HOME (XACA-1871): scripts/templates/team-connect.sh.template in
 # dev-team, mirrored to the tap's share/templates/ by sync-tap.sh (it was
 # tap-only from XACA-1006-003 until XACA-1871 adopted it: share/ is
@@ -52,18 +57,31 @@ AGENTS=({{TEAM_TERMINAL_LIST}})
 # ============================================================================
 # zsh: inside a function $0 is the FUNCTION name, so capture it at top level.
 SCRIPT_NAME="$(basename "$0")"
+SCRIPT_INVOKED="$0"   # XACA-1591: the reopen hint prints the script as invoked
 usage() {
     echo ""
-    echo "  Usage: ${SCRIPT_NAME} <host>"
+    echo "  Usage: ${SCRIPT_NAME} [<host> | --local]"
     echo ""
     echo "  <host>   Tailscale MagicDNS name or SSH-reachable hostname"
     echo "           Example: ${SCRIPT_NAME} darren-m1pro"
+    echo "  --local  Attach the team running on THIS machine (no ssh). Same as"
+    echo "           giving no host, localhost, or this machine's own name."
     echo ""
-    echo "  Opens an iTerm2 window connected to ${TEAM_NAME} running on <host>."
-    echo "  The team must already be running on the remote machine."
-    echo "  To start it: ssh <host> && ${TEAM_ID}-startup.sh"
+    echo "  Opens an iTerm2 window connected to ${TEAM_NAME} running on <host>"
+    echo "  (or locally), with the LCARS tab, every agent tab and agent panel."
+    echo "  The team must already be running there. To start it: ${TEAM_ID}-startup.sh"
+    echo "  (on a remote machine: ssh <host> && ${TEAM_ID}-startup.sh)"
     echo ""
 }
+
+# XACA-1591: a leading --local selects local mode explicitly (no host at all
+# does too). It is consumed HERE, before the XACA-1871 option guard below, so
+# that guard keeps its exact shape and still rejects every other "-" option.
+_CONNECT_FORCE_LOCAL=false
+if [[ "${1:-}" == "--local" ]]; then
+    _CONNECT_FORCE_LOCAL=true
+    shift
+fi
 
 # XACA-1871: -h/--help prints usage (exit 0). Any other leading "-" is an
 # unknown option, never a host name: before this, `--help` went to ssh as a host.
@@ -79,12 +97,160 @@ case "${1:-}" in
         ;;
 esac
 
-if [[ $# -lt 1 ]]; then
-    usage
-    exit 2
+HOST_ARG="${1:-}"
+[[ "$_CONNECT_FORCE_LOCAL" == "true" ]] && HOST_ARG=""
+
+# ============================================================================
+# XACA-1591: LOCAL vs REMOTE mode, decided ONCE here
+# ============================================================================
+# No host (or --local), or a host that names THIS machine, selects LOCAL mode:
+# every probe runs here and every tab and agent panel attaches the local tmux
+# socket directly. Local mode never runs ssh, so Remote Login does not have to
+# be on (it never falls back to `ssh localhost`). Any other host selects REMOTE
+# mode, which builds exactly the commands this script built before XACA-1591.
+# The helpers below are the ONLY place the two modes differ; every probe, tab
+# and panel command is built through them, so the modes cannot drift apart.
+#
+# "This machine" uses the slug normalisation kb-msg-provision and
+# vault-keygen.js use: lowercased, trailing "." and ".local" (mDNS) stripped.
+# The argument is compared with `hostname`, `hostname -s` and
+# `scutil --get LocalHostName`. A bare short name (no dot) or a Tailscale
+# MagicDNS name (*.ts.net, e.g. darren-m3pro.tailnet.ts.net) is also matched
+# against the FIRST label of each; any other dotted name must match a local
+# name exactly, so test-box.corp.example is NOT this test-box.
+# localhost, 127.0.0.1 and ::1 are always local.
+_connect_norm_host() {
+    local h="${1:l}"
+    h="${h%.}"
+    h="${h%.local}"
+    print -r -- "$h"
+}
+_connect_local_names() {
+    local c
+    for c in "$(hostname 2>/dev/null)" "$(hostname -s 2>/dev/null)" \
+             "$(scutil --get LocalHostName 2>/dev/null)"; do
+        c="$(_connect_norm_host "$c")"
+        [[ -n "$c" ]] && print -r -- "$c"
+    done
+    return 0
+}
+_connect_host_is_local() {
+    local want n
+    want="$(_connect_norm_host "$1")"
+    [[ -z "$want" ]] && return 0
+    case "$want" in
+        localhost|127.0.0.1|::1) return 0 ;;
+    esac
+    for n in "${(@f)$(_connect_local_names)}"; do
+        [[ -z "$n" ]] && continue
+        [[ "$want" == "$n" ]] && return 0
+        # Only a bare short name (no dot) or this machine's Tailscale MagicDNS
+        # name (*.ts.net; names are unique within a tailnet) may match on the
+        # first label. Any other dotted name must match exactly, so another
+        # domain's same-named host (darren-m3pro.corp.example) stays remote
+        # (XACA-1591 review advisory).
+        [[ ( "$want" != *.* || "$want" == *.ts.net ) && "${want%%.*}" == "${n%%.*}" ]] && return 0
+    done
+    return 1
+}
+# The local short hostname (first label, normalised). It names the window in
+# local mode, so the title is the same however this machine was named on the
+# command line (no host, localhost, Darren-M3Pro.local, a MagicDNS FQDN ...).
+_connect_local_short_host() {
+    local n
+    n="$(_connect_local_names | head -1)"
+    n="${n%%.*}"
+    print -r -- "${n:-localhost}"
+}
+
+if _connect_host_is_local "$HOST_ARG"; then
+    CONNECT_LOCAL=true
+    HOST="$(_connect_local_short_host)"
+    LCARS_HOST="localhost"
+else
+    CONNECT_LOCAL=false
+    HOST="$HOST_ARG"
+    LCARS_HOST="$HOST"
+fi
+# User-facing wording that names SSH only when connect actually uses it
+# (XACA-1591 UX advisory). Remote output is unchanged.
+if [[ "$CONNECT_LOCAL" == "true" ]]; then
+    MSG_RUN_ON="On this machine, run"
+    MSG_SIDE="local"
+    MSG_CHECKS="Local checks"
+else
+    MSG_RUN_ON="SSH to ${HOST} and run"
+    MSG_SIDE="remote"
+    MSG_CHECKS="Remote checks"
 fi
 
-HOST="$1"
+# _on_host <connect-timeout> <command> — run <command> on the team's host.
+# Remote: the pre-XACA-1591 `ssh -o ConnectTimeout=N -o BatchMode=yes HOST
+# "/bin/zsh -lc '<command>'"`, byte for byte. Local: the same command, here.
+_on_host() {
+    local _ct="$1" _cmd="$2"
+    if [[ "${CONNECT_LOCAL:-false}" == "true" ]]; then
+        /bin/zsh -c "$_cmd"
+    else
+        # shellcheck disable=SC2029
+        ssh -o ConnectTimeout="$_ct" -o BatchMode=yes "$HOST" "/bin/zsh -lc '${_cmd}'"
+    fi
+}
+# _reopen_cmd — the exact command that reopens this team locally, as the user
+# can type it (XACA-1591-017 test gate): the bare script name when that name
+# resolves to this script on PATH, else this script's absolute path, shell-
+# quoted so a path with spaces still runs as typed.
+_reopen_cmd() {
+    local _self="${SCRIPT_INVOKED:a}" _cmd _onpath
+    _onpath="$(command -v -- "$SCRIPT_NAME" 2>/dev/null)"
+    if [[ -n "$_onpath" && "${_onpath:a}" == "$_self" ]]; then
+        _cmd="$SCRIPT_NAME"
+    else
+        _cmd="${(q-)_self}"
+    fi
+    _cmd+=" --local"
+    print -r -- "$_cmd"
+}
+# _as_str <text> — <text> escaped for an AppleScript "..." literal (the
+# Terminal.app fallback types _attach_cmd through `do script "..."`). A no-op
+# unless the reopen hint carries a quoted path.
+_as_str() {
+    local _s="$1"
+    _s="${_s//\\/\\\\}"
+    _s="${_s//\"/\\\"}"
+    print -r -- "$_s"
+}
+# _attach_cmd <session> — what a tab types to attach tmux session <session>.
+# Remote: the reconnecting ssh wrapper (XACA-0774). Local: a direct attach.
+#
+# Why local mode has NO reconnect loop (XACA-1591-017): remote-tmux-attach.sh
+# only loops to survive an SSH transport drop; once its has-session probe finds
+# the session gone (team stopped or restarted) it exits and the tab falls back
+# to a shell. A local attach has no transport to drop, so the only way it
+# returns is that same "session gone" case (or a deliberate detach). A loop
+# would never fire usefully and could spin on a deliberately stopped team. So
+# the tab attaches once and, when the attach returns, prints one line naming
+# the command that reopens the team.
+_attach_cmd() {
+    if [[ "${CONNECT_LOCAL:-false}" == "true" ]]; then
+        local _hint="tmux session $1 has ended or was detached. To reopen this team, run: $(_reopen_cmd)"
+        print -r -- "tmux -L ${TMUX_SOCKET} attach -t $1; echo ${(qq)_hint}"
+    else
+        print -r -- "${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} $1"
+    fi
+}
+# _on_host_tty <command> — what an agent panel types to run <command> on the
+# team's host interactively. Remote: the `ssh -t HOST` prefix. Local: no prefix.
+_on_host_tty() {
+    if [[ "${CONNECT_LOCAL:-false}" == "true" ]]; then
+        print -r -- "/bin/zsh -lc '$1'"
+    else
+        print -r -- "ssh -t ${HOST} \"/bin/zsh -lc '$1'\""
+    fi
+}
+
+# Window name: "<TEAM_NAME> @ <host>". In local mode <host> is this machine's
+# normalised short hostname (see _connect_local_short_host), never "localhost".
 ITERM_WINDOW_NAME="${TEAM_NAME} @ ${HOST}"
 ITERM_CONNECT_LOG="/tmp/${TEAM_ID}-connect-iterm2-$(date +%Y%m%d-%H%M%S).log"
 
@@ -156,7 +322,11 @@ echo "  ${TEAM_NAME} @ ${HOST}"
 echo "   ${TEAM_THEME}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
-echo "  Checking remote host: ${HOST}"
+if [[ "$CONNECT_LOCAL" == "true" ]]; then
+    echo "  Checking local host: ${HOST} (local mode: no ssh)"
+else
+    echo "  Checking remote host: ${HOST}"
+fi
 
 _lcars_ok=false
 _tmux_ok=false
@@ -176,14 +346,18 @@ if ! source "$AITEAMFORGE_DIR/scripts/lcars-remote-atf-resolve.sh"; then
     echo "    not found under \$AITEAMFORGE_DIR. Run 'aiteamforge upgrade'." >&2
     exit 1
 fi
-if ! REMOTE_ATF_DIR="$(lcars_resolve_remote_atf_dir "$HOST")"; then
+# XACA-1591: in local mode the panel runs HERE, so the "remote" install dir
+# is this machine's own AITEAMFORGE_DIR and no ssh probe is needed.
+if [[ "$CONNECT_LOCAL" == "true" ]]; then
+    REMOTE_ATF_DIR="$AITEAMFORGE_DIR"
+elif ! REMOTE_ATF_DIR="$(lcars_resolve_remote_atf_dir "$HOST")"; then
     exit 1   # lcars_resolve_remote_atf_dir already wrote a loud,
              # host-named, candidate-itemized error to stderr
 fi
 
 # Probe 1: LCARS reachability
-echo "  Checking LCARS:  http://${HOST}:${LCARS_PORT}/api/status ..."
-if curl -sf --max-time 3 "http://${HOST}:${LCARS_PORT}/api/status" > /dev/null 2>&1; then
+echo "  Checking LCARS:  http://${LCARS_HOST}:${LCARS_PORT}/api/status ..."
+if curl -sf --max-time 3 "http://${LCARS_HOST}:${LCARS_PORT}/api/status" > /dev/null 2>&1; then
     _lcars_ok=true
     echo "    ✓ LCARS responding"
 else
@@ -194,9 +368,7 @@ fi
 # shellcheck disable=SC2086
 _first_agent="${AGENTS[1]}"
 echo "  Checking tmux:   ${TEAM_ID}-${_first_agent} on socket ${TMUX_SOCKET} ..."
-# shellcheck disable=SC2029
-if ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" \
-    "/bin/zsh -lc 'tmux -L ${TMUX_SOCKET} has-session -t ${TEAM_ID}-${_first_agent}'" 2>/dev/null; then
+if _on_host 5 "tmux -L ${TMUX_SOCKET} has-session -t ${TEAM_ID}-${_first_agent}" 2>/dev/null; then
     _tmux_ok=true
     echo "    ✓ tmux session found"
 else
@@ -209,20 +381,20 @@ if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
     echo "  ✗ ${TEAM_NAME} is not running on ${HOST}"
 
     if [[ "$_lcars_ok" != "true" ]]; then
-        echo "    LCARS:  http://${HOST}:${LCARS_PORT} — not responding"
+        echo "    LCARS:  http://${LCARS_HOST}:${LCARS_PORT} — not responding"
     fi
     if [[ "$_tmux_ok" != "true" ]]; then
         echo "    tmux:   socket '${TMUX_SOCKET}' on ${HOST} — no sessions"
     fi
 
     echo ""
-    echo "    SSH to ${HOST} and run: ${TEAM_ID}-startup.sh"
+    echo "    ${MSG_RUN_ON}: ${TEAM_ID}-startup.sh"
     echo ""
     exit 1
 fi
 
 echo ""
-echo "  Remote checks passed. Opening iTerm2 window..."
+echo "  ${MSG_CHECKS} passed. Opening iTerm2 window..."
 echo ""
 
 # ============================================================================
@@ -261,9 +433,9 @@ if has_iterm_gui; then
             --action create-tab \
             --window-title "$ITERM_WINDOW_NAME" \
             --profile "LCARS Web" \
-            --initial-url "http://${HOST}:${LCARS_PORT}" \
+            --initial-url "http://${LCARS_HOST}:${LCARS_PORT}" \
             --tab-name "LCARS" \
-            --command "export ITERM_TAB_TITLE='LCARS' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-lcars" \
+            --command "export ITERM_TAB_TITLE='LCARS' && $(_attach_cmd "${TEAM_ID}-lcars")" \
             2>&1 )
         _lcars_tab_exit=$?
         if [[ $_lcars_tab_exit -eq 0 ]]; then
@@ -292,7 +464,7 @@ if has_iterm_gui; then
             --action create-tab \
             --window-title "$ITERM_WINDOW_NAME" \
             --tab-name "LCARS" \
-            --command "export ITERM_TAB_TITLE='LCARS' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-lcars" \
+            --command "export ITERM_TAB_TITLE='LCARS' && $(_attach_cmd "${TEAM_ID}-lcars")" \
             2>>"$ITERM_CONNECT_LOG" || true
     fi
     sleep 0.3
@@ -308,7 +480,7 @@ if has_iterm_gui; then
             --action create-tab \
             --window-title "$ITERM_WINDOW_NAME" \
             --tab-name "$agent" \
-            --command "export ITERM_TAB_TITLE='${agent}' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-${agent}" \
+            --command "export ITERM_TAB_TITLE='${agent}' && $(_attach_cmd "${TEAM_ID}-${agent}")" \
             2>>"$ITERM_CONNECT_LOG"
         # shellcheck disable=SC2181
         if [[ $? -ne 0 ]]; then
@@ -363,7 +535,7 @@ if has_iterm_gui; then
                 --action split-agent-panel \
                 --window-title "$ITERM_WINDOW_NAME" \
                 --tab-name "$agent" \
-                --command "ssh -t ${HOST} \"/bin/zsh -lc 'AITEAMFORGE_DIR=${REMOTE_ATF_DIR} ${REMOTE_ATF_DIR}/scripts/agent-panel-display.sh ${TEAM_ID}-${agent}'\"" \
+                --command "$(_on_host_tty "AITEAMFORGE_DIR=${REMOTE_ATF_DIR} ${REMOTE_ATF_DIR}/scripts/agent-panel-display.sh ${TEAM_ID}-${agent}")" \
                 2>>"$ITERM_CONNECT_LOG"
             # shellcheck disable=SC2181
             if [[ $? -eq 0 ]]; then
@@ -404,7 +576,7 @@ tell application "Terminal"
         end tell
     end tell
     delay 0.5
-    do script "printf '\\\\033]0;LCARS\\\\007' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-lcars" in front window
+    do script "printf '\\\\033]0;LCARS\\\\007' && $(_as_str "$(_attach_cmd "${TEAM_ID}-lcars")")" in front window
 end tell
 APPLESCRIPT
     sleep 0.5
@@ -419,7 +591,7 @@ tell application "Terminal"
         end tell
     end tell
     delay 0.5
-    do script "printf '\\\\033]0;${agent}\\\\007' && ${AITEAMFORGE_DIR}/scripts/remote-tmux-attach.sh ${HOST} ${TMUX_SOCKET} ${TEAM_ID}-${agent}" in front window
+    do script "printf '\\\\033]0;${agent}\\\\007' && $(_as_str "$(_attach_cmd "${TEAM_ID}-${agent}")")" in front window
 end tell
 APPLESCRIPT
         sleep 0.5
@@ -433,7 +605,7 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  ${TEAM_NAME} connected @ ${HOST}"
 echo ""
-echo "  LCARS:  http://${HOST}:${LCARS_PORT}"
+echo "  LCARS:  http://${LCARS_HOST}:${LCARS_PORT}"
 echo "  tmux:   ${TMUX_SOCKET} on ${HOST}"
 echo ""
 echo "  Sessions:"
@@ -442,7 +614,7 @@ for agent in "${AGENTS[@]}"; do
     echo "    ${agent}   tmux -L ${TMUX_SOCKET} attach -t ${TEAM_ID}-${agent}"
 done
 echo ""
-echo "  This window is a viewer only — no remote mutations."
+echo "  This window is a viewer only — no ${MSG_SIDE} mutations."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 

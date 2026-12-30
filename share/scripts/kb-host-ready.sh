@@ -313,8 +313,10 @@ _hr_run_via_helper() {
     fi
 
     # An app started by LaunchServices gets launchd's environment, not ours:
-    # pass what the startup scripts rely on explicitly.
-    local envs=(--env "AITF_NO_ITERM_GUI=1" --env "PATH=${PATH}" --env "HOME=${HOME}")
+    # pass what the startup scripts rely on explicitly. XACA-1591: no
+    # AITF_NO_ITERM_GUI any more: every <team>-startup.sh is unconditionally
+    # headless, so there is no GUI decision left for restore to override.
+    local envs=(--env "PATH=${PATH}" --env "HOME=${HOME}")
     local v
     for v in AITEAMFORGE_DIR TMUX_TMPDIR TMPDIR USER LOGNAME SHELL LANG LC_ALL LC_CTYPE; do
         if [ -n "${!v:-}" ]; then
@@ -404,7 +406,7 @@ _hr_start_team() {
         why="${_HR_HELPER_FAIL_WHY:-could not be launched with $KB_HOST_READY_OPEN (no GUI login session?)}"
     fi
     warn "restore: host helper ${why} — starting $team directly. Its tmux server will have NO macOS privacy (TCC) responsible app, so agents in $team get EPERM on iCloud Drive / Full Disk Access paths (Team Transfer intake). Fix: $(_hr_helper_cmd install), grant it Full Disk Access, then restart $team (docs/host-ready-runbook.md)."
-    AITF_NO_ITERM_GUI=1 _hr_run_with_deadline "$deadline_epoch" "$@"
+    _hr_run_with_deadline "$deadline_epoch" "$@"
 }
 
 # _hr_helper_report <warn-prefix> <ok-prefix> — one line per finding, for
@@ -1803,12 +1805,13 @@ cmd_restore() {
                 fi
 
                 log "restore: starting $team (args: ${args[*]:-<none>})"
-                # AITF_NO_ITERM_GUI=1 — headless restore. A launchd-time run
-                # has no automatable iTerm2 window; without this the master
-                # script's has_iterm_gui() can flip true mid-run if iTerm2 is
-                # ALSO a login item racing us, and drive AppleScript at a
-                # window that isn't ready (R3). Headless (tmux sessions
-                # created, no tabs opened) satisfies "restore team sessions".
+                # Headless restore (XACA-1591): every <team>-startup.sh is now
+                # unconditionally headless (tmux sessions + LCARS, no iTerm2 or
+                # Terminal.app windows), so restore needs no AITF_NO_ITERM_GUI
+                # override (the old R3 race: has_iterm_gui() flipping true when
+                # iTerm2 is also a login item). Restore runs ONLY <team>-startup.sh,
+                # never <team>-connect.sh: windows are opened by a human running
+                # connect (tests/test-xaca-1591-startup-headless.sh pins this).
                 # NOTE: do NOT write "${args[@]:-}" here. For an ARRAY that does
                 # NOT expand to zero words when empty — it substitutes the empty
                 # default as ONE word, so an argless team ("args": [], the

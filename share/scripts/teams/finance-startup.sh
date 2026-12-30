@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Finance Team All Terminals Master Startup
-# Launches all Finance terminals in separate tabs
+# Launches all Finance terminals as headless tmux sessions (XACA-1591)
 # Includes LCARS (Kanban Overview) as first tab
 # Usage: ./finance-startup.sh <PROJECTID>
 # Example: ./finance-startup.sh latinum1
@@ -67,25 +67,6 @@ echo "   tmux socket: $TMUX_SOCKET"
 # sessions" to has-session. Recover it (SIGUSR1) before ANY session decision,
 # and never start a second server on the path (scripts/lcars-launch-helpers.sh).
 lcars_startup_socket_guard "$TMUX_SOCKET" || exit 1
-
-# Window name for iTerm2 (tabs will be created in this named window)
-# Includes project name to support multiple finance projects simultaneously
-ITERM_WINDOW_NAME="${PROJECTID}: Finance"
-
-# ============================================================================
-# CAPTURE: Lock the current window IMMEDIATELY to prevent race conditions
-# ============================================================================
-ITERM_STARTUP_LOG="/tmp/finance-startup-iterm2-$(date +%Y%m%d-%H%M%S).log"
-if has_iterm_gui; then
-    echo "  Capturing current window..."
-    python3 ~/dev-team/iterm2_window_manager.py \
-        --action init-team-window \
-        --window-title "$ITERM_WINDOW_NAME" \
-        2>>"$ITERM_STARTUP_LOG"
-    if [[ $? -ne 0 ]]; then
-        echo "  Window capture failed (see $ITERM_STARTUP_LOG)"
-    fi
-fi
 
 # Create project-specific session names
 PROJECT_LOWER=$(echo "$PROJECTID" | tr '[:upper:]' '[:lower:]')
@@ -206,7 +187,6 @@ echo "All sessions initialized"
 sleep 1
 
 echo ""
-echo "  Creating terminal tabs..."
 
 # ── LCARS server: ALWAYS start it (GUI and headless) ──
 # Headless hosts (SSH/cockpit-host) have no GUI tab to open but MUST serve LCARS
@@ -223,135 +203,10 @@ start_lcars_server "${SESSION_PREFIX}" "$LCARS_PORT" "${SESSION_PREFIX}-lcars" \
     || echo "    ⚠️  Continuing without a confirmed-ready LCARS server (see above)."
 echo "window.LCARS_TARGET_SESSION = '${SESSION_PREFIX}-lcars';" >> "$(lcars_runtime_target_file)"
 
-# ── Tabs: only when a GUI is present ──
-if has_iterm_gui; then
-    # iTerm2 automation using Python API for window management.
-    for terminal in "${terminal_order[@]}"; do
-        label="${terminals[$terminal]}"
-        echo "  Opening tab: $terminal ($label)"
-
-        # Create iTerm2 tab and attach to tmux session using Python API
-        if [[ "$label" == "LCARS" ]]; then
-            open_lcars_tab "$LCARS_PORT" "$ITERM_WINDOW_NAME" "LCARS" "$TMUX_SOCKET" "${SESSION_PREFIX}-lcars" "$ITERM_STARTUP_LOG" \
-                || echo "    ❌ Failed to open LCARS tab (see $ITERM_STARTUP_LOG)"
-            sleep 0.3
-            continue
-        fi
-
-        # Create tab with retry on failure
-        tab_created=false
-        for attempt in 1 2 3; do
-            python3 ~/dev-team/iterm2_window_manager.py \
-                --action create-tab \
-                --window-title "$ITERM_WINDOW_NAME" \
-                --profile "Default" \
-                --tab-name "$label" \
-                --command "export ITERM_TAB_TITLE='$label' && tmux -L $TMUX_SOCKET attach -t $terminal" \
-                2>>"$ITERM_STARTUP_LOG"
-            if [[ $? -eq 0 ]]; then
-                tab_created=true
-                break
-            fi
-            echo "    Tab creation attempt $attempt failed, retrying..." >&2
-            sleep 1
-        done
-        if [[ "$tab_created" != "true" ]]; then
-            echo "    Failed to create tab: $label (see $ITERM_STARTUP_LOG)"
-        fi
-
-        sleep 0.3
-    done
-elif ! is_headless; then
-    # Terminal.app automation
-    for terminal in "${terminal_order[@]}"; do
-        label="${terminals[$terminal]}"
-        echo "  Opening tab: $terminal ($label)"
-
-        osascript <<EOF
-tell application "Terminal"
-    activate
-    tell application "System Events"
-        tell process "Terminal"
-            keystroke "t" using command down
-        end tell
-    end tell
-    delay 0.5
-    do script "printf '\\\\033]0;$label\\\\007' && tmux -L $TMUX_SOCKET attach -t $terminal" in front window
-end tell
-EOF
-        sleep 0.5
-    done
-else
-    echo "  Headless host: tmux sessions + LCARS server are up; no GUI tabs created."
-    echo "  Connect from a cockpit machine: finance-connect.sh <this-host> ${PROJECTID}"
-fi
-
 echo ""
-
-# Add Agent Panel WebView pane to each terminal tab
-if has_iterm_gui; then
-    echo "  Adding agent panels to terminal tabs..."
-
-    # Wait for iTerm2 Python API to become ready (may lag after launch)
-    api_ready=false
-    for wait_attempt in 1 2 3 4 5; do
-        if python3 ~/dev-team/iterm2_window_manager.py \
-            --action select-tab \
-            --window-title "$ITERM_WINDOW_NAME" \
-            --tab-name "LCARS" \
-            2>/dev/null; then
-            api_ready=true
-            break
-        fi
-        echo "    ⏳ Waiting for iTerm2 API (attempt $wait_attempt/5)..."
-        sleep 2
-    done
-
-    if [[ "$api_ready" != "true" ]]; then
-        echo "    ⚠️  iTerm2 API not ready after 10s — agent panels may not open"
-    fi
-
-    for terminal in "${terminal_order[@]}"; do
-        label="${terminals[$terminal]}"
-        [[ "$label" == "LCARS" ]] && continue
-
-        panel_created=false
-        for attempt in 1 2 3; do
-            python3 ~/dev-team/iterm2_window_manager.py \
-                --action split-agent-panel \
-                --window-title "$ITERM_WINDOW_NAME" \
-                --tab-name "$label" \
-                --command "~/dev-team/scripts/agent-panel-display.sh $terminal" \
-                2>>"$ITERM_STARTUP_LOG"
-            if [[ $? -eq 0 ]]; then
-                panel_created=true
-                break
-            fi
-            echo "    ⚠️  Panel split attempt $attempt failed for $label, retrying..." >&2
-            sleep 1
-        done
-        if [[ "$panel_created" != "true" ]]; then
-            echo "    ❌ Failed to create agent panel: $label (see $ITERM_STARTUP_LOG)"
-        fi
-
-        sleep 0.3
-    done
-fi
-
-echo ""
-
-# Switch to the LCARS tab after all tabs are created
-if has_iterm_gui; then
-    echo "  Switching to LCARS tab..."
-    python3 ~/dev-team/iterm2_window_manager.py \
-        --action select-tab \
-        --window-title "$ITERM_WINDOW_NAME" \
-        --tab-name "LCARS" \
-        2>>"$ITERM_STARTUP_LOG"
-fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "All Finance terminals launched in separate tabs!"
+echo "All Finance terminals started headless (tmux + LCARS; no windows opened)."
 echo ""
 echo "Available Sessions:"
 tmux -L $TMUX_SOCKET list-sessions 2>/dev/null | grep "^${SESSION_PREFIX}-"
@@ -372,11 +227,6 @@ echo "  kb-done          - Mark task complete"
 echo "  kb-show          - Display kanban board"
 echo ""
 
-# Report any iTerm2 errors
-if [[ -n "$ITERM_STARTUP_LOG" ]] && [[ -s "$ITERM_STARTUP_LOG" ]]; then
-    echo "  iTerm2 errors logged to: $ITERM_STARTUP_LOG"
-fi
-
 echo "The 285th Rule of Acquisition: No good deed ever goes unpunished."
 echo "Finance Team ready for profit!"
 
@@ -391,3 +241,13 @@ kb_run_marker_write finance "$PROJECTID"
 if typeset -f lcars_orphan_ledger_record >/dev/null 2>&1; then
     lcars_orphan_ledger_record "finance" || true
 fi
+
+# XACA-1591: startup is ALWAYS headless (tmux sessions + LCARS, no iTerm or
+# Terminal.app windows, no GUI detection, no override). finance-connect.sh owns
+# every window. The connect command is the LAST output line, so keep this block
+# last (tests/test-xaca-1591-startup-headless.sh pins it).
+_connect_host="$(hostname -s 2>/dev/null)"
+_connect_host="${_connect_host:-$(hostname)}"
+echo ""
+echo "To open the team windows, run:"
+echo "finance-connect.sh ${_connect_host%.local} ${PROJECTID}"
