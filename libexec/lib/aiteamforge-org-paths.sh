@@ -24,8 +24,12 @@
 #
 # DEPENDENCIES:
 #   yq (preferred, if installed) OR python3 + PyYAML (fallback).
-#   If neither works the loader prints a clear error to stderr and returns
-#   non-zero from the first function that needs parsed data.
+#   Neither is guaranteed on a consumer: yq is not a formula dependency, the
+#   tap venv does not ship PyYAML, and a launchd run has no brew bin on PATH.
+#   So plain `section.key` scalars (slug, name, paths) fall back to a small awk
+#   reader (XACA-1127). Without it the same machine rendered its real org from a
+#   login shell and "example-org" from the auto-upgrade LaunchAgent. Deeper
+#   lookups (plugins, integrations) still need yq or PyYAML.
 #
 # ENVIRONMENT:
 #   AITEAMFORGE_ORG_CONFIG  — override config path (for tests / CI)
@@ -147,14 +151,67 @@ _aiteamforge_org_cache_reset() {
 #
 # _aiteamforge_org_yaml_get <config_path> <dotted.path> [default]
 #   Echoes the value at the dotted path, or `default` (or empty) if absent.
-#   Uses yq if available, falls back to python3+PyYAML.
-#   Fails clearly (non-zero, stderr message) if neither is available.
+#   Tries yq, then python3+PyYAML, then the awk reader for `section.key`.
+#   Fails clearly (non-zero, stderr message) if none of them can answer.
 # ─────────────────────────────────────────────────────────────────────────────
+
+# _aiteamforge_org_yaml_scalar_awk <config_path> <section> <key>
+#   Reads one scalar from a top-level block mapping, with POSIX awk only.
+#   Handles plain and quoted values, comments, CRLF and a BOM. Returns 1 for
+#   YAML it does not implement (block/flow/anchored/tagged values, \x escapes),
+#   so the caller reports an error instead of using a misread value.
+_aiteamforge_org_yaml_scalar_awk() {
+    LC_ALL=C awk -v section="$2" -v key="$3" -v sq="'" '
+        function unsupported() { rc = 1; exit }
+        NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, "") }
+        /^[ \t]*(#|$)/ { next }
+        /^[^ \t]/ {
+            line = $0; sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
+            in_section = (line == section ":"); indent = 0
+            if (!in_section && index(line, section ":") == 1) unsupported()
+            next
+        }
+        in_section {
+            match($0, /^[ \t]+/)
+            if (!indent) indent = RLENGTH
+            if (RLENGTH != indent) next
+            line = substr($0, RLENGTH + 1)
+            if (index(line, key ":") != 1) next
+            line = substr(line, length(key) + 2)
+            if (line != "" && line !~ /^[ \t]/) next
+            sub(/^[ \t]+/, "", line)
+            q = substr(line, 1, 1)
+            if (q == "\"" || q == sq) {
+                out = ""; closed = 0
+                for (i = 2; i <= length(line); i++) {
+                    c = substr(line, i, 1); d = substr(line, i + 1, 1)
+                    if (q == sq && c == sq && d == sq) { out = out sq; i++ }
+                    else if (c == q) { closed = 1; break }
+                    else if (q == "\"" && c == "\\") {
+                        if (d != "\"" && d != "\\") unsupported()
+                        out = out d; i++
+                    }
+                    else out = out c
+                }
+                if (!closed) unsupported()
+                line = out
+            } else {
+                if (line ~ /^[|>&*!{\[]/) unsupported()
+                sub(/^#.*$/, "", line); sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
+                if (line == "null" || line == "~") line = ""
+            }
+            print line; exit
+        }
+        END { exit rc }
+    ' "$1" 2>/dev/null
+}
 
 _aiteamforge_org_yaml_get() {
     local config_path="$1"
     local dotted="$2"
     local default="${3:-}"
+    local value rc
 
     if [ ! -f "$config_path" ]; then
         echo "$default"
@@ -162,21 +219,25 @@ _aiteamforge_org_yaml_get() {
     fi
 
     # ── yq path ────────────────────────────────────────────────────────────
+    # A failing yq (e.g. the unrelated python-yq, which has no `eval`) falls
+    # through to the next reader instead of being read as "value absent".
     if command -v yq >/dev/null 2>&1; then
-        local value
-        value=$(yq eval ".${dotted} // \"\"" "$config_path" 2>/dev/null)
-        if [ -n "$value" ] && [ "$value" != "null" ]; then
-            echo "$value"
+        rc=0
+        value=$(yq eval ".${dotted} // \"\"" "$config_path" 2>/dev/null) || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            if [ -n "$value" ] && [ "$value" != "null" ]; then
+                echo "$value"
+            else
+                echo "$default"
+            fi
             return 0
         fi
-        echo "$default"
-        return 0
     fi
 
     # ── python3 + PyYAML fallback ──────────────────────────────────────────
     if command -v "${AITEAMFORGE_PYTHON:-python3}" >/dev/null 2>&1; then
-        local py_result
-        py_result=$("${AITEAMFORGE_PYTHON:-python3}" - "$config_path" "$dotted" "$default" <<'PYEOF' 2>/dev/null
+        rc=0
+        value=$("${AITEAMFORGE_PYTHON:-python3}" - "$config_path" "$dotted" "$default" <<'PYEOF' 2>/dev/null
 import sys
 try:
     import yaml
@@ -208,15 +269,23 @@ elif isinstance(node, (list, dict)):
 else:
     print(str(node), end="")
 PYEOF
-        )
-        local rc=$?
-        if [ $rc -eq 2 ]; then
-            echo "[aiteamforge-org-paths] ERROR: PyYAML not installed; cannot parse YAML config" >&2
-            return 1
+        ) || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "$value"
+            return 0
         fi
-        echo "$py_result"
-        return 0
     fi
+
+    # ── awk fallback: `section.key` scalars only (XACA-1127) ────────────────
+    case "$dotted" in
+        *.*.*) : ;;
+        *.*)
+            if value=$(_aiteamforge_org_yaml_scalar_awk "$config_path" "${dotted%%.*}" "${dotted#*.}"); then
+                echo "${value:-$default}"
+                return 0
+            fi
+            ;;
+    esac
 
     echo "[aiteamforge-org-paths] ERROR: need yq or python3+PyYAML to parse ${config_path}" >&2
     return 1
@@ -468,4 +537,71 @@ PYEOF
     echo "[aiteamforge-org-paths] ERROR: need yq or python3+PyYAML to read integrations" >&2
     echo ""
     return 1
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Public API — template rendering (XACA-1127)
+#
+# The ONE definition of what the {{...}} placeholders in shipped shell templates
+# become. install-kanban.sh and aiteamforge-upgrade.sh used to carry their own
+# sed lists; both omitted {{ORG_SLUG}} and rendered {{ORG_NAME}} empty. A new
+# placeholder is added here and nowhere else.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Escape a value for safe use as the REPLACEMENT half of `s|...|<repl>|g`.
+# Without this, a `|` in a value terminates the expression and a bare `&`
+# expands to the entire match.
+_aitf_sed_repl_escape() {
+    printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
+}
+
+# The org name / slug as rendered into templates. Order: $ORG_NAME / $ORG_SLUG
+# env override, then organization.yaml, then the resolver's documented defaults
+# ("Example Organization" / "example-org"): visibly a placeholder, never empty.
+# Rendered files are sourced shell, where the slug forms function names and the
+# name sits inside double quotes, so values that could break them are not used.
+_aiteamforge_org_render_name() {
+    local v="${ORG_NAME:-}"
+    [ -n "$v" ] || v="$(_aiteamforge_org_name)"
+    v="$(printf '%s' "$v" | tr '\n\r' '  ' | tr -d '"`$\\')"
+    printf '%s' "${v:-Example Organization}"
+}
+
+_aiteamforge_org_render_slug() {
+    local LC_ALL=C
+    local v="${ORG_SLUG:-}"
+    [ -n "$v" ] || v="$(_aiteamforge_org_slug)"
+    case "$v" in
+        ""|*[!A-Za-z0-9._-]*)
+            echo "[aiteamforge-org-paths] WARNING: organization slug '$v' has characters outside A-Z a-z 0-9 . _ - so 'example-org' is rendered instead. Fix organization.slug in organization.yaml." >&2
+            v="example-org"
+            ;;
+    esac
+    printf '%s' "$v"
+}
+
+# _aitf_placeholder_sed_script <aiteamforge_dir>
+#   Echoes a one-line sed script substituting every shell-template placeholder.
+#   Returns 1 if a path contains a newline, which `s|...|...|` cannot express.
+_aitf_placeholder_sed_script() {
+    local dir="$1"
+    # The resolver also looks for organization.yaml in the install being rendered.
+    local AITEAMFORGE_DIR="$1"
+    local shared="${SHARED_DEV_ROOT:-/Users/Shared/Development}"
+    case "${dir}${shared}" in
+        *"
+"*) return 1 ;;
+    esac
+    printf 's|{{AITEAMFORGE_DIR}}|%s|g;s|{{SHARED_DEV_ROOT}}|%s|g;s|{{ORG_NAME}}|%s|g;s|{{ORG_SLUG}}|%s|g' \
+        "$(_aitf_sed_repl_escape "$dir")" \
+        "$(_aitf_sed_repl_escape "$shared")" \
+        "$(_aitf_sed_repl_escape "$(_aiteamforge_org_render_name)")" \
+        "$(_aitf_sed_repl_escape "$(_aiteamforge_org_render_slug)")"
+}
+
+# Same script, quoted as one shell word, for a command printed to an operator.
+_aitf_placeholder_sed_script_quoted() {
+    local script
+    script="$(_aitf_placeholder_sed_script "$1")" || return 1
+    printf "'%s'" "$(printf '%s' "$script" | sed -e "s/'/'\\\\''/g")"
 }

@@ -8,6 +8,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/common.sh"
 source "$SCRIPT_DIR/../lib/constants.sh"
+# XACA-1127: org identity + the shared template placeholder substitutions.
+# shellcheck source=../lib/aiteamforge-org-paths.sh
+source "$SCRIPT_DIR/../lib/aiteamforge-org-paths.sh"
 # XACA-1070-003: mandatory-teams lib — see install_kanban_system() below for
 # why this path (rather than only bin/aiteamforge-setup.sh's wizard, XACA-
 # 1070-002) needs its own enforcement: this file is invoked directly by
@@ -606,20 +609,14 @@ install_kanban_helpers() {
 
     info "Installing kanban helper functions (from $(basename "$template"))"
 
-    # Substitute placeholders in template.
-    # XACA-1095: kanban-helpers.template.sh uses
-    # {{SHARED_DEV_ROOT}} / {{ORG_NAME}} in live executable code (default
-    # per-platform kanban-dir guesses for iOS/Android/Firebase-style teams —
-    # see _kb_get_kanban_dir's "well-known case arms"). Substituting only
-    # {{AITEAMFORGE_DIR}} (the
-    # pre-XACA-1095 behavior) left those two placeholders LITERALLY in the
-    # rendered file whenever the full template was selected. Mirrors the same
-    # three substitutions aiteamforge-upgrade.sh's update_shell_helpers already
-    # performs, with the same fallback defaults, so install and upgrade agree.
-    sed -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
-        -e "s|{{SHARED_DEV_ROOT}}|${SHARED_DEV_ROOT:-/Users/Shared/Development}|g" \
-        -e "s|{{ORG_NAME}}|${ORG_NAME:-}|g" \
-        "$template" > "$target"
+    # Substitute placeholders in template. The substitution list is shared with
+    # aiteamforge-upgrade.sh (XACA-1127), so install and upgrade cannot diverge.
+    local sed_script
+    if ! sed_script="$(_aitf_placeholder_sed_script "$AITEAMFORGE_DIR")"; then
+        error "Cannot render kanban helpers: AITEAMFORGE_DIR or SHARED_DEV_ROOT contains a newline"
+        return 1
+    fi
+    sed -e "$sed_script" "$template" > "$target"
 
     chmod +x "$target"
     success "Installed: $target"

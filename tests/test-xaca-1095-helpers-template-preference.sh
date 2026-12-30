@@ -152,7 +152,9 @@ _extract_fn_from_file() {
 # product defect that does not exist.
 _extract_aitf_helpers() {
     local _h
-    for _h in _aitf_sed_repl_escape _aitf_file_mode _aitf_render_template _aitf_install_rendered; do
+    # XACA-1127: the placeholder substitutions live in this lib.
+    printf 'source "%s"\n' "$TAP_ROOT/libexec/lib/aiteamforge-org-paths.sh"
+    for _h in _aitf_file_mode _aitf_render_template _aitf_install_rendered; do
         _extract_fn_from_file "$UPGRADE_SH" "$_h"
     done
 }
@@ -192,6 +194,8 @@ _run_install_kanban_helpers() {
         info() { :; }; warning() { :; }; error() { :; }; success() { :; }
         export INSTALL_ROOT="$install_root"
         export AITEAMFORGE_DIR="$aiteam_dir"
+        # XACA-1127: the placeholder substitutions live in this lib.
+        source "$TAP_ROOT/libexec/lib/aiteamforge-org-paths.sh"
         eval "$fn_src"
         install_kanban_helpers
     )

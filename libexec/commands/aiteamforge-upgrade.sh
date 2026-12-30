@@ -13,6 +13,9 @@ LIBEXEC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${LIBEXEC_DIR}/lib/common.sh"
 source "${LIBEXEC_DIR}/lib/config.sh"
 source "${LIBEXEC_DIR}/lib/constants.sh"
+# XACA-1127: org identity + the shared template placeholder substitutions.
+# shellcheck source=../lib/aiteamforge-org-paths.sh
+source "${LIBEXEC_DIR}/lib/aiteamforge-org-paths.sh"
 # XACA-1240: atomic (temp+mv) installer for scripts that may be executing right now.
 # shellcheck disable=SC1091  # LIBEXEC_DIR resolved at runtime
 source "${LIBEXEC_DIR}/lib/atomic-write.sh"
@@ -453,18 +456,6 @@ check_brew_updates() {
 # site states its answer instead of re-deriving one.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Escape a value for safe use as the REPLACEMENT half of `s|...|<repl>|g`.
-# Order matters: backslashes first, or the escapes added below get re-escaped.
-# Without this, a `|` in any substituted value terminates the expression, and a
-# bare `&` silently expands to the entire match.
-_aitf_sed_repl_escape() {
-  local v="$1"
-  v="${v//\\/\\\\}"
-  v="${v//|/\\|}"
-  v="${v//&/\\&}"
-  printf '%s' "$v"
-}
-
 # Render <src> into a VALIDATED temp file. Echoes the temp path on success.
 #   $1 src        template to render
 #   $2 target     the file this render is destined for
@@ -476,16 +467,10 @@ _aitf_sed_repl_escape() {
 # Returns 0 ok | 1 could not create temp | 2 render invalid | 3 unsafe value.
 _aitf_render_template() {
   local src="$1" target="$2" placement="${3:-sibling}"
-  local tmp="" _v
+  local tmp="" _script
 
-  # Fail CLOSED on a value that cannot be expressed in a one-line `s|...|g`.
-  # A newline in a substituted value would silently truncate the expression.
-  for _v in "${WORKING_DIR}" "${SHARED_DEV_ROOT:-/Users/Shared/Development}" "${ORG_NAME:-}"; do
-    case "$_v" in
-      *"
-"*) return 3 ;;
-    esac
-  done
+  # Fails CLOSED on a value that cannot be expressed in a one-line `s|...|g`.
+  _script="$(_aitf_placeholder_sed_script "${WORKING_DIR}")" || return 3
 
   if [ "$placement" = "tmpdir" ]; then
     tmp="$(mktemp "${TMPDIR:-/tmp}/aitf-render.XXXXXX" 2>/dev/null)" || tmp=""
@@ -494,15 +479,7 @@ _aitf_render_template() {
   fi
   [ -n "$tmp" ] || return 1
 
-  local _wd _sdr _org
-  _wd="$(_aitf_sed_repl_escape "${WORKING_DIR}")"
-  _sdr="$(_aitf_sed_repl_escape "${SHARED_DEV_ROOT:-/Users/Shared/Development}")"
-  _org="$(_aitf_sed_repl_escape "${ORG_NAME:-}")"
-
-  if ! sed -e "s|{{AITEAMFORGE_DIR}}|${_wd}|g" \
-           -e "s|{{SHARED_DEV_ROOT}}|${_sdr}|g" \
-           -e "s|{{ORG_NAME}}|${_org}|g" \
-           "$src" > "$tmp" 2>/dev/null; then
+  if ! sed -e "$_script" "$src" > "$tmp" 2>/dev/null; then
     rm -f "$tmp"; return 2
   fi
   if [ ! -s "$tmp" ]; then
@@ -6303,7 +6280,7 @@ update_shell_helpers() {
   # kanban-aliases.sh fallback was retired in XACA-1337, so a missing template
   # takes the warn-and-skip branch below. Install and upgrade keep agreeing:
   # see install_kanban_helpers in libexec/installers/install-kanban.sh; both
-  # substitute the same three placeholders.
+  # render through _aitf_placeholder_sed_script (lib/aiteamforge-org-paths.sh).
   local kanban_template="${tap_share}/templates/kanban/kanban-helpers.template.sh"
   local _kanban_src=""
   if [ -f "$kanban_template" ]; then
@@ -6418,7 +6395,9 @@ update_shell_helpers() {
           # message that just says "run doctor --fix" would send the operator
           # nowhere. Give the literal command instead.
           print_warning "Failed to write ${kanban_target} — installed kanban-helpers.sh may now be STALE or MISSING relative to the shipped template."
-          print_warning "  Manual remediation: sed -e 's|{{AITEAMFORGE_DIR}}|${WORKING_DIR}|g' -e 's|{{SHARED_DEV_ROOT}}|${SHARED_DEV_ROOT:-/Users/Shared/Development}|g' -e 's|{{ORG_NAME}}|${ORG_NAME:-}|g' \"${_kanban_src}\" > \"${kanban_target}\" && chmod +x \"${kanban_target}\""
+          # XACA-1127: print the renderer's own script, so following this hint
+          # cannot leave a placeholder behind.
+          print_warning "  Manual remediation: sed -e $(_aitf_placeholder_sed_script_quoted "${WORKING_DIR}") \"${_kanban_src}\" > \"${kanban_target}\" && chmod +x \"${kanban_target}\""
         fi
         rm -f "$_kanban_rendered"
       fi
@@ -6442,29 +6421,8 @@ update_shell_helpers() {
   # a real latent bug as a side effect: the inline sed only ever substituted
   # {{AITEAMFORGE_DIR}}, so agent-aliases.sh and cc-aliases.sh -- both of which
   # also carry {{ORG_NAME}} -- were installing with that placeholder left
-  # LITERAL on every create/refresh. _aitf_render_template substitutes the
-  # three CANONICAL placeholders ({{AITEAMFORGE_DIR}}, {{SHARED_DEV_ROOT}},
-  # {{ORG_NAME}}) -- it does NOT substitute {{ORG_SLUG}} (PR #836 review round
-  # 4, subitem XACA-1120-036: an earlier pass here claimed "all three
-  # placeholders the shipped templates use", which a grep for {{ORG_SLUG}}
-  # falsifies). That placeholder is left LITERAL by this change too, exactly
-  # like {{ORG_NAME}} was before it. Substituting {{ORG_SLUG}} is XACA-1127's
-  # territory, not this ticket's.
-  #
-  # Correction (subitem XACA-1120-041): the "27 times ... cc-aliases.sh alone"
-  # figure this comment previously carried was itself wrong, and wrong in the
-  # exact shape this ticket kept finding elsewhere -- `grep -c '{{ORG_SLUG}}'
-  # cc-aliases.sh` counts matching LINES (27), not occurrences. Re-measured
-  # with `grep -o '{{ORG_SLUG}}' cc-aliases.sh | wc -l`: 44 occurrences in
-  # cc-aliases.sh, and it is not "alone" -- {{ORG_SLUG}} appears in 7 shipped
-  # template files, 63 occurrences total (agent-aliases.sh 1, cc-aliases.sh
-  # 44, claude-md-global.template 9,
-  # statusline-command.sh 2, kanban-helpers.template.sh 5,
-  # secrets.env.template 1). XACA-1337 retired the former seventh file (a
-  # standalone kanban aliases file carrying 1), so the shipped set is now
-  # 6 files / 62 occurrences. Non-blocking here (nothing in this function
-  # depends on the count), but an under-counted footprint could under-scope
-  # XACA-1127, which owns the actual substitution.
+  # LITERAL on every create/refresh. Since XACA-1127 _aitf_render_template also
+  # substitutes {{ORG_SLUG}} (used by agent-aliases.sh and cc-aliases.sh).
   local aliases_dir="${WORKING_DIR}/share/aliases"
   local templates_dir="${tap_share}/templates/aliases"
   local alias_files=(

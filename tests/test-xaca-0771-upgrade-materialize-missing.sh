@@ -138,6 +138,8 @@ _extract_fn() {
 
 EXTRACTED="$WORK_DIR/extracted-functions.sh"
 : > "$EXTRACTED"
+# XACA-1127: the placeholder substitutions live in this lib.
+printf 'source "%s"\n' "$TAP_ROOT/libexec/lib/aiteamforge-org-paths.sh" >> "$EXTRACTED"
 # PR #836 [Review] (round 4, subitem XACA-1120 BLOCKING): update_shell_helpers'
 # alias loop now renders through the shared _aitf_render_template /
 # _aitf_install_rendered helpers (subitem XACA-1120-031) instead of its own
@@ -153,7 +155,7 @@ EXTRACTED="$WORK_DIR/extracted-functions.sh"
 # already correct; only the extraction list was stale.
 for _fn in _xaca0771_mandatory_alias_basenames update_shell_helpers \
            _xaca0771_mandatory_hook_basenames update_claude_hooks \
-           _aitf_sed_repl_escape _aitf_file_mode _aitf_render_template \
+           _aitf_file_mode _aitf_render_template \
            _aitf_install_rendered; do
     _src="$(_extract_fn "$_fn")"
     if [ -z "$_src" ]; then
@@ -182,7 +184,7 @@ source "$EXTRACTED"
 # the sourcing step was supposed to define actually came through.
 for _fn in _xaca0771_mandatory_alias_basenames update_shell_helpers \
            _xaca0771_mandatory_hook_basenames update_claude_hooks \
-           _aitf_sed_repl_escape _aitf_file_mode _aitf_render_template \
+           _aitf_file_mode _aitf_render_template \
            _aitf_install_rendered; do
     declare -f "$_fn" >/dev/null || { echo "FATAL: $_fn not defined after extraction"; exit 1; }
 done
