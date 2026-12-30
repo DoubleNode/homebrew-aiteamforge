@@ -36,12 +36,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        # macos-14 is the primary target (Apple Silicon, current macOS).
+        # macos-latest (Apple Silicon), like the other macOS jobs here. A pinned
+        # macos-14 stopped working when GitHub retired that image: the job was
+        # cancelled at once on every run and nothing tested the install (XACA-2178).
         # macos-13 (Ventura, Intel) was dropped in XACA-0499 — GHA Intel
         # macOS runners are heavily oversubscribed and routinely queue
         # for hours without ever scheduling, blocking PR merges on an
         # infrastructure bottleneck rather than a real test failure.
-        os: [macos-14]
+        os: [macos-latest]
 
     steps:
       - name: Checkout repository
@@ -49,7 +51,7 @@ jobs:
 
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@master
+        uses: Homebrew/actions/setup-homebrew@main
 
       - name: Cache Homebrew packages
         uses: actions/cache@v4
@@ -134,7 +136,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@master
+        uses: Homebrew/actions/setup-homebrew@main
 
       - name: Lint formula with brew style
         # `brew style` already runs the same RuboCop config that Homebrew
@@ -400,7 +402,7 @@ jobs:
   # the driver exit non-zero, which fails this job. This job is the release gate
   # consumed by kb-tap-release's E2E precondition.
   #
-  # macos-14 only — matches test-formula (macos-13/Intel dropped in XACA-0499).
+  # macos-latest only — matches test-formula (XACA-2178; Intel dropped in XACA-0499).
   # ─────────────────────────────────────────────────────────────────────────────
   e2e-fresh-install:
     # SIBLING-DRIFT COUPLING (XACA-0653): the `name:` below IS the check-run
@@ -408,7 +410,7 @@ jobs:
     # rename this job, update kb-tap-release in lockstep or the release gate
     # silently blocks every release. See docs/homebrew-tap/TEST_PLAN.md Phase 8.
     name: E2E Fresh-Install Gate (macOS)
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -416,7 +418,7 @@ jobs:
 
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@master
+        uses: Homebrew/actions/setup-homebrew@main
 
       - name: Cache Homebrew packages
         uses: actions/cache@v4
@@ -483,6 +485,61 @@ jobs:
         # Tests use node:test (built-in, Node 18+) and supertest for HTTP assertions.
         # No real kanban board, tmux, or external services are needed — app-factory.js
         # creates isolated in-memory Express instances for each test.
+        # XACA-2160: jsdom 30 needs Node ^22.22.2 || ^24.15 || >=26, so on the 18 and 20
+        # legs the files that load it (directly or via a tests/helpers/ module) cannot
+        # start. Those files, and only those, are left out there, one SKIP line each.
+        # Everything else is a failure: jsdom not loading on 22+, jsdom not installed,
+        # an unreadable or empty file list, a listed file that does not exist.
+        # Not `npm test`, because its file list cannot be narrowed.
         working-directory: fleet-monitor/server
         run: |
-          npm test
+          set -euo pipefail
+          list="$(mktemp "${RUNNER_TEMP:-/tmp}/node-tests.XXXXXX")"
+          node - "$list" <<'JS'
+          const fs = require('fs');
+          const path = require('path');
+          const die = (m) => { console.error('::error::test-node: ' + m); process.exit(1); };
+
+          const script = String(JSON.parse(fs.readFileSync('package.json', 'utf8')).scripts.test);
+          const words = script.trim().split(/\s+/);
+          const files = words.slice(2);
+          if (words[0] !== 'node' || words[1] !== '--test' || files.length === 0) die('scripts.test is not "node --test <files>": ' + script.slice(0, 80));
+          for (const f of files) {
+            if (!/^[\w.\/-]+\.test\.js$/.test(f)) die('unexpected word in scripts.test: ' + f);
+            if (!fs.existsSync(f)) die('listed test file does not exist: ' + f);
+          }
+
+          let why = '';
+          try { require('jsdom'); } catch (e) {
+            const err = String((e && e.message) || e).split('\n')[0];
+            let pkg;
+            try { pkg = JSON.parse(fs.readFileSync('node_modules/jsdom/package.json', 'utf8')); } catch (_) { die('jsdom is not installed: ' + err); }
+            if (Number(process.versions.node.split('.')[0]) >= 22) die('jsdom ' + pkg.version + ' must load on Node ' + process.version + ' but did not: ' + err);
+            why = 'jsdom ' + pkg.version + ' needs Node ' + pkg.engines.node + ' and cannot load on ' + process.version;
+          }
+
+          // Follow relative require()s from a test file, ignoring comment lines.
+          const loadsJsdom = (file, seen) => {
+            if (seen.has(file)) return false;
+            seen.add(file);
+            const code = fs.readFileSync(file, 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\/?\*)/.test(l)).join('\n');
+            for (const m of code.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+              if (m[1] === 'jsdom') return true;
+              if (m[1][0] !== '.') continue;
+              const base = path.resolve(path.dirname(file), m[1]);
+              const dep = [base, base + '.js'].find((p) => p.endsWith('.js') && fs.existsSync(p));
+              if (dep && loadsJsdom(dep, seen)) return true;
+            }
+            return false;
+          };
+          const skipped = why ? files.filter((f) => loadsJsdom(path.resolve(f), new Set())) : [];
+          const run = files.filter((f) => !skipped.includes(f));
+          if (run.length === 0) die('no test files left to run');
+          for (const f of skipped) console.log('SKIP ' + f + ': ' + why);
+          console.log('test-node: ' + process.version + ' running ' + run.length + ' of ' + files.length + ' files, ' + skipped.length + ' skipped');
+          fs.writeFileSync(process.argv[2], run.join('\n') + '\n');
+          JS
+          files=()
+          while IFS= read -r f; do files+=("$f"); done < "$list"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::test-node: empty test file list"; exit 1; }
+          node --test "${files[@]}"
