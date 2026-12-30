@@ -584,6 +584,41 @@ case "$REMOTE_ATF_DIR" in
 esac
 
 # ============================================================================
+# _missing_agent_slugs <instance> <session-order>   (XACA-1756)
+# Reads live tmux session names (one per line) on stdin and prints, one per
+# line, every canonical agent slug in <session-order> (TEAM_SESSION_ORDER,
+# space-separated, lcars already excluded) with no live "<instance>-<slug>"
+# session. Prints nothing when the instance is complete.
+# With an EMPTY <session-order> (no terminal_order baked in at render time) it
+# can only tell "some agent session" from "none": it prints the placeholder
+# "(any)" when no non-lcars "<instance>-*" session is live.
+# Pure (no I/O beyond stdin/stdout) so tests can drive it directly.
+# ============================================================================
+_missing_agent_slugs() {
+    local _inst="$1" _order="$2" _s _slug _found
+    local -a _live
+    _live=("${(@f)$(cat)}")
+    if [[ -z "$_order" ]]; then
+        for _s in "${_live[@]}"; do
+            [[ "$_s" == "${_inst}-"* && "$_s" != "${_inst}-lcars" ]] && return 0
+        done
+        print -r -- "(any)"
+        return 0
+    fi
+    for _slug in ${(s: :)_order}; do
+        _found=false
+        for _s in "${_live[@]}"; do
+            if [[ "$_s" == "${_inst}-${_slug}" ]]; then
+                _found=true
+                break
+            fi
+        done
+        [[ "$_found" == "true" ]] || print -r -- "$_slug"
+    done
+    return 0
+}
+
+# ============================================================================
 # Remote preflight + auto-start (XACA-0614)
 # Probes LCARS + tmux. If either fails, auto-starts the team remotely over SSH
 # rather than failing immediately. Banner updated: no longer "viewer only".
@@ -644,25 +679,57 @@ else
     echo "    ✗ tmux session not found"
 fi
 
-# ── Auto-start if either probe failed ──────────────────────────────────────
-# (XACA-0614 §5): instead of hard-failing, SSH in and start the team detached.
-# Idempotency guard: if sessions exist but LCARS is down (half-up), restart
-# only the server via lcars-health-check.sh; otherwise run a full cold-start.
-if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
-    echo ""
-    echo "  ⚠ ${INSTANCE} not responding on ${HOST} — attempting remote auto-start over SSH..."
+# Probe 3 (XACA-1756): the instance's AGENT sessions exist. Probes 1+2 only see
+# LCARS, so a half-started team (LCARS server + ${INSTANCE}-lcars up, zero agent
+# sessions — measured on M4Mini after host-ready's restore skipped the team)
+# used to pass preflight and open a single LCARS tab with no warning.
+echo "  Checking agents: ${INSTANCE}-<agent> sessions on socket ${TMUX_SOCKET} ..."
+_list_instance_sessions() {
+    # shellcheck disable=SC2029
+    ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" \
+        "/bin/zsh -lc 'tmux -L ${TMUX_SOCKET} list-sessions -F \"#{session_name}\"'" 2>/dev/null
+}
+_missing_agents=("${(@f)$(_list_instance_sessions | _missing_agent_slugs "$INSTANCE" "$TEAM_SESSION_ORDER")}")
+_missing_agents=("${(@)_missing_agents:#}")   # drop the empty element (no missing)
+if [[ ${#_missing_agents[@]} -eq 0 ]]; then
+    echo "    ✓ agent sessions found"
+else
+    echo "    ✗ agent sessions missing: ${_missing_agents[*]}"
+fi
 
-    # Check for existing tmux sessions (idempotency guard)
-    _sessions_exist=false
-    if ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" \
-        "/bin/zsh -lc 'tmux -L ${TMUX_SOCKET} list-sessions 2>/dev/null | grep -q \"^${INSTANCE}-\"'" 2>/dev/null; then
-        _sessions_exist=true
+# Recovery hint shared by every "the team is not (fully) up" exit/warning.
+_REMOTE_LOG="/tmp/${INSTANCE}-remote-startup.log"
+_print_recovery() {
+    echo "    Manual recovery — SSH to ${HOST} and run:"
+    if [[ "$HAS_GROUP" == "true" ]]; then
+        echo "      ${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${GROUP} ${PROJECT}"
+    else
+        echo "      ${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${PROJECT}"
+    fi
+    echo "    Then check: tail -n 30 ${_REMOTE_LOG}"
+    echo "    Verify:     curl http://${HOST}:${LCARS_PORT}/api/status"
+}
+
+# ── Auto-start if any probe failed ─────────────────────────────────────────
+# (XACA-0614 §5): instead of hard-failing, SSH in and start the team detached.
+# Decision (XACA-1756):
+#   - any agent session missing → run the full <team>-startup.sh. It is
+#     idempotent: every agent script guards on has-session, start_lcars_server
+#     short-circuits on a healthy server, and the startup orphan sweep is scoped
+#     to ledgered orphans (XACA-1755), so it only creates what is missing. This
+#     covers the cold start (nothing up) and the LCARS-only half-start.
+#   - all agent sessions present but LCARS down / lcars session gone (half-up)
+#     → restart only the server via lcars-health-check.sh.
+if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" || ${#_missing_agents[@]} -gt 0 ]]; then
+    echo ""
+    if [[ "$_lcars_ok" == "true" && "$_tmux_ok" == "true" ]]; then
+        echo "  ⚠ ${INSTANCE} is only half-started on ${HOST} (LCARS up, agent sessions missing) — running the startup over SSH..."
+    else
+        echo "  ⚠ ${INSTANCE} not responding on ${HOST} — attempting remote auto-start over SSH..."
     fi
 
-    _REMOTE_LOG="/tmp/${INSTANCE}-remote-startup.log"
-
-    if [[ "$_sessions_exist" == "true" ]]; then
-        # Half-up: sessions exist but server isn't answering. Restart server only.
+    if [[ ${#_missing_agents[@]} -eq 0 ]]; then
+        # Half-up: agent sessions exist but server isn't answering. Restart server only.
         # XACA-0890-013: --team scopes the remote health check to THIS team
         # only. Without it, lcars-health-check.sh with no args sweeps every
         # team configured on ${HOST} — a connect attempt for one team was
@@ -693,11 +760,15 @@ if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
             echo "    ⚠ Health-check returned non-zero (may still be restarting)."
         fi
     else
-        # Cold start: no sessions at all. Run the full startup detached.
+        # Cold start or LCARS-only half-start: run the full (idempotent) startup detached.
+        # AITF_NO_ITERM_GUI=1: has_iterm_gui ignores SSH, so on a remote host
+        # with iTerm2 running the startup would open a duplicate tab set and
+        # attach extra clients (resizing panes). Same headless opt-out
+        # kb-host-ready uses (XACA-1066).
         if [[ "$HAS_GROUP" == "true" ]]; then
-            _STARTUP_CMD="nohup /bin/zsh -lc '${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${GROUP} ${PROJECT} >${_REMOTE_LOG} 2>&1' & disown"
+            _STARTUP_CMD="nohup /bin/zsh -lc 'AITF_NO_ITERM_GUI=1 ${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${GROUP} ${PROJECT} >${_REMOTE_LOG} 2>&1' & disown"
         else
-            _STARTUP_CMD="nohup /bin/zsh -lc '${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${PROJECT} >${_REMOTE_LOG} 2>&1' & disown"
+            _STARTUP_CMD="nohup /bin/zsh -lc 'AITF_NO_ITERM_GUI=1 ${REMOTE_ATF_DIR}/${TEAM_ID}-startup.sh ${PROJECT} >${_REMOTE_LOG} 2>&1' & disown"
         fi
         echo "    Running ${TEAM_ID}-startup.sh on ${HOST} (detached)..."
         if ssh -o ConnectTimeout=10 -o BatchMode=yes "$HOST" \
@@ -708,9 +779,12 @@ if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
         fi
     fi
 
-    # Poll both probes for up to ~45s (15 × 3s) waiting for the team to come up.
+    # Poll for up to ~45s (15 × 3s): LCARS answering, the lcars session, and
+    # (XACA-1756) every canonical agent session. One list-sessions call per
+    # poll answers both tmux questions.
     echo "    Waiting for ${INSTANCE} to become ready..."
     _poll_ok=false
+    _pl=false; _pt=false
     for _pi in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if [[ $((_pi % 4)) -eq 0 ]]; then
             echo "    ... still waiting (poll ${_pi}/15) ..."
@@ -719,11 +793,13 @@ if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
         if curl -sf --max-time 3 "http://${HOST}:${LCARS_PORT}/api/status" > /dev/null 2>&1; then
             _pl=true
         fi
-        if ssh -o ConnectTimeout=3 -o BatchMode=yes "$HOST" \
-            "/bin/zsh -lc 'tmux -L ${TMUX_SOCKET} has-session -t ${INSTANCE}-lcars'" 2>/dev/null; then
+        _poll_sessions="$(_list_instance_sessions)"
+        if print -r -- "$_poll_sessions" | grep -qxF -- "${INSTANCE}-lcars"; then
             _pt=true
         fi
-        if [[ "$_pl" == "true" && "$_pt" == "true" ]]; then
+        _missing_agents=("${(@f)$(print -r -- "$_poll_sessions" | _missing_agent_slugs "$INSTANCE" "$TEAM_SESSION_ORDER")}")
+        _missing_agents=("${(@)_missing_agents:#}")
+        if [[ "$_pl" == "true" && "$_pt" == "true" && ${#_missing_agents[@]} -eq 0 ]]; then
             _poll_ok=true
             break
         fi
@@ -734,17 +810,17 @@ if [[ "$_lcars_ok" != "true" || "$_tmux_ok" != "true" ]]; then
         echo "  ✓ ${INSTANCE} auto-started on ${HOST}"
         _lcars_ok=true
         _tmux_ok=true
+    elif [[ "$_pl" == "true" && "$_pt" == "true" ]]; then
+        # LCARS is up but some agent sessions are still missing (slow startup or
+        # a failing agent script). Open what exists; session discovery below
+        # warns loudly with the recovery command instead of failing here.
+        echo "  ⚠ ${INSTANCE} LCARS is up on ${HOST}, but agent sessions are still missing: ${_missing_agents[*]}"
+        _lcars_ok=true
+        _tmux_ok=true
     else
         echo ""
         echo "  ✗ Could not auto-start ${INSTANCE} on ${HOST}."
-        echo "    Manual recovery — SSH to ${HOST} and run:"
-        if [[ "$HAS_GROUP" == "true" ]]; then
-            echo "      ${TEAM_ID}-startup.sh ${GROUP} ${PROJECT}"
-        else
-            echo "      ${TEAM_ID}-startup.sh ${PROJECT}"
-        fi
-        echo "    Then check: tail -n 30 ${_REMOTE_LOG}"
-        echo "    Verify:     curl http://${HOST}:${LCARS_PORT}/api/status"
+        _print_recovery
         echo ""
         exit 1
     fi
@@ -811,6 +887,22 @@ if [[ -n "$TEAM_SESSION_ORDER" && ${#SESSIONS[@]} -gt 0 ]]; then
 fi
 
 echo "    Found ${#SESSIONS[@]} agent session(s) + LCARS"
+
+# XACA-1756: never open a silent single-tab window. Zero agent sessions after
+# preflight (startup failed, or discovery could not list the server) is a loud
+# warning with the recovery command; a partial set names what is missing.
+# Recomputed from THIS discovery listing, not the earlier preflight one.
+_missing_agents=("${(@f)$(print -r -- "$_all_sessions" | _missing_agent_slugs "$INSTANCE" "$TEAM_SESSION_ORDER")}")
+_missing_agents=("${(@)_missing_agents:#}")
+if [[ ${#SESSIONS[@]} -eq 0 ]]; then
+    echo ""
+    echo "  ⚠ WARNING: ${INSTANCE} on ${HOST} has NO agent sessions — only the LCARS tab will open."
+    echo "    The team is half-started (LCARS only) and the startup did not bring the agents up."
+    _print_recovery
+elif [[ ${#_missing_agents[@]} -gt 0 && "${_missing_agents[*]}" != "(any)" ]]; then
+    echo "  ⚠ Missing agent session(s) on ${HOST}: ${_missing_agents[*]}"
+    _print_recovery
+fi
 
 echo ""
 echo "  Remote checks passed. Opening iTerm2 window..."
