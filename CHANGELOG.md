@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2180: Bring hotfix/1.76.1 up to master (1.76.2); renumber to 1.76.3 (XACA-2180)
+- XACA-2115: Missing-reporter advice names the enable step for a disabled label (XACA-2115)
+- Tap files updated in this publish: `share/scripts/lcars-health-check.sh`,`share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 
 ## [0.21.41] - 2026-12-29
 - XACA-1755: Scope the startup orphan sweep so a detached startup stops killing itself (XACA-1755)

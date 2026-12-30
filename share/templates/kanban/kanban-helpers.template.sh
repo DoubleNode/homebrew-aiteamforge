@@ -38207,6 +38207,48 @@ _kb_msg_recorded_slug() {
     return 0
 }
 
+# _kb_msg_reporter_agents: is each installed reporter LaunchAgent actually loaded?
+#
+# XACA-2115. com.aiteamforge.fleet-reporter vanished from launchd on ai-sol while
+# its plist stayed on disk. The receive path was down, and the doctor stayed
+# green until the last status record passed its one-hour age limit.
+#
+# Prints one `<state>|<label>|<plist>` line per INSTALLED plist (none installed
+# prints nothing). States:
+#   loaded     launchd knows the label in this user's gui domain
+#   missing    launchd answered, and it does not
+#   unknown    launchctl is absent or gave any other error. NOT evidence of
+#              either state, so a caller must never report it as healthy.
+# Only launchd's own "Could not find service" counts as `missing`: the same
+# command also fails when there is no gui domain at all (rc 112, no console
+# login), which says nothing about the job.
+#
+# `launchctl print`, not `launchctl list | grep -q`: under pipefail grep's early
+# exit SIGPIPEs launchctl and a loaded job reads as missing.
+_kb_msg_reporter_agents() {
+    local label plist out rc state
+    for label in com.aiteamforge.fleet-reporter com.devteam.fleet-reporter; do
+        plist="$HOME/Library/LaunchAgents/$label.plist"
+        [[ -f "$plist" ]] || continue
+        state="unknown"
+        if command -v launchctl >/dev/null 2>&1; then
+            rc=0
+            out=$(launchctl print "gui/$(id -u)/$label" 2>&1) || rc=$?
+            if [[ $rc -eq 0 ]]; then
+                state="loaded"
+            elif [[ "$out" == *"Could not find service"* ]]; then
+                state="missing"
+                # A disabled label refuses bootstrap until it is enabled again.
+                # Older macOS prints "=> true" where newer prints "=> disabled".
+                out=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null) || out=""
+                [[ "$out" == *"\"$label\" => disabled"* || "$out" == *"\"$label\" => true"* ]] && state="disabled"
+            fi
+        fi
+        printf '%s|%s|%s\n' "$state" "$label" "$plist"
+    done
+    return 0
+}
+
 # _kb_msg_reporter_scheduler — HOW is fleet-reporter.sh actually started here?
 #
 # XACA-1090 follow-up (PR #816 review). The receive-path row used to assert
@@ -38972,6 +39014,42 @@ print(len(d) if isinstance(d, dict) else "notdict")' "$map_path" 2>/dev/null)
         fi
     fi
 
+    # ── 3c. Reporter LaunchAgent registration (XACA-2115) ───────────────────
+    # Independent of the status file below: a record stays "fresh" for up to an
+    # hour after its writer is gone. Reports only, never bootstraps: silently
+    # putting the job back would hide whatever keeps removing it. A box with no
+    # reporter plist (cron, Linux) prints nothing here. If EITHER label is loaded
+    # the reporter runs, so a leftover plist for the other one is not a gap.
+    local ra_all ra_line ra_state ra_label ra_plist reporter_down=""
+    ra_all=$(_kb_msg_reporter_agents 2>/dev/null || true)
+    if [[ -n "$ra_all" ]]; then
+        while IFS= read -r ra_line; do
+            ra_state="${ra_line%%|*}"
+            ra_plist="${ra_line#*|}"
+            ra_label="${ra_plist%%|*}"
+            ra_plist="${ra_plist#*|}"
+            if [[ "$ra_state" == "loaded" ]]; then
+                _kb_msg_row "[ok]" "reporter agent" "$ra_label is loaded"
+            elif [[ $'\n'"$ra_all" == *$'\n'"loaded|"* ]]; then
+                continue
+            elif [[ "$ra_state" == "missing" || "$ra_state" == "disabled" ]]; then
+                _kb_msg_row "[GAP]" "reporter agent" "$ra_label is installed but NOT loaded in gui/$(id -u) —"
+                _kb_msg_cont "the relay receive path is down: nothing here pulls mail until it is loaded"
+                if [[ "$ra_state" == "disabled" ]]; then
+                    _kb_msg_cont "the label is DISABLED, so bootstrap fails until it is enabled. First:"
+                    _kb_msg_cont "launchctl enable gui/\$(id -u)/$ra_label"
+                fi
+                _kb_msg_cont "fix: launchctl bootstrap gui/\$(id -u) $ra_plist"
+                gaps=$((gaps + 1))
+                reporter_down="yes"
+            else
+                _kb_msg_row "[??]" "reporter agent" "$ra_label is installed, but launchctl did not say whether it"
+                _kb_msg_cont "is loaded. Check: launchctl print gui/\$(id -u)/$ra_label"
+                unknown=$((unknown + 1))
+            fi
+        done <<< "$ra_all"
+    fi
+
     # ── 4. Reporter liveness (Tier 2 RECEIVE) ───────────────────────────────
     # Freshness of the status file is the proxy, not a process check: the
     # reporter is scheduled differently across machines (launchd, cron, startup
@@ -39029,6 +39107,10 @@ print(len(d) if isinstance(d, dict) else "notdict")' "$map_path" 2>/dev/null)
             _kb_msg_row "[GAP]" "receive path" "last pull attempt was $(( age_s / 3600 ))h ago — reporter is not running"
             _kb_msg_cont "last state: $state"
             gaps=$((gaps + 1))
+        elif [[ "$state" == ok:* && -n "$reporter_down" ]]; then
+            # XACA-2115: no [ok] beside the [GAP] above. The record is true, but
+            # it was written before the reporter was unloaded.
+            _kb_msg_cont "(the last pull, $(( age_s / 60 ))m ago, reached the relay; nothing will refresh it)"
         elif [[ "$state" == ok:* ]]; then
             _kb_msg_row "[ok]" "receive path" "relay reached $(( age_s / 60 ))m ago"
         elif [[ "$state" == no-vault-key:* || "$state" == no-keychain-session:* ]]; then

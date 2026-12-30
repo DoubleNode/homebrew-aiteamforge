@@ -2496,6 +2496,47 @@ _hc_acquire_run_lock() {
 }
 
 # ============================================================================
+# Fleet reporter registration (XACA-2115)
+# ============================================================================
+# The reporter LaunchAgent vanished from launchd on ai-sol while its plist stayed
+# installed, and nothing said so. This sweep runs every few minutes on every
+# host, so it says so: one WARNING line per run. It only reports. It never
+# bootstraps the job (that would hide whatever keeps removing it) and never
+# affects healing or the exit code. Same three-state rule as
+# _kb_msg_reporter_agents in kanban-helpers.sh, which this script does not
+# source: only launchd's "Could not find service" means not loaded; any other
+# failure (no gui domain, no launchctl) is UNKNOWN and says so.
+_hc_warn_reporter_unloaded() {
+    local _ra_label _ra_plist _ra_out _ra_rc _ra_enable _ra_missing="" _ra_unknown=""
+    for _ra_label in com.aiteamforge.fleet-reporter com.devteam.fleet-reporter; do
+        _ra_plist="$HOME/Library/LaunchAgents/${_ra_label}.plist"
+        [[ -f "$_ra_plist" ]] || continue
+        _ra_rc=0
+        _ra_out=$(launchctl print "gui/$(id -u)/${_ra_label}" 2>&1) || _ra_rc=$?
+        if (( _ra_rc == 0 )); then
+            return 0    # a reporter is loaded; a leftover plist for the other label is not a fault
+        elif [[ "$_ra_out" == *"Could not find service"* ]]; then
+            # A disabled label refuses bootstrap until it is enabled again.
+            # Older macOS prints "=> true" where newer prints "=> disabled".
+            _ra_enable=""
+            _ra_out=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null) || _ra_out=""
+            if [[ "$_ra_out" == *"\"${_ra_label}\" => disabled"* || "$_ra_out" == *"\"${_ra_label}\" => true"* ]]; then
+                _ra_enable="launchctl enable gui/\$(id -u)/${_ra_label} (it is DISABLED), then "
+            fi
+            _ra_missing="${_ra_missing:+$_ra_missing; }${_ra_label} is installed but NOT loaded - fix: ${_ra_enable}launchctl bootstrap gui/\$(id -u) ${_ra_plist}"
+        else
+            _ra_unknown="${_ra_unknown:+$_ra_unknown, }${_ra_label}"
+        fi
+    done
+    if [[ -n "$_ra_missing" ]]; then
+        log "WARNING: fleet reporter is down, the kb-msg relay receive path with it: ${_ra_missing} (XACA-2115)"
+    elif [[ -n "$_ra_unknown" ]]; then
+        log "WARNING: launchctl could not say whether the fleet reporter is loaded (${_ra_unknown}) - state UNKNOWN (XACA-2115)"
+    fi
+    return 0
+}
+
+# ============================================================================
 # Main health check routine
 # ============================================================================
 run_health_check() {
@@ -2545,6 +2586,9 @@ run_health_check() {
     # check, so a team whose socket was unlinked reads as alive (and its heal
     # path never starts a second server on the path).
     _hc_tmux_socket_sweep
+
+    # XACA-2115: report-only, one line at most; see the function's header.
+    _hc_warn_reporter_unloaded || true
 
     # XACA-1223 §3/§9: log the once-per-sweep roster diagnostic (built at
     # source time into $_HC_ROSTER_NOTE — see the "XACA-1223 — Host Roster"
