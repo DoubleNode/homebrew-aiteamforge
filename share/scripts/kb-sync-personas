@@ -52,8 +52,9 @@ SCHEMA_VERSION="$(jq -r '.schemaVersion' "$MANIFEST" 2>/dev/null || echo "1")"
 # philosophy of overriding globals directly (see Test 14's MANIFEST/MASTER_ROOT
 # override) rather than inventing a separate mocking mechanism.
 #
-# Values: "dev" (targetRepo comes straight from the manifest; every deployment
-# row is considered hosted; group content comes from agents-master/) or
+# Values: "dev" (targetRepo comes from the manifest, bounded by team-paths.json
+# when the team is registered there -- XACA-1849; every deployment row is
+# considered hosted; group content comes from agents-master/) or
 # "consumer" (targetRepo is re-resolved from team-paths.json; rows are filtered
 # to what this machine actually hosts; group content comes from the per-team
 # ${DEV_TEAM}/<group>/personas/agents/ mirror XACA-0925 already refreshes).
@@ -78,8 +79,9 @@ TEAM_PATHS_JSON="${TEAM_PATHS_JSON:-$HOME/.aiteamforge/team-paths.json}"
 # registry in consumer mode is an explicit, loud error, never a quietly empty
 # (but exit-0) list. Called once per subcommand invocation (not per team) so a
 # broken registry is reported once, clearly, rather than once per deployment
-# row. A no-op in dev mode, where the manifest's own targetRepo field is
-# authoritative and this file is never consulted.
+# row. A no-op in dev mode: there the registry is OPTIONAL (XACA-1849 reads it
+# when present to bound a registered team's targetRepo, and falls back to the
+# manifest's own targetRepo when it is absent).
 _require_team_paths_registry() {
   if [ "$KBSP_MODE" != "consumer" ]; then
     return 0
@@ -544,8 +546,9 @@ _group_persona_dir() {
 }
 
 # XACA-1261: resolve a deployment's targetRepo.
-# Dev mode:      the manifest's own targetRepo field — authored for, and
-#                correct on, the dev machine.
+# Dev mode:      the manifest's own targetRepo field, bounded by the
+#                registry's working_dir when the team is registered here
+#                (XACA-1849 — see the dev-mode rules just above the function).
 # Consumer mode: MEASURED 2026-09-16 on darren-m4-mini across two container
 #                topologies that look IDENTICAL in shape (a non-git container
 #                with exactly one inner git root) but have OPPOSITE correct
@@ -604,10 +607,26 @@ _group_persona_dir() {
 # THIS function still resolves nothing (rule 3), the two functions disagree —
 # that is not the ordinary "ignore this team" path, so surface it loudly
 # (stderr) rather than letting it read as a plain MISSING-REPO row.
+#
+# XACA-1849: dev mode is ALSO registry-bounded when the registry has an entry
+# for the team. The manifest is portable (shipped, shared by every machine), so
+# its targetRepo is a default, not a per-machine fact. On the dev machine
+# academy's manifest targetRepo is ~/dev-team -- a real directory holding only
+# a kanban/+logs/ stub -- while team-paths.json places the real checkout at
+# /Users/Shared/Development/DoubleNode/Academy/dev-team. Reading the manifest
+# raw made `check` report every academy persona MISSING (and `sync` would have
+# written into the stub). Dev-mode rules:
+#   - registry absent/unparseable, no entry for the team, or the registered
+#     working_dir does not exist here -> the manifest targetRepo, unchanged
+#     (pre-XACA-1849 behaviour; unregistered teams are not affected);
+#   - otherwise the same containment rule as consumer mode: the manifest path
+#     if it IS or lies INSIDE working_dir, else working_dir. No warning here:
+#     a portable manifest naming another machine's layout is expected in dev
+#     mode, and `list` shows the resolved path.
 _resolve_target_repo_for_team() {
   local i="$1" team="$2"
   if [ "$KBSP_MODE" != "consumer" ]; then
-    _deploy_field "$i" "targetRepo"
+    _resolve_target_repo_dev "$i" "$team"
     return 0
   fi
 
@@ -649,17 +668,18 @@ _resolve_target_repo_for_team() {
       echo "$manifest_target_repo"
       return 0
     fi
-    local canon_manifest canon_wd
-    canon_manifest=$(_canon_path "$manifest_target_repo") || canon_manifest="$manifest_target_repo"
-    canon_wd=$(_canon_path "$working_dir")                || canon_wd="$working_dir"
-    if [ "$canon_manifest" = "$canon_wd" ] || [ "${canon_manifest#"${canon_wd}"/}" != "$canon_manifest" ]; then
+    if _path_within "$manifest_target_repo" "$working_dir"; then
       echo "$manifest_target_repo"
       return 0
     fi
+    local canon_manifest canon_wd
+    canon_manifest=$(_canon_path "$manifest_target_repo") || canon_manifest="$manifest_target_repo"
+    canon_wd=$(_canon_path "$working_dir")                || canon_wd="$working_dir"
     _warn "[$team] manifest targetRepo ('$manifest_raw' -> '$canon_manifest') exists on this machine but lies OUTSIDE the registry's working_dir ('$working_dir_raw' -> '$canon_wd'). Refusing to deploy there: _is_hosted_here validates the registry path, so honouring the manifest here would validate one directory and write to another. Falling back to the registry path (XACA-1261)."
   fi
 
   if [ -n "$working_dir" ] && [ -d "$working_dir" ]; then
+    _warn_missing_contained_subpath "$team" "$manifest_raw" "$manifest_target_repo" "$working_dir"
     echo "$working_dir"
     return 0
   fi
@@ -673,6 +693,61 @@ _resolve_target_repo_for_team() {
 
   echo ""
   return 0
+}
+
+# XACA-1849: true iff <path> is <root> itself or lies inside it, compared on
+# canonical paths (falls back to the literal path when canonicalisation fails).
+_path_within() {
+  local p="$1" root="$2" canon_p canon_root
+  canon_p=$(_canon_path "$p")       || canon_p="$p"
+  canon_root=$(_canon_path "$root") || canon_root="$root"
+  [ "$canon_p" = "$canon_root" ] || [ "${canon_p#"${canon_root}"/}" != "$canon_p" ]
+}
+
+# XACA-1849: dev-mode half of _resolve_target_repo_for_team (rules in that
+# function's header). Prints the RAW manifest value when the registry does not
+# apply, so callers keep _expand_path'ing the result exactly as before.
+_resolve_target_repo_dev() {
+  local i="$1" team="$2"
+  local manifest_raw working_dir_raw="" working_dir=""
+  manifest_raw=$(_deploy_field "$i" "targetRepo")
+  if [ -f "$TEAM_PATHS_JSON" ]; then
+    working_dir_raw=$(jq -r --arg t "$team" '.teams[$t].working_dir // empty' "$TEAM_PATHS_JSON" 2>/dev/null) || working_dir_raw=""
+  fi
+  if [ -n "$working_dir_raw" ]; then
+    working_dir=$(_expand_path "$working_dir_raw")
+  fi
+  if [ -z "$working_dir" ] || [ ! -d "$working_dir" ]; then
+    echo "$manifest_raw"
+    return 0
+  fi
+  local manifest_target_repo
+  manifest_target_repo=$(_expand_path "$manifest_raw")
+  if [ -n "$manifest_target_repo" ] && [ -d "$manifest_target_repo" ] \
+     && _path_within "$manifest_target_repo" "$working_dir"; then
+    echo "$manifest_target_repo"
+    return 0
+  fi
+  _warn_missing_contained_subpath "$team" "$manifest_raw" "$manifest_target_repo" "$working_dir"
+  echo "$working_dir"
+}
+
+# XACA-1849 (PR #1571 review advisory): the manifest names a subpath INSIDE the
+# registered checkout that does not exist here. Falling back to working_dir is
+# still the right target (it is the validated checkout), but doing it silently
+# hides that sync will write <working_dir>/<targetDir> instead of the subpath
+# the manifest asked for. Say so. Outside-the-checkout and equal-to-checkout
+# cases stay quiet here (outside is handled by each mode's own rule).
+_warn_missing_contained_subpath() {
+  local team="$1" manifest_raw="$2" manifest_path="$3" working_dir="$4"
+  [ -n "$manifest_path" ] || return 0
+  [ -d "$manifest_path" ] && return 0
+  _path_within "$manifest_path" "$working_dir" || return 0
+  local canon_m canon_w
+  canon_m=$(_canon_path "$manifest_path") || canon_m="$manifest_path"
+  canon_w=$(_canon_path "$working_dir")   || canon_w="$working_dir"
+  [ "$canon_m" = "$canon_w" ] && return 0
+  _warn "[$team] manifest targetRepo ('$manifest_raw') lies inside the registered checkout ('$working_dir') but does not exist on this machine; using the checkout root instead (XACA-1849)."
 }
 
 # XACA-1261: is this team's deployment actually hosted on THIS machine?
@@ -2179,6 +2254,14 @@ _kbsp_check() {
       echo ""
       _err "Drift detected. Run 'kb-sync-personas sync --all' to fix main deployments."
       _err "Run 'kb-sync-personas sync-worktrees --all' to fix worktree deployments."
+      # XACA-1849: the XACA-1833 agent hit drift while working in a worktree and,
+      # because sync refuses /worktrees/ paths, hand-edited the tracked copy.
+      # Say up front which directory was checked and what to do from a worktree.
+      _err "Paths checked are the per-team targets shown by 'kb-sync-personas list'"
+      _err "(a registered team's team-paths.json working_dir bounds the manifest path)."
+      _err "Working in a worktree? sync writes main checkouts only (it refuses"
+      _err "/worktrees/ paths). Commit tracked .claude/agents edits on your branch;"
+      _err "run 'kb-sync-personas sync <team>' after the merge."
     fi
     return 1
   fi
@@ -2431,6 +2514,7 @@ _kbsp_diff() {
 # ---------------------------------------------------------------------------
 _kbsp_refresh() {
   _require_jq
+  _require_team_paths_registry
   _info "Refreshing manifest exists hints..."
   local count
   count=$(_deployment_count)
@@ -2441,8 +2525,18 @@ _kbsp_refresh() {
   # Build a jq update expression
   local jq_updates="."
   while [ "$i" -lt "$count" ]; do
-    local target_repo
-    target_repo=$(_expand_path "$(_deploy_field "$i" "targetRepo")")
+    # XACA-1849: resolve through the SAME resolver as list/check/sync/diff, so
+    # the exists hint describes the directory those subcommands actually use
+    # (it previously read the raw manifest targetRepo in both modes). A team
+    # not hosted here (consumer mode) keeps its current hint: "not hosted on
+    # this machine" is not evidence that the directory does not exist.
+    local team target_repo
+    team=$(_deploy_field "$i" "team")
+    if ! _is_hosted_here "$team"; then
+      i=$((i + 1))
+      continue
+    fi
+    target_repo=$(_expand_path "$(_resolve_target_repo_for_team "$i" "$team")")
     local new_exists="false"
     if [ -d "$target_repo" ]; then
       new_exists="true"
@@ -2451,8 +2545,6 @@ _kbsp_refresh() {
     current_exists=$(_deploy_field "$i" "exists")
     if [ "$new_exists" != "$current_exists" ]; then
       updated=$((updated + 1))
-      local team
-      team=$(_deploy_field "$i" "team")
       _info "  [$team] exists: $current_exists -> $new_exists"
       jq_updates="${jq_updates} | .deployments[$i].exists = ${new_exists}"
     fi
@@ -3858,10 +3950,16 @@ T21_MANIFEST
     _err "[selftest] Test 21h: expected fallback to the registry working_dir ($t21_hosted_repo); got: $t21_outside_line"
   fi
 
-  # --- 21d: negative control — same fixture, pre-fix (dev-mode) resolution path ---
+  # --- 21d: negative control — same manifest, pre-fix (dev-mode) resolution path ---
+  # XACA-1849: dev mode now reads the registry when one is present, so the
+  # pre-XACA-1261 path (manifest targetRepo read raw) is reproduced with NO
+  # registry file. Dev mode keeps that exact behaviour when the registry is
+  # absent -- which this control also pins.
   KBSP_MODE="dev"
+  TEAM_PATHS_JSON="${tmp21}/no-such-team-paths.json"
   local t21_dev_out
   t21_dev_out=$(_kbsp_list 2>&1)
+  TEAM_PATHS_JSON="$t21_team_paths"
 
   local t21_dev_hosted_line
   t21_dev_hosted_line=$(printf '%s\n' "$t21_dev_out" | grep -E '^t21-hosted[[:space:]]') || t21_dev_hosted_line=""
@@ -3875,6 +3973,88 @@ T21_MANIFEST
     t21_ok=false
     _err "[selftest] Test 21d: negative control expected t21-unhosted to be UNFILTERED under KBSP_MODE=dev (dev mode applies no hosted-here filter) — it was absent instead"
   fi
+
+  # --- 21i: XACA-1849 — dev mode is registry-bounded for registered teams ---
+  # The live defect: on the dev machine academy's manifest targetRepo
+  # (~/dev-team) EXISTS but is only a kanban/+logs/ stub OUTSIDE the registry's
+  # working_dir, so `check` read the stub and reported every persona MISSING.
+  # t21-outside is exactly that shape (manifest dir exists, lies outside a real
+  # registered checkout). Before the fix every row below resolved to the raw
+  # manifest value; after it, registered rows are bounded by working_dir and
+  # unregistered / registry-stale rows keep the manifest value.
+  KBSP_MODE="dev"
+  local t21i_got t21i_row t21i_want
+  for t21i_row in \
+      "0|t21-hosted|${t21_hosted_repo}" \
+      "2|t21-dns|${t21_dns_container}" \
+      "3|t21-freelance-pending|${t21_fl_container}" \
+      "4|t21-outside|${t21_hosted_repo}" \
+      "5|t21-neither|${t21_neither_manifest_repo}" \
+      "6|t21-unregistered|${tmp21}/dev-only-bogus-path-unregistered"; do
+    t21i_want="${t21i_row##*|}"
+    t21i_got=$(_expand_path "$(_resolve_target_repo_for_team "${t21i_row%%|*}" "$(printf '%s' "$t21i_row" | cut -d'|' -f2)" 2>/dev/null)")
+    if [ "$t21i_got" != "$t21i_want" ]; then
+      t21_ok=false
+      _err "[selftest] Test 21i (XACA-1849): dev-mode resolver for $(printf '%s' "$t21i_row" | cut -d'|' -f2) — expected '$t21i_want', got '$t21i_got'"
+    fi
+  done
+  # 21i end-to-end: `check` must read the registered checkout, not the stub.
+  # Seed a legacy-layout master group and deploy it into the registry dir
+  # only; the manifest's outside dir stays empty. Pre-fix: MISSING, rc 1.
+  local _saved_master_root_21i="$MASTER_ROOT"
+  MASTER_ROOT="${tmp21}/fake-master21"
+  mkdir -p "${MASTER_ROOT}/t21-group" "${t21_hosted_repo}/.claude/agents"
+  printf '# persona A\n' > "${MASTER_ROOT}/t21-group/persona-a.md"
+  cp "${MASTER_ROOT}/t21-group/persona-a.md" "${t21_hosted_repo}/.claude/agents/"
+  local t21i_check_out t21i_check_rc=0
+  t21i_check_out=$(_kbsp_check t21-outside 2>&1) || t21i_check_rc=$?
+  if [ "$t21i_check_rc" -ne 0 ] || [[ "$t21i_check_out" == *MISSING* ]]; then
+    t21_ok=false
+    _err "[selftest] Test 21i (XACA-1849): dev-mode check read the manifest's stub dir instead of the registered checkout (rc=$t21i_check_rc): $t21i_check_out"
+  fi
+  # 21i hint: the drift hint states the registry rule accurately (PR #1571
+  # review: the old line said working_dir "wins", but a contained manifest
+  # path still wins). t21-dns's container has no deployed personas, so its
+  # check drifts and prints the hint.
+  local t21i_hint_out
+  t21i_hint_out=$(_kbsp_check t21-dns 2>&1) || true
+  if [[ "$t21i_hint_out" != *"working_dir bounds the manifest path"* ]] || [[ "$t21i_hint_out" == *"wins over the manifest"* ]]; then
+    t21_ok=false
+    _err "[selftest] Test 21i (XACA-1849): drift hint wording not the corrected registry rule: $t21i_hint_out"
+  fi
+  MASTER_ROOT="$_saved_master_root_21i"
+
+  # 21j (PR #1571 review advisory): a manifest subpath INSIDE the registered
+  # checkout that does not exist falls back to the checkout root WITH a
+  # warning, in both modes; an existing contained subpath is used silently.
+  local t21j_dir="${tmp21}/T21jCheckout" t21j_m t21j_mode t21j_out t21j_err
+  mkdir -p "$t21j_dir"
+  git -C "$t21j_dir" init -q
+  git -C "$t21j_dir" -c user.email="t@t.com" -c user.name="T" commit -q --allow-empty -m init >/dev/null 2>&1
+  t21j_m="${tmp21}/manifest21j.json"
+  jq --arg r "${t21j_dir}/missing-sub" '.deployments = [{"team":"t21-j","targetRepo":$r,"targetDir":".claude/agents","isGitRepo":true,"exists":true,"groups":["t21-group"]}]' "$t21_manifest" > "$t21j_m"
+  jq --arg w "$t21j_dir" '.teams["t21-j"] = {"working_dir": $w}' "$t21_team_paths" > "${tmp21}/team-paths21j.json"
+  MANIFEST="$t21j_m"
+  TEAM_PATHS_JSON="${tmp21}/team-paths21j.json"
+  for t21j_mode in dev consumer; do
+    KBSP_MODE="$t21j_mode"
+    t21j_err=$(_resolve_target_repo_for_team 0 t21-j 2>&1 >/dev/null)
+    t21j_out=$(_resolve_target_repo_for_team 0 t21-j 2>/dev/null)
+    if [ "$t21j_out" != "$t21j_dir" ] || [[ "$t21j_err" != *"does not exist on this machine"* ]]; then
+      t21_ok=false
+      _err "[selftest] Test 21j ($t21j_mode): missing contained subpath should fall back to '$t21j_dir' with a warning — got '$t21j_out' / stderr '$t21j_err'"
+    fi
+  done
+  mkdir -p "${t21j_dir}/missing-sub"
+  for t21j_mode in dev consumer; do
+    KBSP_MODE="$t21j_mode"
+    t21j_err=$(_resolve_target_repo_for_team 0 t21-j 2>&1 >/dev/null)
+    t21j_out=$(_resolve_target_repo_for_team 0 t21-j 2>/dev/null)
+    if [ "$t21j_out" != "${t21j_dir}/missing-sub" ] || [ -n "$t21j_err" ]; then
+      t21_ok=false
+      _err "[selftest] Test 21j ($t21j_mode): existing contained subpath should be used silently — got '$t21j_out' / stderr '$t21j_err'"
+    fi
+  done
 
   MANIFEST="$_saved_manifest_21"
   TEAM_PATHS_JSON="$_saved_team_paths_json_21"

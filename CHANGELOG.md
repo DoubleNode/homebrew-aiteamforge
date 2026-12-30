@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1849: kb-sync-personas dev mode resolves registered teams via team-paths.json (XACA-1849)
+- Tap files updated in this publish: `share/scripts/kb-sync-personas`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2017: Ship the ccc CC_SESSION_NAME restore in the tap cc-aliases (XACA-2017, part 2)
 - Tap files updated in this publish: `share/templates/aliases/cc-aliases.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1591: Headless *-startup.sh; *-connect.sh owns all windows and gains local mode (XACA-1591)
