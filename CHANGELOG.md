@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2027: Keep a main-pane floor when pinning the agent panel on phone-width windows (XACA-2027)
+- Tap files updated in this publish: `docs/TROUBLESHOOTING.md`,`share/scripts/agent-panel-display.sh` `share/scripts/iterm2_window_manager.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1849: kb-sync-personas dev mode resolves registered teams via team-paths.json (XACA-1849)
 - Tap files updated in this publish: `share/scripts/kb-sync-personas`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2017: Ship the ccc CC_SESSION_NAME restore in the tap cc-aliases (XACA-2017, part 2)

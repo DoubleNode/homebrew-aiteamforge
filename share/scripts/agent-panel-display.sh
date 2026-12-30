@@ -375,6 +375,35 @@ panel_target_from_resize_output() {
     echo $(( 10#$value ))
 }
 
+# XACA-2027: print the last pin result resize-pane reported ("pin_result=X"
+# line; X is ok, pinned, too-narrow, unconverged or unpinned), else nothing.
+panel_pin_result_from_resize_output() {
+    local line value=""
+    while IFS= read -r line; do
+        [[ "$line" =~ ^pin_result=([a-z-]+)$ ]] || continue
+        value="${line#pin_result=}"
+    done <<< "$1"
+    [[ -n "$value" ]] && echo "$value"
+    return 0
+}
+
+# XACA-2027 (from XACA-1988-016): succeed (0) while the watchdog should NOT
+# retry a pin. After a result other than ok/pinned (a phone-width window that
+# is too narrow, a layout that will not converge, a python that failed) the
+# watchdog remembers the panel width it failed at. Retrying at the same width
+# can only fail the same way and would spawn a python every 30s forever, so
+# it waits until the width changes (the window was resized) or
+# PANEL_PIN_RETRY_SECS (default 600) pass, in case something else changed.
+# Usage: panel_pin_backed_off <current_cols> <backoff_cols> <backoff_since> <now>
+# Portable bash/zsh (the tests run it under bash).
+panel_pin_backed_off() {
+    local current="$1" backoff_cols="$2" since="$3" now="$4"
+    local retry="${PANEL_PIN_RETRY_SECS:-600}"
+    [[ -n "$backoff_cols" && "$current" == "$backoff_cols" ]] || return 1
+    [[ "$since" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ && "$retry" =~ ^[0-9]+$ ]] || return 1
+    (( now - since < retry ))
+}
+
 # Word-wrap text at word boundaries to fit within pane width.
 # Usage: word_wrap "long text here" [max_width]
 # Outputs wrapped lines, one per echo. Caller applies color codes per line.
@@ -2113,6 +2142,9 @@ TARGET_COLS=$(resolve_panel_target_cols)
 # Stagger the first width check by session-unique offset (0-30s)
 # so panels don't all fire at once after a bulk restart.
 LAST_WIDTH_CHECK=$(( $(date +%s) + (STAGGER_HASH % 30) ))
+# Watchdog backoff state (XACA-2027, panel_pin_backed_off).
+PIN_BACKOFF_COLS=""
+PIN_BACKOFF_SINCE=0
 WINDOW_MGR="$HOME/dev-team/iterm2_window_manager.py"
 render_panel
 
@@ -2282,7 +2314,8 @@ while true; do
     if (( now - LAST_WIDTH_CHECK >= 30 )); then
         LAST_WIDTH_CHECK=$now
         local current_cols=$(tput cols 2>/dev/null)
-        if panel_width_needs_pin "$current_cols" "$TARGET_COLS"; then
+        if panel_width_needs_pin "$current_cols" "$TARGET_COLS" &&
+                ! panel_pin_backed_off "$current_cols" "$PIN_BACKOFF_COLS" "$PIN_BACKOFF_SINCE" "$now"; then
             local lockfile="/tmp/lcars-resize-lock"
             if [[ -f "$lockfile" ]]; then
                 local lock_age=$(( now - $(stat -f %m "$lockfile" 2>/dev/null || echo 0) ))
@@ -2300,6 +2333,11 @@ while true; do
             resize_out=$(python3 "$WINDOW_MGR" -a resize-pane 2>/dev/null)
             adopted=$(panel_target_from_resize_output "$resize_out")
             [[ -n "$adopted" ]] && TARGET_COLS=$adopted
+            # XACA-2027: back off at this width unless the pin took.
+            case "$(panel_pin_result_from_resize_output "$resize_out")" in
+                ok|pinned) PIN_BACKOFF_COLS="" ;;
+                *) PIN_BACKOFF_COLS=$current_cols; PIN_BACKOFF_SINCE=$now ;;
+            esac
         fi
     fi
 done

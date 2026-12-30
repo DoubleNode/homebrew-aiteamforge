@@ -46,6 +46,17 @@ WATCH_LOG_PATH = "/tmp/lcars-watch-panels.log"
 # resize-pane prints this + the width it pinned to; agent-panel-display.sh's
 # watchdog adopts it (panel_target_from_resize_output).
 TARGET_COLS_REPORT = "target_cols="
+# resize-pane also prints this + the pin_agent_panel result ("ok", "pinned",
+# "too-narrow", "unconverged", or "unpinned" for a non-2-pane tab). The
+# watchdog backs off after anything but ok/pinned (XACA-2027).
+PIN_RESULT_REPORT = "pin_result="
+# XACA-2027: the main pane must keep at least this many columns (or the
+# panel's own width, if wider) for a pin to go ahead. On a phone-width window
+# (~45 cols) pinning a 30-col panel would leave the main pane ~15 cols; below
+# the floor pin_agent_panel returns "too-narrow" and iTerm2's proportional
+# split (main ~87%) stays. Deliberately higher than GEOMETRY_MIN, which only
+# validates configured widths.
+PIN_MAIN_MIN_COLS = 60
 
 WindowGeometry = collections.namedtuple("WindowGeometry", ["main_cols", "panel_cols", "rows"])
 
@@ -744,6 +755,15 @@ def split_panes(tab):
     return s1, s0
 
 
+def pin_main_floor(target_cols):
+    """Fewest main-pane columns a pin may leave: max(PIN_MAIN_MIN_COLS, target).
+
+    XACA-2027. The main pane is where the work happens, so it never ends up
+    narrower than the panel, and never below PIN_MAIN_MIN_COLS.
+    """
+    return max(PIN_MAIN_MIN_COLS, target_cols)
+
+
 async def pin_agent_panel(app, window, tab, agent, main, target_cols, min_rows,
                           max_attempts=2):
     """Hold the agent panel at exactly target_cols; the main pane takes the rest.
@@ -768,8 +788,10 @@ async def pin_agent_panel(app, window, tab, agent, main, target_cols, min_rows,
       * heights go through _stable_height (no grid->preferred round trip);
       * at most max_attempts passes, each recomputed from fresh grid sizes.
 
-    Returns "ok" (already at target), "pinned", "too-narrow" (the window
-    cannot fit the panel plus a GEOMETRY_MIN-col main pane), or "unconverged".
+    Returns "ok" (already at target), "pinned", "too-narrow" (pinning would
+    leave the main pane below pin_main_floor(target_cols), so the layout is
+    left as iTerm2 split it: a phone-width window keeps its proportional
+    split, XACA-2027), or "unconverged".
     """
     if agent.grid_size.width == target_cols:
         return "ok"
@@ -779,7 +801,7 @@ async def pin_agent_panel(app, window, tab, agent, main, target_cols, min_rows,
         if agent_w == target_cols:
             return "pinned"
         main_target = main_w + agent_w - target_cols
-        if main_target < GEOMETRY_MIN:
+        if main_target < pin_main_floor(target_cols):
             return "too-narrow"
         agent.preferred_size = iterm2.util.Size(target_cols, _stable_height(agent, min_rows))
         main.preferred_size = iterm2.util.Size(main_target, _stable_height(main, min_rows))
@@ -834,6 +856,7 @@ async def resize_pane_by_env(connection, target_cols=None, min_rows=None):
                     print(f"{TARGET_COLS_REPORT}{target_cols}")
                     current_width = session.grid_size.width
                     if current_width == target_cols:
+                        print(f"{PIN_RESULT_REPORT}ok")
                         return True  # already correct
 
                     others = [s for s in tab.sessions if s is not session]
@@ -841,6 +864,7 @@ async def resize_pane_by_env(connection, target_cols=None, min_rows=None):
                         result = await pin_agent_panel(
                             app, window, tab, session, others[0],
                             target_cols, min_rows)
+                        print(f"{PIN_RESULT_REPORT}{result}")
                         print(f"Pinned pane {session.session_id}: "
                               f"{current_width} -> {session.grid_size.width} "
                               f"cols (target {target_cols}, {result})")
@@ -853,6 +877,7 @@ async def resize_pane_by_env(connection, target_cols=None, min_rows=None):
                     saved_frame = await window.async_get_frame()
                     await tab.async_update_layout()
                     await window.async_set_frame(saved_frame)
+                    print(f"{PIN_RESULT_REPORT}unpinned")
                     print(f"Resized pane {session.session_id}: "
                           f"{current_width} -> {target_cols} cols "
                           f"({len(tab.sessions)}-pane tab, not pinned)")
@@ -1009,6 +1034,43 @@ def _open_watch_lock(path):
     return os.fdopen(fd, "r+")
 
 
+def _script_mtime(path=None):
+    """mtime_ns of this script (or path); None when it cannot be read."""
+    try:
+        return os.stat(path or os.path.abspath(__file__)).st_mtime_ns
+    except OSError:
+        return None
+
+
+def watcher_code_changed(started_mtime, path=None):
+    """True when the script changed on disk since the watcher started.
+
+    XACA-2027 (from XACA-1988-020): the singleton lock kept a watch-panels
+    daemon running the old code after a tap upgrade, for as long as iTerm2
+    stayed up. An unreadable file (mid-upgrade, or removed) is NOT a change:
+    the watcher keeps running rather than exec'ing into nothing.
+    """
+    current = _script_mtime(path)
+    return started_mtime is not None and current is not None and current != started_mtime
+
+
+def _restart_watcher(lock):
+    """Replace this process with a fresh watch-panels on the new code.
+
+    The lock is closed first so the new image can take it (Python fds are
+    not inherited across exec anyway, PEP 446). argv is rebuilt from this
+    process's own flags, so --target-cols/--min-rows survive the restart.
+    """
+    print("watch-panels: script changed on disk, restarting on the new code",
+          flush=True)
+    try:
+        lock.close()
+    except Exception:
+        pass
+    os.execv(sys.executable,
+             [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+
+
 def _acquire_watch_lock(path=WATCH_LOCK_PATH):
     """Take the watch-panels singleton lock; return the open file or None."""
     import fcntl
@@ -1024,7 +1086,8 @@ def _acquire_watch_lock(path=WATCH_LOCK_PATH):
         return None
     fh.seek(0)
     fh.truncate()
-    fh.write(f"{os.getpid()}\n")
+    # pid, then the code mtime it runs (XACA-2027: shows a stale daemon).
+    fh.write(f"{os.getpid()}\n{_script_mtime()}\n")
     fh.flush()
     return fh
 
@@ -1087,7 +1150,8 @@ async def watch_agent_panels(connection, target_cols=None, min_rows=None,
     Our own pins change `columns` too; the pass after them finds every panel
     at target and does nothing, so the loop settles. Singleton via flock on
     WATCH_LOCK_PATH; returns False if another watcher holds it. Exits when
-    iTerm2 closes the API connection.
+    iTerm2 closes the API connection. Re-execs itself when this script
+    changes on disk (a tap upgrade, XACA-2027), checked after every pass.
     """
     g = resolve_window_geometry()
     if target_cols is None:
@@ -1098,6 +1162,7 @@ async def watch_agent_panels(connection, target_cols=None, min_rows=None,
     if lock is None:
         print("watch-panels: already running")
         return False
+    code_mtime = _script_mtime()
     app = await iterm2.async_get_app(connection)
     stuck = {}
     print(f"watch-panels: pid {os.getpid()} holding panels at {target_cols} cols",
@@ -1106,6 +1171,8 @@ async def watch_agent_panels(connection, target_cols=None, min_rows=None,
             connection, iterm2.VariableScopes.SESSION, "columns", "all") as mon:
         while True:
             await pin_marked_agent_panels(app, target_cols, min_rows, stuck)
+            if watcher_code_changed(code_mtime):
+                _restart_watcher(lock)
             try:
                 await asyncio.wait_for(mon.async_get(), timeout=sweep_interval)
                 got_event = True

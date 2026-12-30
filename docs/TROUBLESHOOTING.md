@@ -530,7 +530,9 @@ A remote-desktop client resizes each iTerm2 window to fit the device screen, and
 
 - `split-agent-panel` (run by every team startup/connect) starts one `watch-panels` process per machine. It logs to `/tmp/lcars-watch-panels.log` and holds `/tmp/lcars-watch-panels.lock` (mode 600, never opened through a symlink), so a second copy exits at once.
 - It only touches panes made by `split-agent-panel` (or using the **Agent Panel** profile); your own split panes are left alone. To snap every 2-pane tab at once, run `python3 ~/aiteamforge/iterm2_window_manager.py -a reset-panels`.
-- If a window is too narrow for the panel plus a 10-column main pane (a phone in portrait), the panel is left as iTerm2 sized it until the window grows again.
+- The panel is only pinned when the main pane keeps at least **60 columns** (or the panel's own width, if that is wider). A narrower window, such as a phone in portrait (about 45 columns), keeps iTerm2's proportional split, where the main pane gets most of the width, until the window grows again. Turning the phone to landscape pins the panel again.
+- When a pin cannot work (window too narrow, or the layout will not settle), the panel's 30-second check stops retrying at that width. It tries again when the width changes, or after 10 minutes (`PANEL_PIN_RETRY_SECS`).
+- After an upgrade, a running `watch-panels` notices that `iterm2_window_manager.py` changed on disk and restarts itself on the new code (after its next pass, within about 30 seconds). `/tmp/lcars-watch-panels.lock` holds its pid and the code mtime it runs.
 - To turn the watcher off, set `export ITERM2_TEAM_PANEL_WATCH=0` before startup/connect and stop the running one (`pkill -f 'iterm2_window_manager.py --action watch-panels'`). The 30-second check in the panel still runs.
 
 ---
