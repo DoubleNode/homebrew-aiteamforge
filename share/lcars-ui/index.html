@@ -38,7 +38,7 @@
     <link rel="stylesheet" href="css/lcars-fleet.css">
     <link rel="stylesheet" href="css/lcars-fleet-theme.css">
     <!-- KanBan-specific overrides (Division/Org color coordination) -->
-    <link rel="stylesheet" href="css/lcars.css?v=32.70">
+    <link rel="stylesheet" href="css/lcars.css?v=32.72">
     <!-- Activity Timeline Panel -->
     <link rel="stylesheet" href="css/lcars-activity.css">
     <!-- Claude Usage Indicator widget (XACA-0243-004/005) -->
@@ -1038,6 +1038,43 @@
                         <div class="team-config-row board-settings-error-row" id="release-leads-error-row" style="display:none;">
                             <div class="team-config-row-left">
                                 <span class="team-config-hint board-settings-error-text" id="release-leads-error-text" role="alert" aria-live="assertive"></span>
+                            </div>
+                        </div>
+
+                        <!-- XACA-1869: Terminals — per-terminal worker roles and coordinatorOnly.
+                             Reads GET /api/terminal-routing, saves each click via
+                             POST /api/terminal-routing/<name> (XACA-1868; kb-terminals owns the rules).
+                             Rows are built by loadTerminalRouting() in lcars.js. Fail-closed: a load
+                             problem shows no rows. CLI equivalent: kb-terminals set <name> --roles ... -->
+                        <div class="team-config-section-divider"></div>
+                        <div class="team-config-row team-config-row-header" id="terminal-routing-header">
+                            <div class="team-config-row-left">
+                                <label class="team-config-label" id="terminal-routing-heading">Terminals</label>
+                                <span class="team-config-hint">
+                                    Worker roles and the coordinator for each terminal of team
+                                    <strong id="terminal-routing-team-label">--</strong>. Release orchestration
+                                    sends each ticket to a terminal with a matching role. A COORDINATOR terminal
+                                    runs the release and takes no worker roles. Each click saves.
+                                    Also: <code>kb-terminals set &lt;name&gt; --roles code,test</code>.
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="terminal-routing-banner" id="terminal-routing-banner" role="alert" style="display:none;">
+                            <span class="terminal-routing-banner-title">ROUTING WARNING</span>
+                            <ul class="terminal-routing-banner-list" id="terminal-routing-banner-list"></ul>
+                        </div>
+
+                        <div class="terminal-routing-list" id="terminal-routing-list" role="list" aria-labelledby="terminal-routing-heading"></div>
+                        <div class="team-config-row" id="terminal-routing-empty" style="display:none;">
+                            <div class="team-config-row-left">
+                                <span class="team-config-hint">No terminals are registered on this team's board. See <code>kb-terminals list</code>.</span>
+                            </div>
+                        </div>
+
+                        <div class="team-config-row board-settings-error-row" id="terminal-routing-error-row" style="display:none;">
+                            <div class="team-config-row-left">
+                                <span class="team-config-hint board-settings-error-text" id="terminal-routing-error-text" role="alert" aria-live="assertive"></span>
                             </div>
                         </div>
 
@@ -2839,7 +2876,7 @@
     <script src="js/vendor/jspdf.umd.min.js?v=1"></script>
 <!-- XACA-0292-005: Reusable filter-bar component — must load before lcars.js -->
 <script src="js/lcars-filter-bar.js?v=1.3"></script>
-<script src="js/lcars.js?v=4.46"></script>
+<script src="js/lcars.js?v=4.48"></script>
 <!-- XACA-0293-001: CR cycle-time compute module — must load before lcars-cr-tab.js (no DOM/network deps) -->
 <script src="js/lcars-cr-metrics.js"></script>
 <!-- XACA-0293-013: Shared poll bus — single 5s interval for all tile modules; must load after lcars-cr-metrics.js and before tile scripts -->

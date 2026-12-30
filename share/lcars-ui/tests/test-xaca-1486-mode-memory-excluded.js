@@ -132,7 +132,8 @@ function makeRouter(opts) {
     ['stopCarousel', 'stopExportPolling', 'stopImportPolling', 'stopRAGEnginesHealthPolling',
      'renderHomeAnalytics', 'initCarousel', 'loadBackupStatus', 'loadBackupFiles', 'loadReleases',
      'loadEpics', 'loadIntegrations', 'loadRAGEngines', 'initExportImportPanel', 'loadTodos',
-     'loadTeamConfig', 'loadBoardSettings', 'loadReleaseGateEnforcement', 'loadReleaseLeads']
+     'loadTeamConfig', 'loadBoardSettings', 'loadReleaseGateEnforcement', 'loadReleaseLeads',
+     'loadTerminalRouting']
         .forEach(function (n) { sandbox[n] = function () {}; });
     vm.createContext(sandbox);
     var code =

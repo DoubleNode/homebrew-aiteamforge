@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1869: LCARS SETTINGS Terminals panel for per-terminal roles and coordinator (XACA-1869)
+- Tap files updated in this publish: `share/lcars-ui/css/lcars.css`,`share/lcars-ui/index.html` `share/lcars-ui/js/lcars.js`,`share/lcars-ui/tests/test-xaca-1486-mode-memory-excluded.js` `share/lcars-ui/tests/test-xaca-1869-terminal-routing-render.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1868: LCARS terminal-routing read/write API via kb-terminals (XACA-1868)
 - Tap files updated in this publish: `docs/LOCKSTEP-CHECK.md`,`share/kanban-hooks/terminal_roles.py` `share/lcars-ui/server.py`,`share/scripts/kb-tap-release` `share/templates/kanban/kanban-helpers.template.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2178: Let kb-tap-release push tap workflow edits (XACA-2178)

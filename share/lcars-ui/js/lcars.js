@@ -92,6 +92,7 @@ const TEAM_SCOPED_PREFIXES = [
     '/api/board-settings',   // XACA-1083-005: per-team requireEpicOnStart/requireReleaseOnStart
     '/api/release-gate-enforcement', // XACA-1482-003: per-team releaseConfig.gateEnforcement
     '/api/release-leads',    // XACA-1485-003: per-team releaseConfig.leads roster
+    '/api/terminal-routing', // XACA-1869: per-team terminal roles / coordinatorOnly (XACA-1868 routes)
     '/api/notify-config',    // XACA-1406: per-team notify routing (also covers /connections and /test)
 ];
 
@@ -10842,6 +10843,7 @@ function switchSection(sectionName, skipAnimation = false) {
         loadBoardSettings(); // XACA-1083-005
         loadReleaseGateEnforcement(); // XACA-1482-003
         loadReleaseLeads(); // XACA-1485-003
+        loadTerminalRouting(); // XACA-1869
     }
 
     // Render CR list when switching to change-req section (XACA-0292-007)
@@ -22650,6 +22652,486 @@ async function onReleaseLeadRemove(name) {
         return;
     }
     await _postReleaseLeads('remove', name, actor);
+}
+
+// =============================================================================
+// TERMINAL ROUTING — XACA-1869
+// SETTINGS > TEAM CONFIG > Terminals: per-terminal worker roles (code/test/docs/ui)
+// and the coordinatorOnly flag, via GET /api/terminal-routing?team=<t> and
+// POST /api/terminal-routing/<name> {team, roles?, coordinatorOnly?} (XACA-1868).
+//
+// - kb-terminals (behind the server) owns every rule; this UI only shapes requests
+//   and renders what the server returned. Every row re-renders from the server's
+//   `terminal` re-read, never from the request.
+// - COORDINATOR and the role chips are mutually exclusive: turning COORDINATOR on
+//   sends roles:[] with it, and while it is on every chip is disabled.
+// - A terminal with live lane windows is locked: its held roles cannot be removed
+//   and COORDINATOR cannot be turned on (the server answers 409 LANE_HELD). Adding a
+//   role is still allowed, as the server allows it.
+// - Fail-closed: a load problem empties the list and shows the reason. A refused
+//   save keeps the row as the server last reported it and shows the error inline.
+// - Names, developers and messages are data: textContent only, never innerHTML.
+// =============================================================================
+
+const TERMINAL_ROLE_KINDS = ['code', 'test', 'docs', 'ui'];   // = kb_terminal_valid_roles
+// Same wording as terminal_roles.WARNING_MESSAGES (the kb-doctor rows). Used only when
+// the server could not compute warnings itself (warningsAvailable !== true).
+const _TERMINAL_WARNING_MESSAGES = {
+    'no-dispatchable': 'no dispatchable terminal (no terminal has routing roles)',
+    'no-coordinator': 'no coordinator-capable terminal (none is coordinatorOnly or role-less)',
+};
+const _TERMINAL_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,31}$/;
+const _TERMINAL_AVATAR_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const _TERMINAL_COORDINATOR_CHIP_HINT = 'Coordinator terminals take no worker roles. Turn COORDINATOR off to assign roles.';
+
+// Last known-good GET body ({team, terminals, warnings, warningsAvailable}).
+let _lastGoodTerminalRouting = null;
+// name -> {row, controls: {code, test, docs, ui, coordinator}, status, error}
+let _terminalRowEls = {};
+// name -> true while that row's POST is in flight
+let _terminalRowPending = {};
+// Bumped by every load and every save, so a GET that resolves after a later save (or a
+// later GET) is dropped instead of overwriting newer rows (XACA-1869-018).
+let _terminalRoutingGeneration = 0;
+// The banner lines last written, so an unchanged warning is not re-announced (XACA-1869-016).
+let _terminalBannerRendered = null;
+
+function _trEl(id) { return document.getElementById(id); }
+
+function _terminalLaneCount(t) {
+    const n = t && t.lane_windows;
+    return (typeof n === 'number' && Number.isInteger(n) && n > 0) ? n : 0;
+}
+
+function _validTerminalRow(t) {
+    return !!t && typeof t === 'object' && typeof t.name === 'string' && _TERMINAL_NAME_RE.test(t.name) &&
+        Array.isArray(t.roles) && t.roles.every((r) => typeof r === 'string') &&
+        typeof t.coordinatorOnly === 'boolean';
+}
+
+function _validTerminalRoutingBody(data) {
+    return !!data && typeof data === 'object' && Array.isArray(data.terminals) &&
+        data.terminals.every(_validTerminalRow);
+}
+
+/**
+ * Pure: the rendered state of one terminal row. `pending` = its save is in flight.
+ * chips[kind] / coordinator = {pressed, disabled, title}.
+ */
+function _terminalRowModel(t, pending) {
+    const co = t.coordinatorOnly === true;
+    const roles = Array.isArray(t.roles) ? t.roles : [];
+    const lanes = _terminalLaneCount(t);
+    const laneTitle = lanes
+        ? `Terminal ${t.name} holds ${lanes} orchestrated lane window${lanes === 1 ? '' : 's'}. ` +
+          'Its current roles stay on and COORDINATOR cannot be turned on until the lane finishes. Adding a role is still allowed.'
+        : '';
+    const chips = {};
+    TERMINAL_ROLE_KINDS.forEach((kind) => {
+        const pressed = !co && roles.indexOf(kind) !== -1;
+        let title = '';
+        if (co) title = _TERMINAL_COORDINATOR_CHIP_HINT;
+        else if (lanes && pressed) title = laneTitle;
+        chips[kind] = { pressed: pressed, disabled: !!pending || co || (lanes > 0 && pressed), title: title };
+    });
+    const coordinator = {
+        pressed: co,
+        disabled: !!pending || (lanes > 0 && !co),
+        title: (lanes > 0 && !co) ? laneTitle
+            : (co ? 'This terminal only coordinates releases. Turn COORDINATOR off to give it worker roles.'
+                : 'Make this the coordinator terminal. Its worker roles are cleared.'),
+    };
+    const present = t.state === 'present';
+    return {
+        name: t.name,
+        developer: typeof t.developer === 'string' ? t.developer : '',
+        avatar: (typeof t.avatar === 'string' && _TERMINAL_AVATAR_RE.test(t.avatar)) ? t.avatar : '',
+        session: typeof t.session === 'string' ? t.session : '',
+        present: present,
+        stateLabel: present ? 'LIVE' : 'OFFLINE',
+        lanes: lanes,
+        laneTitle: laneTitle,
+        chips: chips,
+        coordinator: coordinator,
+    };
+}
+
+/**
+ * Pure: the POST body (minus team) for a click, or null when the click is not allowed.
+ * action = {kind: 'role', role} | {kind: 'coordinator'}.
+ */
+function _terminalNextBody(t, action) {
+    const model = _terminalRowModel(t, false);
+    if (!action) return null;
+    if (action.kind === 'coordinator') {
+        if (model.coordinator.disabled) return null;
+        return model.coordinator.pressed ? { coordinatorOnly: false } : { roles: [], coordinatorOnly: true };
+    }
+    if (action.kind === 'role') {
+        const chip = model.chips[action.role];
+        if (!chip || chip.disabled) return null;
+        const held = TERMINAL_ROLE_KINDS.filter((k) => model.chips[k].pressed);
+        const next = chip.pressed ? held.filter((k) => k !== action.role) : held.concat([action.role]);
+        return { roles: TERMINAL_ROLE_KINDS.filter((k) => next.indexOf(k) !== -1) };
+    }
+    return null;
+}
+
+/**
+ * Pure: the team banner lines ("WARN <team>: <message>", the kb-doctor row wording).
+ * Server warnings win; when the server could not compute them, mirror
+ * terminal_roles.team_warnings from the rows.
+ */
+function _terminalBannerLines(data) {
+    if (!data || typeof data !== 'object') return [];
+    const team = (typeof data.team === 'string' && data.team) ? data.team : (CONFIG.team || '');
+    let messages;
+    if (data.warningsAvailable === true && Array.isArray(data.warnings)) {
+        messages = data.warnings.map((w) => {
+            if (w && typeof w.message === 'string' && w.message) return w.message;
+            const code = w && typeof w.code === 'string' ? w.code : '';
+            return _TERMINAL_WARNING_MESSAGES[code] || code;
+        }).filter(Boolean);
+    } else {
+        const rows = Array.isArray(data.terminals) ? data.terminals : [];
+        const dispatchable = rows.some((t) => t && t.coordinatorOnly !== true && Array.isArray(t.roles) &&
+            t.roles.some((r) => TERMINAL_ROLE_KINDS.indexOf(r) !== -1));
+        const coordinator = rows.some((t) => t && (t.coordinatorOnly === true ||
+            !(Array.isArray(t.roles) && t.roles.length > 0)));
+        messages = [];
+        if (!dispatchable) messages.push(_TERMINAL_WARNING_MESSAGES['no-dispatchable']);
+        if (!coordinator) messages.push(_TERMINAL_WARNING_MESSAGES['no-coordinator']);
+    }
+    return messages.map((m) => `WARN ${team}: ${m}`);
+}
+
+function _terminalErrorText(result, status) {
+    const msg = (result && typeof result.error === 'string' && result.error) ? result.error : `HTTP ${status}`;
+    return (result && result.code === 'LANE_HELD') ? `Locked: ${msg}` : msg;
+}
+
+function _showTerminalRoutingError(message) {
+    const row = _trEl('terminal-routing-error-row');
+    const text = _trEl('terminal-routing-error-text');
+    if (text) text.textContent = message;
+    if (row) row.style.display = '';
+}
+
+function _hideTerminalRoutingError() {
+    const row = _trEl('terminal-routing-error-row');
+    const text = _trEl('terminal-routing-error-text');
+    if (text) text.textContent = '';
+    if (row) row.style.display = 'none';
+}
+
+function _renderTerminalBanner(lines) {
+    const banner = _trEl('terminal-routing-banner');
+    const list = _trEl('terminal-routing-banner-list');
+    const key = lines.join('\n');
+    if (key === _terminalBannerRendered) return; // unchanged: leave the alert region alone
+    _terminalBannerRendered = key;
+    if (list) {
+        list.textContent = '';
+        lines.forEach((line) => {
+            const li = document.createElement('li');
+            li.textContent = line;
+            list.appendChild(li);
+        });
+    }
+    if (banner) banner.style.display = lines.length ? '' : 'none';
+}
+
+/** Fetch the terminals of CONFIG.team and render. Safe to call repeatedly. */
+async function loadTerminalRouting() {
+    const list = _trEl('terminal-routing-list');
+    if (!list) return; // section not present in this build
+    const label = _trEl('terminal-routing-team-label');
+    if (label) label.textContent = CONFIG.team || '--';
+    const generation = ++_terminalRoutingGeneration;
+    try {
+        const response = await apiFetch(apiUrl('/api/terminal-routing'));
+        const data = await response.json().catch(() => null);
+        if (generation !== _terminalRoutingGeneration) return; // superseded by a later load or save
+        if (!response.ok) throw new Error(_terminalErrorText(data, response.status));
+        if (!_validTerminalRoutingBody(data)) throw new Error('the server returned an unrecognised terminal list');
+        _renderTerminalRouting(data);
+    } catch (err) {
+        if (generation !== _terminalRoutingGeneration) return;
+        console.error('[terminal-routing] Failed to load:', err);
+        _renderTerminalRoutingFailClosed(`Failed to load terminals: ${err.message}. Routing cannot be changed here until this loads.`);
+    }
+}
+
+function _renderTerminalRouting(data) {
+    _lastGoodTerminalRouting = data;
+    _terminalRowEls = {};
+    _terminalRowPending = {};
+    const list = _trEl('terminal-routing-list');
+    if (!list) return;
+    list.textContent = '';
+    data.terminals.forEach((t) => {
+        _terminalRowEls[t.name] = _buildTerminalRowShell(list);
+        _fillTerminalRow(t);
+    });
+    const empty = _trEl('terminal-routing-empty');
+    if (empty) empty.style.display = data.terminals.length ? 'none' : '';
+    _hideTerminalRoutingError();
+    _renderTerminalBanner(_terminalBannerLines(data));
+}
+
+function _renderTerminalRoutingFailClosed(message) {
+    _lastGoodTerminalRouting = null;
+    _terminalRowEls = {};
+    _terminalRowPending = {};
+    const list = _trEl('terminal-routing-list');
+    if (list) list.textContent = '';
+    const empty = _trEl('terminal-routing-empty');
+    if (empty) empty.style.display = 'none';
+    _renderTerminalBanner([]);
+    _showTerminalRoutingError(message);
+}
+
+function _terminalAvatarUrl(avatar) {
+    if (!avatar || !CONFIG.team) return 'images/default_avatar.svg';
+    return `images/${CONFIG.team}_${avatar}_avatar.png`;
+}
+
+function _terminalButton(cls, text, state, ariaLabel, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = cls + (state.pressed ? ' is-on' : '');
+    btn.textContent = text;
+    btn.setAttribute('aria-pressed', state.pressed ? 'true' : 'false');
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.disabled = state.disabled;
+    btn.title = state.title;
+    btn.onclick = state.disabled ? null : onClick;
+    return btn;
+}
+
+/**
+ * One row's fixed structure: ident and controls are refilled on every render; the
+ * status (role=status) and error (role=alert) live regions are created ONCE and persist,
+ * because a live region inserted already filled is often not announced (XACA-1869-015).
+ */
+function _buildTerminalRowShell(list) {
+    const row = document.createElement('div');
+    row.className = 'terminal-routing-row';
+    row.setAttribute('role', 'listitem');
+    const ident = document.createElement('div');
+    ident.className = 'terminal-routing-ident';
+    row.appendChild(ident);
+    const controls = document.createElement('div');
+    controls.className = 'terminal-routing-controls';
+    controls.setAttribute('role', 'group');
+    row.appendChild(controls);
+    const status = document.createElement('span');
+    status.className = 'team-config-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    row.appendChild(status);
+    const error = document.createElement('span');
+    error.className = 'terminal-routing-row-error';
+    error.setAttribute('role', 'alert');
+    error.style.display = 'none';
+    row.appendChild(error);
+    list.appendChild(row);
+    return { row: row, ident: ident, controlsEl: controls, controls: {}, status: status, error: error };
+}
+
+/** Short visible reason for a lock, for touch users who never see a tooltip (XACA-1869-017). */
+function _terminalRowNote(m) {
+    if (m.lanes) return 'Locked while a lane runs: held roles stay on and COORDINATOR is unavailable. You can still add a role.';
+    if (m.coordinator.pressed) return 'Coordinator: takes no worker roles. Turn COORDINATOR off to assign roles.';
+    return '';
+}
+
+/** Refill one row from a server row. The row, its status and its error elements persist. */
+function _fillTerminalRow(t) {
+    const slot = _terminalRowEls[t.name];
+    if (!slot) return;
+    const m = _terminalRowModel(t, !!_terminalRowPending[t.name]);
+    const row = slot.row;
+    row.className = 'terminal-routing-row' + (m.lanes ? ' is-lane-locked' : '') + (m.coordinator.pressed ? ' is-coordinator' : '');
+    slot.error.textContent = '';
+    slot.error.style.display = 'none';
+
+    const ident = slot.ident;
+    ident.textContent = '';
+    const img = document.createElement('img');
+    img.className = 'terminal-routing-avatar lcars-avatar';
+    img.src = _terminalAvatarUrl(m.avatar);
+    img.alt = '';
+    img.onerror = function () { this.onerror = null; this.src = 'images/default_avatar.svg'; };
+    ident.appendChild(img);
+    const names = document.createElement('div');
+    names.className = 'terminal-routing-names';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'terminal-routing-name';
+    nameEl.textContent = m.name;
+    names.appendChild(nameEl);
+    const devEl = document.createElement('span');
+    devEl.className = 'terminal-routing-dev';
+    devEl.textContent = m.developer || 'No developer assigned';
+    names.appendChild(devEl);
+    const meta = document.createElement('span');
+    meta.className = 'terminal-routing-meta';
+    const stateEl = document.createElement('span');
+    stateEl.className = 'terminal-routing-state ' + (m.present ? 'is-live' : 'is-offline');
+    stateEl.textContent = m.stateLabel;
+    stateEl.title = m.session ? `tmux session ${m.session}: ${m.present ? 'running' : 'not running'}` : '';
+    meta.appendChild(stateEl);
+    if (m.lanes) {
+        const lane = document.createElement('span');
+        lane.className = 'terminal-routing-lane';
+        lane.textContent = `LANE \u00d7${m.lanes}`;
+        lane.title = m.laneTitle;
+        lane.setAttribute('tabindex', '0');
+        lane.setAttribute('aria-label', m.laneTitle);
+        meta.appendChild(lane);
+    }
+    names.appendChild(meta);
+    const note = _terminalRowNote(m);
+    if (note) {
+        const noteEl = document.createElement('span');
+        noteEl.className = 'terminal-routing-note';
+        noteEl.textContent = note;
+        names.appendChild(noteEl);
+    }
+    ident.appendChild(names);
+
+    const controls = slot.controlsEl;
+    controls.textContent = '';
+    controls.setAttribute('aria-label', `Routing for terminal ${m.name}`);
+    slot.controls = {};
+    TERMINAL_ROLE_KINDS.forEach((kind) => {
+        const btn = _terminalButton('terminal-role-chip', kind.toUpperCase(), m.chips[kind],
+            `${kind} role for terminal ${m.name}`, () => onTerminalRoutingToggle(m.name, { kind: 'role', role: kind }));
+        slot.controls[kind] = btn;
+        controls.appendChild(btn);
+    });
+    const coord = _terminalButton('terminal-coord-toggle', 'COORDINATOR', m.coordinator,
+        `Coordinator only, terminal ${m.name}`, () => onTerminalRoutingToggle(m.name, { kind: 'coordinator' }));
+    slot.controls.coordinator = coord;
+    controls.appendChild(coord);
+}
+
+function _terminalRow(name) {
+    const rows = (_lastGoodTerminalRouting && _lastGoodTerminalRouting.terminals) || [];
+    return rows.find((t) => t.name === name) || null;
+}
+
+function _storeTerminalRow(t) {
+    if (!_lastGoodTerminalRouting) return;
+    _lastGoodTerminalRouting.terminals = _lastGoodTerminalRouting.terminals.map((r) => (r.name === t.name ? t : r));
+}
+
+function _showTerminalRowError(name, message, field) {
+    const slot = _terminalRowEls[name];
+    if (!slot || !slot.error) return;
+    slot.error.textContent = message;
+    slot.error.style.display = '';
+    const targets = field === 'coordinatorOnly' ? ['coordinator']
+        : (field === 'roles' ? TERMINAL_ROLE_KINDS : []);
+    targets.forEach((k) => { if (slot.controls[k]) slot.controls[k].setAttribute('aria-invalid', 'true'); });
+}
+
+function _flashTerminalRowStatus(name, text, cls) {
+    const slot = _terminalRowEls[name];
+    if (!slot || !slot.status) return;
+    const el = slot.status;
+    el.textContent = text;
+    el.className = 'team-config-status' + (cls ? ' ' + cls : '');
+    if (cls !== 'saved') return;
+    // Same transient pattern as saveBoardSettingsFlag: 2 s, only if nothing replaced it.
+    setTimeout(() => {
+        if (el.className === 'team-config-status saved') {
+            el.textContent = '';
+            el.className = 'team-config-status';
+        }
+    }, 2000);
+}
+
+function _focusTerminalControl(name, key) {
+    const slot = _terminalRowEls[name];
+    const btn = slot && slot.controls[key];
+    if (!btn) return;
+    // A control that just became disabled cannot hold focus; fall back to COORDINATOR, then any chip.
+    const order = [key, 'coordinator'].concat(TERMINAL_ROLE_KINDS);
+    for (const k of order) {
+        const b = slot.controls[k];
+        if (b && !b.disabled && typeof b.focus === 'function') { b.focus(); return; }
+    }
+}
+
+/** One click on a role chip or the COORDINATOR toggle: POST, then render from the response. */
+async function onTerminalRoutingToggle(name, action) {
+    const before = _terminalRow(name);
+    if (!before || _terminalRowPending[name]) return;
+    const body = _terminalNextBody(before, action);
+    if (!body) return;
+    const focusKey = action.kind === 'coordinator' ? 'coordinator' : action.role;
+
+    _terminalRowPending[name] = true;
+    _terminalRoutingGeneration++; // any GET already in flight is now stale
+    _fillTerminalRow(before);
+    _flashTerminalRowStatus(name, 'Saving...', 'saving');
+
+    let result = null;
+    let status = 0;
+    let shown = before;
+    try {
+        const response = await apiFetch(apiUrl('/api/terminal-routing/' + encodeURIComponent(name)), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ team: CONFIG.team }, body)),
+        });
+        status = response.status;
+        result = await response.json().catch(() => null);
+        if (!response.ok) {
+            const err = new Error(_terminalErrorText(result, status));
+            err.field = result && typeof result.field === 'string' ? result.field : null;
+            // 409 LANE_HELD carries the terminal as the server sees it now.
+            if (result && _validTerminalRow(result.terminal) && result.terminal.name === name) shown = result.terminal;
+            throw err;
+        }
+        if (!result || result.success !== true || !_validTerminalRow(result.terminal) || result.terminal.name !== name) {
+            throw new Error('the server did not confirm the saved routing; reloading');
+        }
+        shown = result.terminal;
+        _storeTerminalRow(shown);
+        delete _terminalRowPending[name];
+        _fillTerminalRow(shown);
+        const bannerSource = result.warningsAvailable === true
+            ? { team: CONFIG.team, warnings: result.warnings, warningsAvailable: true }
+            : _lastGoodTerminalRouting;
+        _renderTerminalBanner(_terminalBannerLines(bannerSource));
+        _flashTerminalRowStatus(name, result.changed === false ? 'No change needed' : 'Saved', 'saved');
+    } catch (err) {
+        console.error('[terminal-routing] Save failed:', err);
+        delete _terminalRowPending[name];
+        if (shown !== before) _storeTerminalRow(shown);
+        _fillTerminalRow(shown);
+        if (status === 0) {
+            // No HTTP answer (network error / lost response): the server may still have
+            // written, so do not claim "Unchanged" (XACA-1869-020).
+            _showTerminalRowError(name, `Not confirmed: ${err.message} The change may or may not have been saved. Reopen TEAM CONFIG to see the current routing.`, null);
+            _flashTerminalRowStatus(name, 'Unknown', 'error');
+            _focusTerminalControl(name, focusKey);
+            return;
+        }
+        _showTerminalRowError(name, `Not saved: ${err.message}`, err.field || null);
+        _flashTerminalRowStatus(name, 'Unchanged', 'error');
+        if (status === 200) {
+            // A 200 we cannot read: the write may have happened, so re-read the truth.
+            await loadTerminalRouting();
+            if (_lastGoodTerminalRouting) {
+                _showTerminalRoutingError(`The save on terminal ${name} was not confirmed by the server, so the list was reloaded. Check the row before changing it again.`);
+            }
+            return;
+        }
+    }
+    _focusTerminalControl(name, focusKey);
 }
 
 // =============================================================================
