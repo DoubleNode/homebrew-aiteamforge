@@ -157,53 +157,78 @@ _aiteamforge_org_cache_reset() {
 
 # _aiteamforge_org_yaml_scalar_awk <config_path> <section> <key>
 #   Reads one scalar from a top-level block mapping, with POSIX awk only.
-#   Handles plain and quoted values, comments, CRLF and a BOM. Returns 1 for
-#   YAML it does not implement (block/flow/anchored/tagged values, \x escapes),
-#   so the caller reports an error instead of using a misread value.
+#   Accepts only the shapes it knows: plain `key:` lines, one-line plain or
+#   quoted values, comments, CRLF, a BOM, a leading `---`. Everything else
+#   (quoted or spaced keys, values continued on another line, block, flow,
+#   anchored or tagged values, duplicate keys, bare booleans) returns 1, so the
+#   caller reports an error instead of using a misread value. It does not
+#   validate the parts of the file it skips.
 _aiteamforge_org_yaml_scalar_awk() {
     LC_ALL=C awk -v section="$2" -v key="$3" -v sq="'" '
         function unsupported() { rc = 1; exit }
-        NR == 1 { sub(/^\357\273\277/, "") }
-        { sub(/\r$/, "") }
-        /^[ \t]*(#|$)/ { next }
-        /^[^ \t]/ {
-            line = $0; sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
-            in_section = (line == section ":"); indent = 0
-            if (!in_section && index(line, section ":") == 1) unsupported()
-            next
-        }
-        in_section {
-            match($0, /^[ \t]+/)
-            if (!indent) indent = RLENGTH
-            if (RLENGTH != indent) next
-            line = substr($0, RLENGTH + 1)
-            if (index(line, key ":") != 1) next
-            line = substr(line, length(key) + 2)
-            if (line != "" && line !~ /^[ \t]/) next
-            sub(/^[ \t]+/, "", line)
-            q = substr(line, 1, 1)
+        # Sets `out` to the scalar in v. Refuses anything not closed on this line.
+        function scalar(v, strict,    q, i, c, d, rest) {
+            sub(/^[ \t]+/, "", v); out = ""
+            q = substr(v, 1, 1)
             if (q == "\"" || q == sq) {
-                out = ""; closed = 0
-                for (i = 2; i <= length(line); i++) {
-                    c = substr(line, i, 1); d = substr(line, i + 1, 1)
+                for (i = 2; i <= length(v); i++) {
+                    c = substr(v, i, 1); d = substr(v, i + 1, 1)
                     if (q == sq && c == sq && d == sq) { out = out sq; i++ }
-                    else if (c == q) { closed = 1; break }
+                    else if (c == q) break
                     else if (q == "\"" && c == "\\") {
-                        if (d != "\"" && d != "\\") unsupported()
+                        if (strict && d != "\"" && d != "\\") unsupported()
                         out = out d; i++
                     }
                     else out = out c
                 }
-                if (!closed) unsupported()
-                line = out
-            } else {
-                if (line ~ /^[|>&*!{\[]/) unsupported()
-                sub(/^#.*$/, "", line); sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
-                if (line == "null" || line == "~") line = ""
+                if (i > length(v)) unsupported()
+                rest = substr(v, i + 1)
+                if (rest !~ /^[ \t]*$/ && rest !~ /^[ \t]+#/) unsupported()
+                return
             }
-            print line; exit
+            sub(/^#.*$/, "", v); sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
+            if (v ~ /^[]}@`%,]/ || v ~ /^[-?:]([ \t]|$)/) unsupported()
+            if (!strict && q ~ /[[{|>&*!]/) {
+                if ((q == "[" && v !~ /\]$/) || (q == "{" && v !~ /\}$/)) unsupported()
+                return
+            }
+            if (v ~ /^[|>&*!{[]/ || v ~ /:([ \t]|$)/) unsupported()
+            if (!strict) return
+            if (tolower(v) ~ /^(true|false|yes|no|on|off)$/) unsupported()
+            if (v ~ /^(null|Null|NULL|~)$/) v = ""
+            out = v
         }
-        END { exit rc }
+        NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, "") }
+        /^[ \t]*(#|$)/ { next }
+        /^---([ \t]+#.*)?[ \t]*$/ && !top { next }
+        /^[^ \t]/ {
+            open_key = 0
+            if (/^-[ \t]/ && top && !in_section) next
+            if (!/^[A-Za-z0-9_.-]+:([ \t]|$)/) unsupported()
+            top = 1; indent = 0
+            in_section = (index($0, section ":") == 1)
+            rest = substr($0, index($0, ":") + 1)
+            if (in_section && (seen_section++ || rest !~ /^[ \t]*(#.*)?$/)) unsupported()
+            scalar(rest, 0)
+            next
+        }
+        !top { unsupported() }
+        in_section {
+            match($0, /^ +/)
+            if (RLENGTH < 1 || substr($0, RLENGTH + 1, 1) == "\t") unsupported()
+            if (!indent) indent = RLENGTH
+            if (RLENGTH < indent) unsupported()
+            if (RLENGTH > indent) { if (open_key) unsupported(); next }
+            line = substr($0, RLENGTH + 1)
+            if (line ~ /^-[ \t]/ && !open_key) next
+            if (line !~ /^[A-Za-z0-9_.-]+:([ \t]|$)/) unsupported()
+            open_key = (index(line, key ":") == 1)
+            if (open_key && found++) unsupported()
+            scalar(substr(line, index(line, ":") + 1), open_key)
+            if (open_key) value = out
+        }
+        END { if (rc) exit rc; if (found) print value }
     ' "$1" 2>/dev/null
 }
 
