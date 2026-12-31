@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-2204: Correct the public tap docs linked from the README (XACA-2204)
+- Tap files updated in this publish: `docs/ADDING_A_TEAM.md`,`docs/ARCHITECTURE.md` `docs/INSTALLATION.md`,`docs/MULTI_MACHINE.md` `docs/ORGANIZATION_CONFIG.md`,`docs/QUICK_START.md` `docs/SETUP_WIZARD.md`,`docs/TEAM_REFERENCE.md` (+2 more). Run `brew upgrade aiteamforge` to receive them.
 - XACA-1869: LCARS SETTINGS Terminals panel for per-terminal roles and coordinator (XACA-1869)
 - Tap files updated in this publish: `share/lcars-ui/css/lcars.css`,`share/lcars-ui/index.html` `share/lcars-ui/js/lcars.js`,`share/lcars-ui/tests/test-xaca-1486-mode-memory-excluded.js` `share/lcars-ui/tests/test-xaca-1869-terminal-routing-render.js`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1868: LCARS terminal-routing read/write API via kb-terminals (XACA-1868)

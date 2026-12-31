@@ -1,620 +1,345 @@
 # Installation Guide
 
-**Complete installation instructions for AITeamForge environment**
+How to install, check, and remove AITeamForge. For the short version, see the [Quick Start](QUICK_START.md).
 
 ---
 
 ## Table of Contents
 
 - [System Requirements](#system-requirements)
-- [Prerequisites](#prerequisites)
 - [Fresh Installation](#fresh-installation)
-- [Migration from Manual Installation](#migration-from-manual-installation)
+- [Cockpit Install (Remote Connect Only)](#cockpit-install-remote-connect-only)
+- [Moving from a Manual Installation](#moving-from-a-manual-installation)
 - [Verifying Installation](#verifying-installation)
 - [Post-Installation Configuration](#post-installation-configuration)
 - [Common Installation Issues](#common-installation-issues)
 - [Uninstalling](#uninstalling)
+- [Advanced Installation Options](#advanced-installation-options)
 
 ---
 
 ## System Requirements
 
-### Minimum Requirements
+- macOS Big Sur (11.0) or later
+- [Homebrew](https://brew.sh)
+- About 350 MB of disk space for the framework, plus its dependencies and your own data
+- Internet access
 
-- **Operating System:** macOS Big Sur (11.0) or later
-- **Architecture:** Intel (x86_64) or Apple Silicon (ARM64)
-- **Disk Space:** 2 GB free space (5 GB+ recommended for full installation)
-- **Memory:** 8 GB RAM minimum (16 GB+ recommended for running multiple teams)
-- **Network:** Internet connection for downloading dependencies
+### Tools
 
-### Recommended Setup
+| Tool | How it gets installed |
+|------|-----------------------|
+| gh, git, jq, Node.js, Python 3, tmux | Homebrew installs them with `aiteamforge` |
+| iTerm2, Claude Code | `aiteamforge setup` offers to install them |
+| Fira Code Nerd Font | `aiteamforge setup` installs it if it is missing |
+| Tailscale (remote access) | Optional; setup asks, default no |
 
-- **macOS:** Ventura (13.0) or later
-- **Memory:** 16 GB+ RAM
-- **Disk:** SSD with 10 GB+ free space
-- **Terminal:** iTerm2 (for full features)
-- **Network:** Fast internet connection (first-time setup downloads ~1 GB)
-
----
-
-## Prerequisites
-
-AITeamForge requires several tools to be installed. The setup wizard can install most of these automatically via Homebrew.
-
-### Required Tools
-
-| Tool | Purpose | Auto-Install | Version |
-|------|---------|--------------|---------|
-| **Homebrew** | Package manager | No (must install first) | Latest |
-| **Python 3** | Scripting runtime | Yes | 3.8+ |
-| **Node.js** | JavaScript runtime | Yes | 18.0+ |
-| **jq** | JSON processor | Yes | Latest |
-| **Git** | Version control | Yes | 2.0+ |
-| **GitHub CLI (gh)** | GitHub operations | Yes | Latest |
-
-### Optional Tools
-
-| Tool | Purpose | Auto-Install | When Needed |
-|------|---------|--------------|-------------|
-| **iTerm2** | Terminal emulator | Yes | For full terminal automation |
-| **Claude Code** | AI pair programmer | No (requires account) | For AI agent features |
-| **Tailscale** | VPN networking | No (requires account) | For multi-machine setup |
-| **ImageMagick** | Image processing | Yes | For avatar/image features |
-
-### Installing Homebrew (Required First)
-
-If you don't have Homebrew installed:
+**Claude Code** is needed to run agents (`cc`, `kb-run`, `kb-work` and the gate commands). Boards, the LCARS web page and `kb-backlog` work without it. Sign in with:
 
 ```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+claude auth login
 ```
 
-After installation, follow the on-screen instructions to add Homebrew to your PATH.
-
-**Verify Homebrew:**
-```bash
-brew --version
-# Should output: Homebrew X.X.X
-```
-
-### Installing Claude Code (Optional but Recommended)
-
-Claude Code requires an Anthropic account:
-
-1. **Sign up** at [claude.ai](https://claude.ai)
-2. **Install Claude Code:**
-   ```bash
-   npm install -g @anthropic-ai/claude-code
-   ```
-3. **Authenticate:**
-   ```bash
-   claude auth login
-   ```
-
-### Installing Tailscale (For Multi-Machine Only)
-
-If you plan to use Fleet Monitor across multiple machines:
-
-1. **Create account** at [tailscale.com](https://tailscale.com)
-2. **Install Tailscale:**
-   ```bash
-   brew install --cask tailscale
-   ```
-3. **Sign in and enable Funnel** (in Tailscale admin console)
+**iTerm2** is needed for the `<team>-connect.sh` scripts, which open the team's tabs. Without it, attach to a session with `tmux -L <team> attach -t <team>-<terminal>`; the startup script prints the session names.
 
 ---
 
 ## Fresh Installation
 
-### Step 1: Add Homebrew Tap
+### Step 1: Add the Homebrew tap
 
 ```bash
-brew tap your-org/aiteamforge
+brew tap DoubleNode/aiteamforge
 ```
 
-This adds the AITeamForge formula repository to Homebrew.
-
-### Step 1b: Trust the Tap
+### Step 2: Trust the tap
 
 ```bash
-brew trust --tap your-org/aiteamforge
+brew trust --tap DoubleNode/aiteamforge
 ```
 
-Recent Homebrew versions refuse to load formulae from third-party taps when
-`HOMEBREW_REQUIRE_TAP_TRUST` is set (`Error: Refusing to load formula … from
-untrusted tap`). Trusting the tap is idempotent and required for both the initial
-install and every future `brew upgrade` / auto-upgrade. `aiteamforge setup` and
-the auto-upgrade LaunchAgent also run this automatically, but a fresh
-`brew install` on a gated box needs it first. If upgrades ever appear to do
-nothing, run `aiteamforge doctor` — the **tap-trust** check surfaces this loudly.
+Recent Homebrew versions refuse to load formulae from third-party taps when `HOMEBREW_REQUIRE_TAP_TRUST` is set (`Error: Refusing to load formula … from untrusted tap`). Trusting the tap is safe to repeat, and is needed both for the first install and for later `brew upgrade` and automatic upgrade runs. `aiteamforge setup` and the automatic upgrade job also trust the tap, but on a Mac that enforces trust, the first `brew install` needs it beforehand. If upgrades appear to do nothing, run `aiteamforge doctor`; its `tap-trust` check reports this.
 
-### Step 2: Install AITeamForge
+### Step 3: Install AITeamForge
 
 ```bash
 brew install aiteamforge
 ```
 
-**What this does:**
-- Downloads the aiteamforge framework
-- Installs required dependencies (Python, Node, jq, gh, Git)
-- Places executables in `/opt/homebrew/bin/` (or `/usr/local/bin/` on Intel)
-- Installs framework files to `/opt/homebrew/opt/aiteamforge/libexec/`
+This installs the framework under `$(brew --prefix aiteamforge)/libexec/` and puts the `aiteamforge` command on your PATH.
 
-**Installation takes 2-5 minutes** depending on how many dependencies need installing.
-
-### Step 3: Run Setup Wizard
+### Step 4: Run the setup wizard
 
 ```bash
 aiteamforge setup
 ```
 
-The interactive wizard will:
+The wizard checks tools, asks where to install (default `~/aiteamforge`), which teams and features you want, and then installs them. **Type the full word `yes`** at yes/no prompts, or press Enter where the prompt shows `[yes]`; `y` is not accepted. See [Setup Wizard](SETUP_WIZARD.md) for every question.
 
-#### 3.1 Welcome & Prerequisites Check
-- Displays LCARS-styled welcome banner
-- Checks for required tools (Python, Node, jq, gh, Git)
-- Checks for optional tools (iTerm2, Claude Code, Tailscale)
-- Reports missing dependencies with install instructions
-- Offers to install missing tools automatically
-
-#### 3.2 Machine Identity
-- Prompts for machine name (e.g., "macbook-pro-office", "mac-mini-home")
-- Prompts for user display name (e.g., "John Doe")
-- Used for Fleet Monitor identification and logging
-
-#### 3.3 Team Selection
-- Displays available teams grouped by category:
-  - **Platform Development:** iOS, Android, Firebase
-  - **Infrastructure:** Academy, DNS Framework
-  - **Project-Based:** Freelance
-  - **Coordination:** Your org's coordination team (e.g., `mainevent`)
-  - **Strategic:** Command, Legal, Medical
-- Select teams using comma or space-separated list (e.g., "ios, firebase")
-- Recommended teams are highlighted
-
-**Tip:** Start with just the teams you need. You can add more later.
-
-#### 3.4 Feature Selection
-- **LCARS Kanban System** - Visual task management (recommended: yes)
-- **Fleet Monitor** - Multi-machine coordination (recommended: no unless multi-machine)
-- **Shell Environment** - Terminal shortcuts and helpers (recommended: yes)
-- **Claude Code Configuration** - AI agent setup (recommended: yes if Claude installed)
-- **iTerm2 Integration** - Terminal automation (recommended: no, optional)
-
-#### 3.5 Configuration Generation
-- Creates `~/.aiteamforge/config.json` with your selections
-- Records machine identity, teams, features, paths, timestamp
-- This config drives all subsequent installation steps
-
-#### 3.6 Installation Orchestration
-The wizard runs these installers in order:
-1. **Team Setup** - Creates team directories, scripts, kanban boards
-2. **Shell Environment** - Installs shell helpers and aliases
-3. **Claude Code Config** - Sets up agent personas and configurations
-4. **LCARS Kanban** - Installs kanban web UI and services
-5. **Fleet Monitor** - Sets up multi-machine coordination (if selected)
-
-**Each installer shows progress with LCARS-style status indicators.**
-
-#### 3.7 Summary & Next Steps
-- Shows what was installed successfully
-- Reports any warnings or errors
-- Displays manual steps (if any)
-- Shows quick-start commands
-
-### Step 4: Restart Terminal
+To see the choices and the summary without installing:
 
 ```bash
-# Close and reopen terminal, or:
-source ~/.zshrc
+aiteamforge setup --dry-run
 ```
 
-This loads the new shell environment with aiteamforge aliases and helpers.
-
-### Step 5: Verify Installation
+### Step 5: Reload your shell and check
 
 ```bash
+source ~/.zshrc      # or open a new terminal window
 aiteamforge doctor
 ```
 
-Runs comprehensive health checks and reports issues.
+### Step 6: Start services and a team
+
+```bash
+aiteamforge start                  # services only; opens no windows
+~/aiteamforge/academy-startup.sh   # creates the team's tmux sessions and LCARS server
+~/aiteamforge/academy-connect.sh   # opens the iTerm2 tabs
+```
+
+Replace `academy` with a team you installed. Project-based teams take extra arguments; run a script with `-h` to see them.
+
+In a team tab, `cc` starts Claude Code. **It runs with permission prompts bypassed** (`--permission-mode bypassPermissions`).
 
 ---
 
-## Migration from Manual Installation
+## Cockpit Install (Remote Connect Only)
 
-If you have an existing manual aiteamforge installation in `~/aiteamforge/`:
+A cockpit install is for a laptop or second Mac that connects to teams running on another machine, without hosting them.
 
-### Option 1: Fresh Install (Recommended)
+```bash
+aiteamforge setup --cockpit-only     # --connect-only is an alias
+```
 
-1. **Backup existing installation:**
-   ```bash
-   mv ~/aiteamforge ~/aiteamforge-backup-$(date +%Y%m%d)
-   ```
+The wizard skips team and feature selection and installs connect scripts for every team.
 
-2. **Install via Homebrew:**
-   ```bash
-   brew tap your-org/aiteamforge
-   brew install aiteamforge
-   aiteamforge setup
-   ```
+**Installed:** `<team>-connect.sh` scripts, the Python environment with the `iterm2` package, the iTerm2 window manager, the LCARS iTerm2 profile and its profile-browser plugin.
 
-3. **Migrate data:**
-   ```bash
-   # Copy kanban boards
-   cp ~/aiteamforge-backup-*/kanban/*.json ~/aiteamforge/kanban/
+**Not installed:** team directories, kanban boards and `kb-*` helpers, the LCARS web server, personas, and shell aliases.
 
-   # Copy team-specific configs (if customized)
-   # Review and merge manually
-   ```
+**Exception:** the Space Dock team (`spacedock`, for recovering and maintaining this Mac) is mandatory and still gets a full local install, including its board and LCARS server.
 
-### Option 2: In-Place Upgrade (Advanced)
+Then connect to a team that is already started on the other machine. `<host>` is its Tailscale name or another name you can reach over SSH:
 
-**Warning:** This approach is experimental and may require manual fixes.
+```bash
+~/aiteamforge/academy-connect.sh <host>
+```
 
-1. **Install framework without setup:**
-   ```bash
-   brew tap your-org/aiteamforge
-   brew install aiteamforge
-   ```
+For project-based teams the host comes first, then the client and project arguments.
 
-2. **Create compatibility marker:**
-   ```bash
-   echo '{"version":"1.0.0","migrated":true}' > ~/.aiteamforge/config.json
-   ```
+A cockpit install is recorded in `~/aiteamforge/.install-profile`, so `aiteamforge doctor` does not report the missing boards, servers and team directories as errors.
 
-3. **Update scripts to use framework:**
-   - Replace script paths with `$(brew --prefix)/opt/aiteamforge/libexec/`
-   - Update sourced files in `.zshrc`
+To change to a full install, run `aiteamforge setup` without `--cockpit-only` and choose `R` (Reconfigure).
 
-4. **Verify:**
-   ```bash
-   aiteamforge doctor
-   ```
+---
 
-**Recommendation:** Use Option 1 (fresh install) unless you have extensive customizations.
+## Moving from a Manual Installation
+
+If `~/aiteamforge/` already holds an installation you built by hand, move it aside and install fresh. There is no migration command.
+
+```bash
+mv ~/aiteamforge ~/aiteamforge-old
+brew tap DoubleNode/aiteamforge
+brew trust --tap DoubleNode/aiteamforge
+brew install aiteamforge
+aiteamforge setup
+```
+
+Then copy each old board file into the `kanban/` folder of that team's working directory (for example `~/academy/kanban/`), and merge any settings you had customized by hand.
 
 ---
 
 ## Verifying Installation
 
-### Quick Verification
-
 ```bash
-# Check version
-aiteamforge --version
-
-# Run health check
+aiteamforge version
 aiteamforge doctor
-```
-
-### Comprehensive Verification
-
-```bash
-# Verbose diagnostics
 aiteamforge doctor --verbose
 ```
 
-**Checks performed:**
-- ✓ External dependencies (Python, Node, jq, gh, Git)
-- ✓ Framework installation (core scripts, directories)
-- ✓ Configuration files (working directory, config.json)
-- ✓ Services (LCARS server, Fleet Monitor)
-- ✓ File permissions (write access, execute permissions)
+`aiteamforge doctor` exits with `0` when everything passes, `1` when there are warnings, and `2` when there are failures. A missing iTerm2 or Claude Code counts as a failure on a workstation.
 
-### Expected Output
-
-```
-AITeamForge Health Check v1.0.0
-════════════════════════════════════════════════════════════════
-
-DEPENDENCIES
-────────────────────────────────────────────────────────────────
-  ✓ python3         3.11.6
-  ✓ node            20.10.0
-  ✓ jq              1.7.1
-  ✓ gh              2.40.1
-  ✓ git             2.43.0
-  ✓ brew            4.2.0
-  ⚠ claude          not found (optional)
-  ⚠ tailscale       not found (optional)
-
-FRAMEWORK
-────────────────────────────────────────────────────────────────
-  ✓ Framework installed at /opt/homebrew/opt/aiteamforge/libexec
-  ✓ Core scripts present (7/7)
-  ✓ Core directories present (5/5)
-
-CONFIGURATION
-────────────────────────────────────────────────────────────────
-  ✓ Working directory exists (~/aiteamforge)
-  ✓ Configuration file exists
-  ✓ Templates copied
-
-SERVICES
-────────────────────────────────────────────────────────────────
-  ✓ LCARS server running (port 8082)
-  - Fleet Monitor not configured
-
-PERMISSIONS
-────────────────────────────────────────────────────────────────
-  ✓ Write access to ~/aiteamforge
-  ✓ Execute permissions on core scripts
-
-════════════════════════════════════════════════════════════════
-RESULT: All critical checks passed
-```
-
-### Verifying Specific Components
+To run one check:
 
 ```bash
-# Check dependencies only
 aiteamforge doctor --check dependencies
-
-# Check services only
 aiteamforge doctor --check services
-
-# Check configuration only
 aiteamforge doctor --check config
+aiteamforge doctor --help               # lists every component
 ```
 
 ---
 
 ## Post-Installation Configuration
 
-### Shell Integration
+### Shell integration
 
-The setup wizard adds this to your `~/.zshrc`:
-
-```bash
-# AITeamForge Environment
-if [ -f "$HOME/aiteamforge/shell-env.sh" ]; then
-    source "$HOME/aiteamforge/shell-env.sh"
-fi
-```
-
-**Manual verification:**
-```bash
-grep -A 2 "AITeamForge" ~/.zshrc
-```
-
-### LCARS Kanban Service
-
-If you installed LCARS Kanban, verify it's running:
+With the shell environment feature, setup adds a block to `~/.zshrc` that starts with `# >>> aiteamforge initialize >>>` and loads `~/aiteamforge/share/aiteamforge-env.sh`.
 
 ```bash
-# Check LCARS server
-curl -s http://localhost:8082/health | jq .
-
-# Should return: {"status":"ok","version":"1.0.0"}
+grep -A 3 "aiteamforge initialize" ~/.zshrc
 ```
 
-**Access in browser:**
-```
-http://localhost:8082
-```
+### LCARS boards
 
-### Claude Code Configuration
-
-If you installed Claude Code integration, verify agent configs:
+Each team has its own LCARS server and port. `aiteamforge status` lists the port for each team.
 
 ```bash
-# List configured agents
-ls ~/aiteamforge/claude/agents/
-
-# Check Claude Code settings
-cat ~/aiteamforge/claude/settings.json
+aiteamforge status
+curl http://localhost:<port>/api/status
 ```
 
-### Fleet Monitor (Multi-Machine Only)
+Open `http://localhost:<port>` in a browser to see the board.
 
-If you installed Fleet Monitor:
+### Claude Code settings
+
+Setup writes Claude Code settings to `~/.claude/settings.json`.
+
+### Fleet Monitor (multi-machine only)
+
+If you set this machine up as a Fleet Monitor server:
 
 ```bash
-# Check Fleet Monitor server
-curl -s http://localhost:3000/api/health
-
-# Access dashboard
+aiteamforge start fleet
+curl http://localhost:3000/api/health
 open http://localhost:3000
 ```
+
+See [Multi-Machine](MULTI_MACHINE.md), including how to protect the server.
+
+### Upgrading
+
+```bash
+aiteamforge upgrade
+```
+
+This upgrades both the Homebrew formula and your working directory.
 
 ---
 
 ## Common Installation Issues
 
-### Issue: Homebrew Not Found
+### Homebrew not found (`brew: command not found`)
 
-**Error:** `brew: command not found`
+Install Homebrew from [brew.sh](https://brew.sh) and follow its instructions for adding it to your PATH.
 
-**Solution:**
+### Homebrew refuses the formula (untrusted tap)
+
 ```bash
-# Install Homebrew
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
-# Add to PATH (follow Homebrew's instructions)
-echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
-source ~/.zprofile
+brew trust --tap DoubleNode/aiteamforge
 ```
 
-### Issue: Permission Denied
+### Setup stops with "Cannot continue without required dependencies"
 
-**Error:** `Permission denied` during installation
+You did not type `yes` at "Install missing dependencies now?". Run `aiteamforge setup` again and type the full word, or install the listed tools yourself.
 
-**Solution:**
+### A port is already in use
+
 ```bash
-# Fix Homebrew permissions
-sudo chown -R $(whoami) $(brew --prefix)/*
-
-# Or reinstall Homebrew as your user
+aiteamforge-port-fix --check     # report port conflicts
+aiteamforge-port-fix --apply     # fix them
 ```
 
-### Issue: Python Version Too Old
+### Claude Code sign-in fails
 
-**Error:** `Python 3.8+ required, found 3.7`
-
-**Solution:**
 ```bash
-# Update Python via Homebrew
-brew upgrade python@3
-
-# Verify version
-python3 --version
-```
-
-### Issue: Port 8082 Already in Use
-
-**Error:** `LCARS server failed to start - port 8082 in use`
-
-**Solution:**
-```bash
-# Find what's using the port
-lsof -i :8082
-
-# Kill the process or use different port
-# Edit ~/aiteamforge/config.json and change lcars_port
-```
-
-### Issue: Claude Code Authentication Failed
-
-**Error:** `Claude Code authentication failed`
-
-**Solution:**
-```bash
-# Re-authenticate
 claude auth logout
 claude auth login
-
-# Verify
 claude auth status
 ```
 
-### Issue: Setup Wizard Won't Start
+### The setup wizard does not start
 
-**Error:** Setup wizard fails immediately
-
-**Solution:**
 ```bash
-# Check if aiteamforge is properly installed
 which aiteamforge
-ls -la $(brew --prefix)/opt/aiteamforge/
-
-# Reinstall if needed
 brew reinstall aiteamforge
 ```
 
-### Issue: Missing Dependencies
-
-**Error:** `Required dependency not found: <tool>`
-
-**Solution:**
-```bash
-# Install missing tools manually
-brew install python@3 node jq gh git
-
-# Re-run setup
-aiteamforge setup
-```
+See [Troubleshooting](TROUBLESHOOTING.md) for more.
 
 ---
 
 ## Uninstalling
 
-### Full Uninstall
+> **Warning:** `aiteamforge uninstall` removes most of `~/aiteamforge`, not only services. It deletes the scripts, LCARS web files, documentation, skills, templates, configuration, and startup and shutdown scripts.
 
-To completely remove aiteamforge:
+### 1. Back up first
+
+Copy `~/aiteamforge/secrets.env`, if you have one, somewhere outside `~/aiteamforge`. Also copy anything else there that you edited yourself.
+
+### 2. Remove the services and files
 
 ```bash
-# 1. Remove configuration and services
 aiteamforge uninstall
-
-# 2. Remove framework
-brew uninstall aiteamforge
-
-# 3. Remove tap
-brew untap your-org/aiteamforge
-
-# 4. (Optional) Delete working directory
-rm -rf ~/aiteamforge
-
-# 5. (Optional) Remove shell integration
-# Edit ~/.zshrc and remove AITeamForge section
 ```
 
-### Partial Uninstall
+It asks you to confirm, then asks whether to keep kanban board data and `secrets.env` (both default to keep).
 
-To remove only specific teams or features:
+| Command | Effect on your data |
+|---------|---------------------|
+| `aiteamforge uninstall` | Asks about boards and about `secrets.env`; the default is to keep both |
+| `aiteamforge uninstall --keep-data` | Keeps board data. **Currently deletes `secrets.env`**, although its help says it is kept |
+| `aiteamforge uninstall --yes` | No questions; **deletes `~/aiteamforge/kanban`, `~/aiteamforge/kanban-backups` and `secrets.env`** |
+| `aiteamforge uninstall --purge` | **Deletes `~/aiteamforge/kanban`, `~/aiteamforge/kanban-backups` and `secrets.env`**, then removes the directory only if it is empty |
+| `aiteamforge setup --uninstall` | A different command. If you answer `yes` to removing the working directory, it **deletes all of `~/aiteamforge`, including `secrets.env` and any boards in it**, and never offers to keep them |
+
+It also removes its `~/.zshrc` block (after backing up the file) and its main LaunchAgents.
+
+It does **not** remove:
+
+- connect and disconnect scripts, team folders, hooks and logs left in `~/aiteamforge`
+- boards in team working directories, such as `~/academy/kanban`
+- `~/.aiteamforge/` and `~/aiteamforge-backups/`
+- its entries in `~/.claude/settings.json`
+- `~/.config/aiteamforge/`, which can hold an Atlassian API token in plain text
+- the `host-ready` LaunchAgent and any optional ones; see [what uninstall deletes](TROUBLESHOOTING.md#what-uninstall-deletes)
+
+### 3. Remove the framework and tap
 
 ```bash
-# Re-run setup and deselect features
-aiteamforge setup
-
-# Or manually remove team directories
-rm -rf ~/aiteamforge/<team-name>
-```
-
-### Preserving Data
-
-If you want to uninstall but keep your data:
-
-```bash
-# Backup first
-tar -czf ~/aiteamforge-backup.tar.gz ~/aiteamforge/
-
-# Uninstall framework only (keeps ~/aiteamforge/)
 brew uninstall aiteamforge
+brew untap DoubleNode/aiteamforge
 ```
+
+Delete `~/aiteamforge` and `~/.aiteamforge` by hand if you no longer want what is left.
+
+### Keeping everything
+
+To remove only the framework and leave `~/aiteamforge` as it is, run `brew uninstall aiteamforge` alone. Services and LaunchAgents are not removed this way.
+
+### Removing one team or feature
+
+There is no command for this. Re-running setup and leaving a team out does not delete what was installed for it.
 
 ---
 
 ## Advanced Installation Options
 
-### Custom Installation Directory
+### Custom installation directory
 
 ```bash
-# Install to custom location
-aiteamforge setup --install-dir /opt/aiteamforge
+aiteamforge setup --install-dir ~/tools/aiteamforge
 ```
 
-### Non-Interactive Installation
+The directory must be writable. With a directory other than `~/aiteamforge`, the Claude Code configuration is only staged in `<directory>/.claude-staging` and is not applied to `~/.claude`.
+
+### Non-interactive installation
 
 ```bash
-# Create config file first
-cat > ~/.aiteamforge/config.json <<EOF
-{
-  "machine": {"name": "server-01", "user": "Deploy Bot"},
-  "teams": ["ios", "firebase"],
-  "features": {
-    "kanban": true,
-    "fleet_monitor": false,
-    "shell_env": true,
-    "claude_config": false,
-    "iterm_integration": false
-  }
-}
-EOF
-
-# Run non-interactive setup
-aiteamforge setup --non-interactive
+aiteamforge setup --non-interactive --dry-run     # prints the numbered team list
+AITEAMFORGE_TEAMS="1 2" aiteamforge setup --non-interactive
 ```
 
-### Dry Run (Preview Changes)
-
-```bash
-# Preview what will be installed without making changes
-aiteamforge setup --dry-run
-```
+- `AITEAMFORGE_TEAMS` takes the **numbers** from that list, or `all` or `none`. Team ids such as `academy` are skipped as invalid. The default is all teams. Space Dock is always added.
+- Features use the defaults: shell environment, Claude Code configuration and LCARS Kanban on; Fleet Monitor off.
+- Missing tools are not installed.
+- Team installation may still ask for your organization's name. To avoid that, create `~/.aiteamforge/organization.yaml` first, or point `AITEAMFORGE_ORG_CONFIG` at such a file. An example ships at `$(brew --prefix aiteamforge)/libexec/share/config/organization.yaml.example`.
 
 ---
 
 ## Next Steps
 
-After successful installation:
-
-1. **Read the [User Guide](USER_GUIDE.md)** - Learn day-to-day usage
-2. **Explore [Quick Start](QUICK_START.md)** - Get up to speed quickly
-3. **Check [Team Reference](TEAM_REFERENCE.md)** - Learn about available teams
-4. **Set up [Multi-Machine](MULTI_MACHINE.md)** - If using multiple machines
-
----
-
-**Installation Support:** Run `aiteamforge doctor --verbose` for detailed diagnostics, or check [Troubleshooting](TROUBLESHOOTING.md) for common issues.
+- [Quick Start](QUICK_START.md)
+- [User Guide](USER_GUIDE.md)
+- [Team Reference](TEAM_REFERENCE.md)
+- [Multi-Machine](MULTI_MACHINE.md)

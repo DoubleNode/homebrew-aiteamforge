@@ -12,308 +12,241 @@
 - [LCARS Kanban System](#lcars-kanban-system)
 - [Claude Code Agents](#claude-code-agents)
 - [Git Worktrees](#git-worktrees)
-- [Shell Aliases and Shortcuts](#shell-aliases-and-shortcuts)
+- [Daily Workflow](#daily-workflow)
+- [Release Orchestration](#release-orchestration)
+- [PR Gates](#pr-gates)
+- [CI Runners (Opt-In)](#ci-runners-opt-in)
 - [Managing Services](#managing-services)
 - [Upgrading and Maintenance](#upgrading-and-maintenance)
+- [Advanced Usage](#advanced-usage)
+- [Getting Help](#getting-help)
 
 ---
 
 ## Overview
 
-AITeamForge provides a comprehensive development environment with:
-- **Multiple specialized teams** (iOS, Android, Firebase, etc.)
-- **LCARS Kanban system** for visual task management
-- **Claude Code integration** with team-specific AI agents
-- **Git worktree automation** for parallel development
-- **Terminal automation** with iTerm2 integration
-- **Fleet Monitor** for multi-machine coordination
+AITeamForge provides:
+- **Teams**, each with its own terminals, agent personas and kanban board (see [Team Reference](TEAM_REFERENCE.md))
+- **LCARS**, a web view of each team's kanban board
+- **Claude Code integration**, so a terminal tab starts an agent with that tab's role
+- **Git worktree helpers** for working on several items at once
+- **iTerm2 automation** that opens a tab per terminal
+- **Fleet Monitor** (optional) for watching several machines
 
 ---
 
 ## Main Commands
 
-### Core Commands
-
 ```bash
-aiteamforge setup      # Run interactive setup wizard
+aiteamforge setup      # Run the setup wizard
 aiteamforge doctor     # Health check and diagnostics
-aiteamforge status     # Show current environment status
-aiteamforge start      # Start aiteamforge services
-aiteamforge stop       # Stop aiteamforge services
-aiteamforge restart    # Restart aiteamforge services
-aiteamforge upgrade    # Upgrade aiteamforge components
-aiteamforge uninstall  # Remove aiteamforge environment
+aiteamforge status     # Show the current environment
+aiteamforge start      # Start services
+aiteamforge stop       # Stop services
+aiteamforge restart    # Restart services
+aiteamforge upgrade    # Upgrade the framework and working directory
+aiteamforge uninstall  # Remove the environment
+aiteamforge ci         # Opt-in CI runners
 aiteamforge version    # Show version information
-aiteamforge help       # Show help message
+aiteamforge help       # Show help
 ```
 
-### Command Details
-
-#### aiteamforge setup
-
-Run the interactive setup wizard to configure aiteamforge.
+### aiteamforge setup
 
 ```bash
-# Interactive setup
-aiteamforge setup
-
-# Non-interactive (uses existing config or defaults)
-aiteamforge setup --non-interactive
-
-# Preview changes without applying
-aiteamforge setup --dry-run
-
-# Install to custom directory
-aiteamforge setup --install-dir /opt/aiteamforge
+aiteamforge setup                            # Interactive wizard
+aiteamforge setup --non-interactive          # No questions
+aiteamforge setup --dry-run                  # Preview, change nothing
+aiteamforge setup --install-dir <directory>  # Use another working directory
+aiteamforge setup --upgrade                  # Upgrade an existing install
+aiteamforge setup --refresh-profiles         # See "Upgrading and Maintenance"
+aiteamforge setup --cockpit-only             # Connect-only install (no local teams)
 ```
 
-**Use cases:**
-- Initial installation
-- Adding new teams
-- Enabling new features
-- Reconfiguring existing setup
+In the interactive wizard, type yes/no answers as the full word `yes`. `y` is not read as yes.
 
-#### aiteamforge doctor
+With `--non-interactive`, choose teams by their list numbers, for example `AITEAMFORGE_TEAMS="1 2"`. Without it, all teams are selected. See [Non-interactive installation](INSTALLATION.md#non-interactive-installation).
 
-Run comprehensive health checks and diagnostics.
+See [Setup Wizard](SETUP_WIZARD.md) for the questions it asks.
+
+### aiteamforge doctor
 
 ```bash
-# Standard health check
-aiteamforge doctor
-
-# Verbose diagnostics
-aiteamforge doctor --verbose
-
-# Check specific component (see `aiteamforge doctor --help` for the full list)
-aiteamforge doctor --check dependencies
-aiteamforge doctor --check services      # incl. LCARS server durability (keepalive LaunchAgent)
-aiteamforge doctor --check config
-aiteamforge doctor --check board         # kanban board resolves + not a placeholder/template stub
-aiteamforge doctor --check python-venv   # venv packages + a real `import iterm2` test
-
-# Auto-apply SAFE remediations (re-provision venv, load keepalive LaunchAgent,
-# start the server). Config/board provisioning (`aiteamforge setup`) is always
-# printed, never auto-run.
-aiteamforge doctor --fix
+aiteamforge doctor                      # Standard health check
+aiteamforge doctor --verbose            # Detailed output
+aiteamforge doctor --check services     # One component
+aiteamforge doctor --fix                # Apply safe repairs
 ```
 
-**What it checks:**
-- External dependencies (Python, Node, jq, gh, etc.)
-- Framework installation
-- Configuration files
-- Running services (LCARS, Fleet Monitor)
-- File permissions
+Exit codes: `0` passed, `1` warnings, `2` failures.
 
-#### aiteamforge status
+`--fix` applies safe repairs such as re-provisioning the Python environment or loading the LCARS keepalive agent. Team and board provisioning is only printed for you to run.
 
-Show current environment status.
+Components accepted by `--check`:
+
+| Component | Component |
+|---|---|
+| `dependencies` | `connect` |
+| `tap-trust` | `services` |
+| `python-venv` | `lcars-port-drift` |
+| `framework` | `lcars-python-runtime` |
+| `version-drift` | `release-test-python` (slow) |
+| `helpers-drift` | `launchagents` |
+| `vault-drift` | `git` |
+| `vault-readiness` | `network` |
+| `plugin-binaries` | `disk` |
+| `managed-policy` | `mandatory-teams` |
+| `config` | `persona-orphans` |
+| `board` | `ci-capability` |
+| `terminal-routing` | `all` |
+
+`aiteamforge doctor --help` prints the list for your installed version.
+
+### aiteamforge status
 
 ```bash
-# Full status
-aiteamforge status
-
-# JSON output
-aiteamforge status --json
-
-# Brief status
-aiteamforge status --brief
+aiteamforge status          # Full status
+aiteamforge status --brief  # Short form
+aiteamforge status --json   # JSON
 ```
 
-**Displays:**
-- Installed teams
-- Running services
-- Active terminals
-- Current kanban status
-- Fleet Monitor status (if enabled)
+The report covers the machine, configured teams and their LCARS ports, services, background services, active work, boards and storage.
 
-#### aiteamforge start/stop/restart
+### aiteamforge start, stop, restart
 
-Control aiteamforge services and environments.
+These control **services**, not teams. They open no terminal windows.
 
 ```bash
-# Start all teams
-aiteamforge start
-
-# Start specific team
-aiteamforge start ios
-aiteamforge start android
-aiteamforge start firebase
-
-# Stop all services
-aiteamforge stop
-
-# Stop specific team
-aiteamforge stop ios
-
-# Restart everything
-aiteamforge restart
-
-# Restart specific service
-aiteamforge restart lcars
-aiteamforge restart fleet-monitor
+aiteamforge start              # All services
+aiteamforge start all --open   # All services, then open the browser
+aiteamforge start lcars        # One service
+aiteamforge stop               # All services
+aiteamforge stop all --persist # Stop services, leave LaunchAgents loaded
+aiteamforge restart fleet
 ```
+
+The services are `all`, `lcars`, `kanban`, `fleet` and `agents`, one per call. To use `--open` or `--persist`, name the service first, as above. `aiteamforge stop` stops the LCARS server of every team.
+
+To start a team, run its startup script (next section).
 
 ---
 
 ## Working with Teams
 
-### Available Teams
+The teams that ship, with their terminals and requirements, are listed in [Team Reference](TEAM_REFERENCE.md). You choose them during `aiteamforge setup`; re-run setup to add more. Unselecting a team on a later run does not remove it.
 
-| Team | Purpose | Category |
-|------|---------|----------|
-| **ios** | iOS app development with Swift | Platform |
-| **android** | Android app development with Kotlin | Platform |
-| **firebase** | Firebase backend and cloud functions | Platform |
-| **academy** | Dev-team infrastructure and tooling | Infrastructure |
-| **dns** | DNS framework development | Infrastructure |
-| **freelance** | Full-stack freelance projects | Project-Based |
-| **mainevent** | Cross-platform coordination (label set via `organization.yaml`) | Coordination |
-| **command** | Strategic planning | Strategic |
-| **legal** | Legal research and documentation | Strategic |
-| **medical** | Medical documentation | Strategic |
+### Team Scripts
 
-### Selecting Teams
-
-Teams are selected during initial setup via `aiteamforge setup`. You can add or remove teams by re-running the wizard.
+Each team has four scripts in `~/aiteamforge/`:
 
 ```bash
-# Add new teams
-aiteamforge setup  # Re-run wizard, select additional teams
+~/aiteamforge/academy-startup.sh     # Create the tmux sessions, start LCARS, print its URL
+~/aiteamforge/academy-connect.sh     # Open an LCARS tab and one iTerm2 tab per terminal
+~/aiteamforge/academy-disconnect.sh  # Close what connect opened
+~/aiteamforge/academy-shutdown.sh    # Stop the team
 ```
 
-### Starting a Team Environment
+Run startup before connect. Startup opens no windows. `connect` accepts a host name (`<team>-connect.sh <host>`) to attach to a team running on another machine; with no argument it uses this one.
 
-Each team has its own startup script that configures the environment.
+Without iTerm2, attach with tmux: `tmux -L academy attach -t academy-<terminal>`. The startup script prints the session names.
 
-```bash
-# Start iOS team
-aiteamforge start ios
-
-# Start multiple teams
-aiteamforge start ios firebase
-```
-
-**What happens on team start:**
-- Opens iTerm2 windows/tabs (if iTerm2 integration enabled)
-- Loads team-specific shell configurations
-- Starts team-specific services
-- Initializes kanban board state
-- Configures terminal badges and themes
-
-### Switching Between Teams
-
-```bash
-# Use team-specific aliases (see Shell Aliases section)
-# Each team has its own set of commands
-```
+Project teams take arguments. See [Team Reference](TEAM_REFERENCE.md#project-teams).
 
 ### Team Directory Structure
 
-Each team has a directory in `~/aiteamforge/`:
-
 ```
 ~/aiteamforge/<team-id>/
-├── personas/
-│   ├── agents/          # Agent persona markdown files
-│   ├── avatars/         # Agent avatar images
-│   └── docs/            # Team-specific documentation
-├── scripts/             # Team-specific scripts
-└── terminals/           # Terminal configurations
+├── personas/     # Agent persona files and avatars
+├── scripts/      # Team scripts
+└── terminals/    # Terminal configuration
 ```
+
+The team's kanban board lives in `<team working directory>/kanban/`, for example `~/academy/kanban/`.
 
 ---
 
 ## LCARS Kanban System
 
-The LCARS (Library Computer Access/Retrieval System) Kanban provides a Star Trek-styled visual task management interface.
+LCARS is a browser view of a team's kanban board. There is one server per team, each on its own port.
 
 ### Accessing LCARS
 
-Open in your browser:
+```bash
+aiteamforge status   # Lists each team with its port
 ```
-http://localhost:8082
-```
 
-**Default port:** 8082 (configurable via `~/aiteamforge/config.json`)
+Then open `http://localhost:<port>`. `kb-ui` and `kb-browser` open it for you.
 
-### Kanban Commands
+### Choosing a Board
 
-#### Shell Functions
+`kb-` commands act on the board of the current team terminal. Outside a team terminal, set it:
 
 ```bash
-# List kanban items
-kb-list                  # List all items
-kb-list ios              # List items for iOS team
-kb-list --status backlog # List items in backlog
-
-# Add new item
-kb-add "Task description"
-kb-add "Task" --team ios
-
-# Update item
-kb-update XIOS-0001 --status in_progress
-kb-update XIOS-0001 --assignee picard
-
-# Move item between states
-kb-move XIOS-0001 in_progress
-kb-move XIOS-0001 done
-
-# Show item details
-kb-show XIOS-0001
-
-# Delete item (sets status to cancelled)
-kb-cancel XIOS-0001
-
-# Kanban status summary
-kb-status
-kb-status ios            # Status for specific team
+kb-context-set academy
+kb-context-show
 ```
 
-#### Kanban States
+### Working on Items
 
-Items progress through these states:
-
-1. **Backlog** - Not yet started
-2. **In Progress** - Actively being worked on
-3. **In Review** - Awaiting code review
-4. **Testing** - In QA testing
-5. **Done** - Completed
-6. **Cancelled** - Cancelled or deprecated
-
-#### Working with Subitems
+Item ids look like `XABC-0001` (the prefix depends on the team); subitems are `XABC-0001-001`.
 
 ```bash
-# Add subitem to an item
-kb-sub add XIOS-0001 "Subtask description"
+kb-backlog add "Task description" med   # Priorities: low, med, high, crit, blocked
+kb-backlog list                         # List items
+kb-backlog show <ID>                    # One item
+kb-backlog change <ID>                  # Edit an item
+kb-show                                 # The board
+kb-watch                                # Live board
 
-# List subitems
-kb-sub list XIOS-0001
+kb-run <ID>                             # Worktree plus Claude Code on the item
+kb-work <ID>                            # Claude Code on the item, no worktree
+kb-quick <ID>                           # Lightweight path for small items
+kb-pick <ID>                            # Make it the current work, launch nothing
 
-# Update subitem
-kb-sub update XIOS-0001-001 --status done
-
-# Start working on subitem
-kb-sub start XIOS-0001-001
-
-# Mark subitem done
-kb-sub done XIOS-0001-001
+kb-done <ID>                            # Complete
+kb-cancel <ID>                          # Cancel
 ```
 
-### Kanban Backup System
+`kb-run` and `kb-work` need Claude Code. They start it the same way `cc` does, with permission prompts bypassed.
 
-Kanban boards are automatically backed up hourly.
+### Stages
+
+The current work moves through planning, coding, testing, commit and PR review:
 
 ```bash
-# View backups
-ls ~/aiteamforge/kanban-backups/
-
-# Restore from backup
-cp ~/aiteamforge/kanban-backups/ios-board-20260217-1400.json \
-   ~/aiteamforge/kanban/ios-board.json
+kb-plan "task"
+kb-code
+kb-test
+kb-commit
+kb-pr
+kb-pause       # and kb-resume
+kb-my-status   # This window's status
 ```
 
-**Backup schedule:** Every hour (via LaunchAgent)
-**Retention:** 7 days of hourly backups
+`kb-status <status>` **sets** this window's status; it does not report one.
+
+### Subitems
+
+```bash
+kb-backlog sub add <ID> "Subtask description"
+kb-backlog sub start <SUBITEM-ID>
+kb-backlog sub done <SUBITEM-ID>
+```
+
+An item's card in LCARS lists its subitems.
+
+Run `kb-help` for the full command list.
+
+### Kanban Backups
+
+Boards are backed up every 15 minutes, when their content has changed, to `~/aiteamforge-backups/kanban/<team>/` as zip archives. Retention is 24 hourly, 7 daily, 4 weekly and 6 monthly, pruned automatically.
+
+```bash
+python3 ~/aiteamforge/kanban-backup.py --status
+python3 ~/aiteamforge/kanban-backup.py --restore <team>
+```
+
+Boards are not synchronized between machines.
 
 ### CR (Change Request) Schema — Opt-In Workflow
 
@@ -321,11 +254,11 @@ AITeamForge ships an optional CR (Change Request) lifecycle layer for teams oper
 
 **Enabling CR during setup:** The setup wizard (STEP 3.5) asks per team whether to enable the CR workflow and, if any team opts in, captures shared Atlassian credentials once. See [SETUP_WIZARD.md — CR Workflow Setup](SETUP_WIZARD.md#change-request-cr-workflow-setup) for the full prompt flow, config file schemas, LaunchAgent behavior, and the migration path for existing installs.
 
-**Files shipped with the tap (run them in place from the Cellar):**
+**Files shipped with the tap (run them in place from the framework directory):**
 
 ```bash
 # Locate the shipped CR templates
-TAP_KANBAN_TEMPLATES="$(brew --prefix)/share/aiteamforge/templates/kanban"
+TAP_KANBAN_TEMPLATES="$(brew --prefix aiteamforge)/libexec/share/templates/kanban"
 ls "$TAP_KANBAN_TEMPLATES"
 # cr-schema.json          — canonical schema definition
 # migrate-cr-schema.py    — idempotent migration script
@@ -344,9 +277,6 @@ python3 "$TAP_KANBAN_TEMPLATES/migrate-cr-schema.py" --board "$BOARD" --dry-run
 # 3. Apply the migration (adds 10 crStates + teamConfig.crSupport={enabled:false})
 python3 "$TAP_KANBAN_TEMPLATES/migrate-cr-schema.py" --board "$BOARD"
 
-# Convenience: target all canonical mobile boards (iOS, Android, Firebase, command)
-python3 "$TAP_KANBAN_TEMPLATES/migrate-cr-schema.py" --all-mobile
-
 # 4. After migration, the flag defaults to FALSE — kb-cr is a clean no-op until enabled.
 #    Enable per-board via: SETTINGS → TEAM CONFIG → "Enable CR (CAB) support" (LCARS UI),
 #    OR by editing the board JSON directly: teamConfig.crSupport.enabled = true
@@ -356,8 +286,11 @@ python3 "$TAP_KANBAN_TEMPLATES/migrate-cr-schema.py" --all-mobile
 
 ```bash
 kb-cr help                     # List all subcommands
+kb-cr create                   # Create a change request (see help for arguments)
+kb-cr list                     # List change requests
+kb-cr attach                   # Attach an item to a change request
 kb-cr draft <id> --type <t>    # Mark item as cr-drafted, write cr_created_at
-kb-cr publish <id>             # cr-drafted → cr-published, write cr_published_at + cr_confluence_url (XACA-0895)
+kb-cr publish <id>             # cr-drafted → cr-published, write cr_published_at + cr_confluence_url
 kb-cr submit <id>              # cr-published (or cr-drafted, legacy one-stage path) → cr-submitted, write cr_submitted_at
 kb-cr approve <id> --by <l>    # → cr-approved, write cr_approved_at
 kb-cr deploy-prod <id>         # → deployed-prod, write cr_deployed_prod_at
@@ -372,291 +305,184 @@ When `teamConfig.crSupport.enabled=false` (the default), every `kb-cr` subcomman
 
 ## Claude Code Agents
 
-If you installed Claude Code integration, you have team-specific AI agents configured.
+Claude Code must be installed and signed in (`claude auth login`). Boards, LCARS and `kb-backlog` work without it.
 
-### Agent Personas
+### Launching an Agent
 
-Each team has multiple agent personas with distinct specializations:
-
-#### iOS Team Agents
-```bash
-ios-picard      # Captain Picard - Lead Feature Developer
-ios-beverly     # Dr. Crusher - Bugfix Specialist
-ios-data        # Data - Testing & Quality Assurance
-ios-geordi      # Geordi La Forge - Performance Optimization
-ios-worf        # Worf - Security Specialist
-ios-deanna      # Deanna Troi - UX/UI Specialist
-ios-barclay     # Reginald Barclay - Documentation
-```
-
-#### Android Team Agents
-```bash
-android-kirk    # Captain Kirk - Lead Feature Developer
-android-mccoy   # Dr. McCoy - Bugfix Specialist
-android-spock   # Spock - Testing & Logic
-android-scotty  # Scotty - Performance Engineer
-android-uhura   # Uhura - Localization & i18n
-android-sulu    # Sulu - Navigation & UI
-android-chekov  # Chekov - Documentation
-```
-
-#### Firebase Team Agents
-```bash
-firebase-sisko     # Commander Sisko - Backend Lead
-firebase-bashir    # Dr. Bashir - API Health
-firebase-kira      # Major Kira - Security
-firebase-odo       # Odo - Authentication
-firebase-jadzia    # Jadzia Dax - Database Optimization
-firebase-obrien    # Chief O'Brien - Infrastructure
-firebase-weyoun    # Weyoun - Documentation
-firebase-garak     # Garak - Data Migration
-```
-
-### Using Agents
+In a team's terminal tab:
 
 ```bash
-# Start agent session (opens Claude Code)
-ios-picard
-
-# The agent will:
-# - Load team-specific persona
-# - Have access to team repositories
-# - Auto-track work in kanban system
-# - Follow team-specific guidelines
+cc         # Start Claude Code with this tab's persona
+ccc        # Resume
+cc-help    # List launchers
 ```
 
-### Agent Tracking
+**`cc` starts Claude Code with permission prompts bypassed** (`claude --permission-mode bypassPermissions`): the agent runs commands and edits files without asking. Preview the launch with `CC_DEBUG=1 cc`. In interactive shells, `cc` also replaces the C compiler command of the same name.
 
-Agents automatically track their work in the kanban system:
-- Session start/stop hooks record activity
-- Tool usage is logged
-- Kanban items are updated automatically
-- Time tracking is recorded
+### Personas
 
-### Agent Configuration
+Each terminal has a persona file that describes the agent's role. They are installed under `~/aiteamforge/<team-id>/personas/` and refreshed by `aiteamforge upgrade`, which backs up the old copies to `~/aiteamforge-backups/personas/`.
 
-Agent personas are stored in each team repository's `.claude/agents/` directory:
-```
-<team-repo>/.claude/agents/<team>/<agent-name>_<role>_persona.md
-```
+### Session Tracking
 
-**Example locations:**
-```bash
-~/dev-team/.claude/agents/academy/emh_documentation_persona.md
-MainEventApp-iOS/.claude/agents/ios/picard_leadfeature_persona.md
-MainEventApp-iOS/.claude/agents/mainevent/doctor_leadfeature_persona.md
-DNSFramework/.claude/agents/dns/boimler_qa_persona.md
-```
-
-Each persona file contains:
-- **Frontmatter:** Agent name, role, team, description, context/knowledge
-- **Personality traits:** Character profile and working style
-- **Technical expertise:** Specializations and tool knowledge
-- **Collaboration patterns:** How the agent works with team members
-
-### Editing Personas
-
-Never edit personas directly in a team repo. Instead:
-
-1. Edit the master at `~/dev-team/.claude/agents-master/<team>/<file>.md`
-2. Run `kb-sync-personas sync --all` to push to all team repos
-3. Commit both master AND per-repo copies in their respective repos
-
-This ensures the master remains canonical and all deployments stay in sync.
-
-### Token Optimization
-
-When you open a terminal in a team repo, Claude Code loads only that repo's persona subset (e.g., iOS loads ~14 personas: 7 iOS-specific + 7 MainEvent-shared). This is ~85% more efficient than loading all 68 personas in every session.
+Claude Code hooks installed by setup (in `~/.claude/settings.json`) record session activity against the board.
 
 ---
 
 ## Git Worktrees
 
-AITeamForge includes automation for git worktrees, allowing parallel development.
-
-### Worktree Commands
+`kb-run <ID>` creates a worktree for the item in `<project repository>/worktrees/<name>` and links it to the item. For manual use:
 
 ```bash
-# List worktrees
-wt-list
-
-# Create new worktree
-wt-create feature/my-feature
-wt-create bugfix/fix-crash
-
-# Remove worktree
-wt-remove feature/my-feature
-
-# Clean up stale worktrees
-wt-clean
-
-# Switch to worktree
-wt-switch feature/my-feature
+wt-list                          # List worktrees
+wt-create feature/my-feature     # Create one, based on develop
+wt-create feature/my-feature main  # Use another base branch
+wt-go feature/my-feature         # Change into it
+wt-remove feature/my-feature     # Remove it
+wt-cleanup                       # Clean up stale worktrees
+wt-help                          # All worktree commands
 ```
 
-### Worktree Workflow
+When opening a pull request by hand, `kb-pr-base <ID>` prints the base branch for the item (its release branch, otherwise the team's integration branch) and fails rather than guesses:
 
 ```bash
-# 1. Create worktree for new feature
-wt-create feature/xios-0042
-
-# 2. CD into worktree
-cd ~/aiteamforge/worktrees/feature/xios-0042
-
-# 3. Work on feature (separate from main repo)
-# Make changes, commit, push
-
-# 4. When done, create PR. kb-pr-base prints the right base (the item's
-#    release branch, else the team integration branch) and fails, not guesses.
-gh pr create --base "$(kb-pr-base <ITEM-ID>)"
-
-# 5. After merge, clean up worktree
-wt-remove feature/xios-0042
-```
-
-### Worktree Integration with Kanban
-
-Worktrees created via `kb-run` are automatically linked to kanban items:
-
-```bash
-# Create worktree from kanban item
-kb-run XIOS-0042
-
-# This:
-# 1. Creates worktree: worktrees/xios-0042
-# 2. Creates branch: feature/xios-0042
-# 3. Links to kanban item
-# 4. Updates kanban status to "in_progress"
+gh pr create --base "$(kb-pr-base <ID>)"
 ```
 
 ---
 
-## Shell Aliases and Shortcuts
-
-AITeamForge installs numerous shell aliases for common operations.
-
-### Core Aliases
+## Daily Workflow
 
 ```bash
-# AITeamForge commands
-dt-status        # Alias for: aiteamforge status
-dt-doctor        # Alias for: aiteamforge doctor
-dt-start         # Alias for: aiteamforge start
-dt-stop          # Alias for: aiteamforge stop
+~/aiteamforge/academy-startup.sh    # Start the team
+~/aiteamforge/academy-connect.sh    # Open its tabs
 
-# Claude Code shortcuts
-cc               # Launch Claude Code in current directory
-cc-auth          # Re-authenticate Claude Code
+# In a team tab:
+kb-backlog list                     # Pick an item
+kb-run <ID>                         # Worktree plus agent
+kb-pr                               # After opening the pull request
+kb-done <ID>                        # After it merges
 ```
 
-### Kanban Aliases
+For parallel work, run `kb-run` for different items in different tabs; each gets its own worktree.
+
+---
+
+## Release Orchestration
+
+Orchestration lets one coordinator session run several items, each in its own worker session. It does nothing until you start it.
 
 ```bash
-# See LCARS Kanban System section above
-kb-list, kb-add, kb-update, kb-move, kb-show, kb-status, kb-sub, etc.
+kb-release help                      # Create releases and assign items
+kb-run <REL-ID> --orchestrate        # Run a release
+kb-run <ID>,<ID>                     # Run a set of items
+kb-release-orchestrate watch <REL-ID>
+kb-release-orchestrate status <REL-ID>
 ```
 
-### Worktree Aliases
+Options for `kb-run` include `--plan-only` (print the run plan and its hash, change nothing), `--approve-plan <PLAN-HASH>` (start exactly that plan without a terminal prompt), `--max-parallel N`, `--exclude <ID>` (releases only) and `--start-only`. A run stops for your approval of the plan.
+
+Before the first run:
+
+- Each item needs a plan document, subitems and an estimate. The run is refused otherwise.
+- Start the team, so its worker terminals exist.
+- Run `kb-run` inside a tmux pane whose terminal receives no work itself (no roles, or coordinator-only). Check with `kb-terminals status`.
+- Workers open pull requests and use the [PR gates](#pr-gates), including that section's limitation.
+
+---
+
+## PR Gates
+
+The gates are separate agent sessions that test and review a pull request, plus a monitor that merges it when they pass. Nothing runs unless you launch it.
 
 ```bash
-# See Git Worktrees section above
-wt-list, wt-create, wt-remove, wt-clean, wt-switch
+kb-run-test <ID>                              # Test gate
+kb-run-review <ID>                            # Code review gate
+kb-run-ux <ID>                                # UX gate, for interface changes
+kb-pr-monitor --pr <N> --item <ID>            # Wait, check, merge
+kb-pr-monitor --pr <N> --item <ID> --no-merge # Check without merging
 ```
 
-### Git Shortcuts
+The launchers accept `--yes` (required without a terminal) and `--delta <sha>` for a re-review. The monitor also checks for unresolved protected subitems and that the branch is up to date. Add `--repo <owner>/<repo>` if the repository cannot be detected.
+
+### Setup
+
+The test and review gates post formal reviews as **GitHub Apps that you create and own**:
+
+1. Create one GitHub App for testing and one for reviewing, and install both on your repository.
+2. Put each App's private key in `~/.config/gh-tester-bot/` and `~/.config/gh-review-bot/`, readable only by you.
+3. In each directory, create `config.json` with your App id and key path: `{"appId": <N>, "privateKeyPath": "<path>"}`. Without an `appId`, the scripts use a built-in default that is not your App.
+4. Check with `gh-bot-test --list-installations`.
+
+**Current limitation:** `kb-pr-monitor` only counts reviews from the logins `ds9-tester-bot[bot]` and `ai-security-review-bot[bot]`, and has no setting to change them. Apps you create have different logins, so the gate sessions can post reviews, but the monitor will not treat them as approvals. Merge such pull requests yourself after reading the reviews.
+
+---
+
+## CI Runners (Opt-In)
+
+`aiteamforge ci` turns a Mac into a self-hosted GitHub Actions runner host, coordinated by Fleet Monitor. It is off on every install until you enable it.
+
+You need:
+
+- Your own GitHub App, installed on the repositories to serve
+- A Fleet Monitor server reachable over HTTPS, with the repository allowlist and this machine registered
+- A per-host dispatch key file and telemetry key file
+- Lima (`brew install lima`), unless you use `--macos-only`
 
 ```bash
-# Common git operations
-gs               # git status
-gd               # git diff
-gl               # git log --oneline
-gp               # git push
-gpl              # git pull
-gco              # git checkout
-gcb              # git checkout -b
+aiteamforge ci enable --help    # All flags
+aiteamforge ci enable --github-app-install-id <id> --repo <owner/repo> \
+  --agent-key-file <path> --telemetry-key-file <path> --dry-run
+aiteamforge ci status
 ```
 
-### Navigation Shortcuts
+`ci enable` never runs `sudo` itself. It checks the machine, records its state and prints one `sudo` command for you to read and run; then `aiteamforge ci enable --confirm` verifies the result. After an upgrade, `aiteamforge ci refresh` brings an enabled host up to date, and `aiteamforge ci disable` tears it down, both by the same print-then-confirm method.
 
-```bash
-# Quick navigation
-cddt             # cd ~/aiteamforge
-cdk              # cd ~/aiteamforge/kanban
-cdl              # cd ~/aiteamforge/lcars-ui
-cdt              # cd ~/aiteamforge/teams
-```
-
-### Viewing Aliases
-
-```bash
-# List all aiteamforge aliases
-alias | grep "^dt-"
-alias | grep "^kb-"
-alias | grep "^wt-"
-```
+The command output mentions a "runbook"; that document is not included in this package.
 
 ---
 
 ## Managing Services
 
-### LCARS Kanban Service
+### LCARS
 
 ```bash
-# Check LCARS status
-curl http://localhost:8082/health
-
-# Start LCARS
-aiteamforge start lcars
-
-# Stop LCARS
-aiteamforge stop lcars
-
-# Restart LCARS
+curl http://localhost:<port>/api/status       # Health of one team's server
+aiteamforge doctor --check services
 aiteamforge restart lcars
-
-# View LCARS logs
-tail -f ~/aiteamforge/logs/lcars.log
+tail -f ~/aiteamforge/logs/lcars-server-<team>.log
 ```
 
-### Fleet Monitor Service (Multi-Machine Only)
+### Fleet Monitor (Multi-Machine Only)
 
 ```bash
-# Check Fleet Monitor status
 curl http://localhost:3000/api/health
-
-# Start Fleet Monitor
-aiteamforge start fleet-monitor
-
-# Stop Fleet Monitor
-aiteamforge stop fleet-monitor
-
-# Restart Fleet Monitor
-aiteamforge restart fleet-monitor
-
-# View Fleet Monitor logs
-tail -f ~/aiteamforge/logs/fleet-monitor.log
+aiteamforge start fleet
+aiteamforge stop fleet
+tail -f ~/aiteamforge/logs/fleet-monitor.log   # /tmp/fleet-monitor.log if started with 'aiteamforge start fleet'
 ```
+
+The server listens on port 3000 (`FLEET_MONITOR_PORT` overrides it). See [Multi-Machine](MULTI_MACHINE.md).
 
 ### LaunchAgents (Background Services)
 
-AITeamForge installs LaunchAgents for background tasks:
-
 ```bash
-# List aiteamforge LaunchAgents
 launchctl list | grep aiteamforge
-
-# View LaunchAgent status
-launchctl list com.devteam.kanban-backup
-launchctl list com.devteam.lcars-health
-
-# Restart LaunchAgent
-launchctl kickstart -k gui/$(id -u)/com.devteam.kanban-backup
+launchctl kickstart -k gui/$(id -u)/com.aiteamforge.kanban-backup
 ```
 
-**Installed LaunchAgents:**
-- `com.devteam.kanban-backup` - Hourly kanban backups
-- `com.devteam.lcars-health` - LCARS health monitoring
-- `com.aiteamforge.cr-confluence-poller.<team>` - CR poller daemon (one per CR-enabled team; installed only when the team opted in during setup and credentials are present; non-enabled teams' plists are removed automatically on every install/upgrade)
+| Agent | Job |
+|---|---|
+| `com.aiteamforge.kanban-backup` | Board backups |
+| `com.aiteamforge.lcars-health` | LCARS start at login and health checks |
+| `com.aiteamforge.host-ready` | Restores the Mac's configured team tmux sessions at login |
+| `com.aiteamforge.lcars-watch` | LCARS watcher |
+| `com.aiteamforge.auto-upgrade` | Daily upgrade |
+| `com.aiteamforge.cellar-watch` | Updates the working directory after `brew upgrade` |
+| `com.aiteamforge.fleet-reporter` | Reports to Fleet Monitor |
+| `com.aiteamforge.cr-confluence-poller.<team>` | Change request poller, only for teams that opted in and have credentials |
+
+Which agents are present depends on the features you chose. Some installs add others, such as `knowledge-sync`, `fleet-monitor` or `tailscale-funnel`.
 
 ---
 
@@ -665,100 +491,55 @@ launchctl kickstart -k gui/$(id -u)/com.devteam.kanban-backup
 ### Upgrading AITeamForge
 
 ```bash
-# Upgrade framework
-brew upgrade aiteamforge
-
-# Upgrade working directory components
-aiteamforge upgrade
+aiteamforge upgrade --dry-run   # Preview
+aiteamforge upgrade             # Upgrade the framework and the working directory
 ```
 
-**What gets upgraded:**
-- Core scripts and executables
-- Shell helper functions
-- LCARS UI components
-- Fleet Monitor server
-- Team configurations (templates merged with existing)
+One command does both; you do not need `brew upgrade` first. If you run `brew upgrade aiteamforge` alone, the `cellar-watch` agent applies the working directory part. Options are `--dry-run`, `--force` and `--non-interactive`.
 
-**What's preserved:**
-- Kanban board data
-- Custom configurations
-- Team directories
-- Git worktrees
+- **Refreshed:** templates, LCARS, hooks, helper and team scripts, aliases, skills, docs, personas, Claude Code settings and LaunchAgents. Modified template files get a `.backup-<timestamp>` copy.
+- **Preserved:** boards and backups, team configuration, `secrets.env`, credentials, `lcars-ui/config`.
+- The upgrade does not back up the whole working directory.
 
-### Upgrade Process
+Afterwards, run `kb-reload` in shells that were already open, then `aiteamforge doctor`.
 
-1. **Check for updates:**
-   ```bash
-   brew update
-   brew outdated aiteamforge
-   ```
+### Automatic Upgrades
 
-2. **Backup current state:**
-   ```bash
-   tar -czf ~/aiteamforge-backup-$(date +%Y%m%d).tar.gz ~/aiteamforge/
-   ```
+The `com.aiteamforge.auto-upgrade` LaunchAgent runs daily at 03:15 and upgrades when a newer version is available. It logs to `~/aiteamforge/logs/auto-upgrade.log` and shows a macOS notification.
 
-3. **Upgrade framework:**
-   ```bash
-   brew upgrade aiteamforge
-   ```
+- **Pin:** write one version number on a line in `~/aiteamforge/version-pin`. The agent will not upgrade past it. A manual `aiteamforge upgrade` or `brew upgrade` ignores the pin (`aiteamforge upgrade` warns).
+- **Quiet:** put the line `AITEAMFORGE_AUTO_UPGRADE_QUIET=1` in `~/aiteamforge/auto-upgrade.env` to turn off notifications. An export in `~/.zshrc` does not reach the daily job.
+- **Unpin:** delete the file or empty it.
 
-4. **Upgrade working directory:**
-   ```bash
-   aiteamforge upgrade
-   ```
+### Refreshing Dynamic Profiles
 
-5. **Verify upgrade:**
-   ```bash
-   aiteamforge doctor
-   aiteamforge --version
-   ```
-
-6. **Restart services:**
-   ```bash
-   aiteamforge restart
-   ```
-
-### Maintenance Tasks
-
-#### Clean Up Old Worktrees
+Setup does not overwrite an existing AITeamForge iTerm2 dynamic profile, so profile fixes in a new release do not reach it on their own. When release notes mention a profile change, run:
 
 ```bash
-wt-clean
+aiteamforge setup --refresh-profiles
 ```
 
-#### Clean Up Old Backups
+This still runs the setup wizard; choose **Upgrade** when asked.
+
+- **Refreshed (owned by AITeamForge):** `Name`, `Guid`, `Tags`, `Custom Command`, `Mouse Reporting`, `Dynamic Profile Parent Name`, `Background Color`, `Initial URL`
+- **Preserved (yours):** every other key, such as fonts, foreground colors, window size, transparency, scrollback and key mappings
+- **Rollback:** a backup is written first, as `~/Library/Application Support/iTerm2/DynamicProfiles/aiteamforge-lcars.json.bak-<timestamp>`. Copy it over the live file; iTerm2 reloads it.
+
+Design details: [refresh-profiles-design.md](refresh-profiles-design.md).
+
+### Updating Dependencies
 
 ```bash
-# Backups older than 7 days are auto-deleted
-# Manual cleanup:
-find ~/aiteamforge/kanban-backups -mtime +7 -delete
-```
-
-#### Update Dependencies
-
-```bash
-# Update Homebrew packages
 brew upgrade python@3 node jq gh
-
-# Update Claude Code
 npm update -g @anthropic-ai/claude-code
-
-# Update Tailscale
-brew upgrade tailscale
 ```
 
-#### Repair Broken Installation
+### Repairing an Installation
 
 ```bash
-# Run diagnostics
 aiteamforge doctor --verbose
-
-# Attempt automatic repair
 aiteamforge doctor --fix
-
-# Manual repair: re-run setup
-aiteamforge setup
+aiteamforge setup              # Re-run setup
 ```
 
 ---
@@ -767,152 +548,54 @@ aiteamforge setup
 
 ### Environment Variables
 
-```bash
-# Framework location
-echo $AITEAMFORGE_HOME
-# Output: /opt/homebrew/opt/aiteamforge/libexec
+`AITEAMFORGE_DIR` holds the working directory (by default `~/aiteamforge`):
 
-# Working directory location
+```bash
 echo $AITEAMFORGE_DIR
-# Output: /Users/username/aiteamforge
 ```
 
-### Custom Configuration
+### Configuration Files
 
-Edit `~/aiteamforge/config.json` to customize:
-- LCARS port number
-- Fleet Monitor settings
-- Team-specific settings
-- Service startup behavior
+- `~/aiteamforge/.aiteamforge-config`: installation settings
+- `~/.aiteamforge/`: team paths, organization, fleet settings and the Python environment
+- `~/aiteamforge/secrets.env`: your secrets
+
+Re-run `aiteamforge setup` to change settings.
 
 ### Adding Custom Teams
 
-See [ADDING_A_TEAM.md](ADDING_A_TEAM.md) for detailed instructions on creating custom teams.
+See [ADDING_A_TEAM.md](ADDING_A_TEAM.md).
 
-### Scripting with AITeamForge
-
-```bash
-# Non-interactive operations
-aiteamforge status --json | jq .teams
-
-# Programmatic kanban operations
-kb-add "Automated task" --team ios --status backlog
-
-# Batch operations
-for team in ios android firebase; do
-  kb-status $team
-done
-```
-
----
-
-## Tips and Best Practices
-
-### Daily Workflow
-
-1. **Start your team environment:**
-   ```bash
-   aiteamforge start ios
-   ```
-
-2. **Check kanban status:**
-   ```bash
-   kb-list --status in_progress
-   ```
-
-3. **Start working on item:**
-   ```bash
-   kb-run XIOS-0042  # Creates worktree and starts agent
-   ```
-
-4. **Work in worktree with agent assistance:**
-   ```bash
-   ios-picard  # Agent auto-tracks work
-   ```
-
-5. **Create PR when done:**
-   ```bash
-   gh pr create --base "$(kb-pr-base <ITEM-ID>)"  # release branch, else integration branch
-   ```
-
-6. **Clean up:**
-   ```bash
-   kb-done XIOS-0042  # Updates kanban
-   wt-remove xios-0042  # Removes worktree
-   ```
-
-### Parallel Development
-
-Use worktrees to work on multiple features simultaneously:
+### Scripting
 
 ```bash
-# Terminal 1: Feature A
-kb-run XIOS-0042
-cd ~/aiteamforge/worktrees/xios-0042
-ios-picard
-
-# Terminal 2: Feature B
-kb-run XIOS-0043
-cd ~/aiteamforge/worktrees/xios-0043
-ios-beverly
-
-# Each worktree is isolated
-```
-
-### Multi-Team Development
-
-Work across platforms simultaneously:
-
-```bash
-# Start all relevant teams
-aiteamforge start ios android firebase
-
-# Work in each team's context
-# Agents track work to correct team's kanban board
+aiteamforge status --json | jq '.teams'
+aiteamforge status --json | jq '.services.lcars.teams'
 ```
 
 ---
 
 ## Getting Help
 
-### Built-in Help
-
 ```bash
-# Command help
 aiteamforge help
 aiteamforge setup --help
 aiteamforge doctor --help
-
-# Kanban help
 kb-help
-
-# Worktree help
 wt-help
+cc-help
 ```
 
-### Documentation
+Installed documentation is in `~/aiteamforge/docs/`. For a diagnostic report:
 
 ```bash
-# View installed documentation
-ls ~/aiteamforge/docs/
-
-# Key documents
-cat ~/aiteamforge/docs/QUICK_START.md
-cat ~/aiteamforge/docs/INSTALLATION.md
-cat ~/aiteamforge/docs/TROUBLESHOOTING.md
-```
-
-### Diagnostics
-
-```bash
-# Full diagnostic report
 aiteamforge doctor --verbose > ~/aiteamforge-diagnostic-report.txt
 ```
 
 ---
 
 **Next Steps:**
-- Explore [Architecture](ARCHITECTURE.md) to understand the system design
-- Set up [Multi-Machine](MULTI_MACHINE.md) coordination if using multiple machines
-- Check [Troubleshooting](TROUBLESHOOTING.md) for common issues
-- Review [Team Reference](TEAM_REFERENCE.md) for team-specific details
+- [Architecture](ARCHITECTURE.md): system design
+- [Multi-Machine](MULTI_MACHINE.md): more than one machine
+- [Troubleshooting](TROUBLESHOOTING.md): common problems
+- [Team Reference](TEAM_REFERENCE.md): the shipped teams

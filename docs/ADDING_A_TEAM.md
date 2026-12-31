@@ -1,239 +1,158 @@
-# Quick Guide: Adding a New Team
+# Adding a New Team
 
-**Time Required:** ~5 minutes
-**Difficulty:** Easy
+There are two different tasks:
+
+- **[Create a board for your own team](#create-a-board-for-your-own-team)** on an installed Mac.
+- **[Add a team to the framework](#add-a-team-to-the-framework)** so that `aiteamforge setup` offers it. This changes AITeamForge itself.
 
 ---
 
-## Step 1: Create Team Configuration File
+## Create a board for your own team
 
-Create `share/teams/<team-id>.conf`:
+`kb-init-team` is installed in `~/aiteamforge/scripts/`, which the shell environment puts on your PATH. Preview first:
 
 ```bash
-# Team metadata
-TEAM_ID="myteam"                       # REQUIRED: lowercase, no spaces
-TEAM_NAME="My Team Name"               # REQUIRED: display name
-TEAM_DESCRIPTION="Brief description"   # REQUIRED
-TEAM_CATEGORY="platform"               # REQUIRED: platform|infrastructure|project|strategic|coordination
-TEAM_COLOR="#00FF00"                   # HEX color for LCARS
-TEAM_LCARS_PORT="8400"                # Unique port number (8000-9000 range)
-TEAM_TMUX_SOCKET="myteam"             # Unique socket name
-
-# Repositories this team works on
-TEAM_REPOS=(
-    "MyRepo1"
-    "MyRepo2"
-)
-
-# Homebrew packages to install
-TEAM_BREW_DEPS=(
-    "package1"
-    "package2"
-)
-
-# Homebrew casks to install (apps)
-TEAM_BREW_CASK_DEPS=(
-    "my-app"
-)
-
-# Agent personas for this team
-TEAM_AGENTS=(
-    "agent1"     # Brief role description
-    "agent2"
-)
-
-# Script names (will be generated from templates)
-TEAM_STARTUP_SCRIPT="myteam-startup.sh"    # REQUIRED
-TEAM_SHUTDOWN_SCRIPT="myteam-shutdown.sh"  # REQUIRED
-
-# Star Trek theme (optional, for fun)
-TEAM_THEME="My Star Trek Series"
-TEAM_SHIP="My Starship Name"
+kb-init-team --team-id qa --kanban-dir "$HOME/qa/kanban" --dry-run
 ```
 
-**Port Assignment Guidelines:**
-- iOS: 8260+
-- Android: 8280+
-- Firebase: 8240+
-- Academy: 8200+
-- DNS: 8220+
-- Freelance: 8300+
-- Command: 8180+
-- Legal: 8320+
-- Medical: 8340+
-- mainevent (coordination): 8360+
-- **Your team: Pick an unused range (e.g., 8400+)**
+Then run it without `--dry-run`. Run `kb-init-team` with no options to be asked for the team id and kanban directory.
+
+On a Homebrew installation it creates the board file (`qa-board.json`) and the folders around it. It **does not**:
+
+- register the team or give it an LCARS port,
+- create startup, shutdown or connect scripts,
+- add personas or terminals to `cc`.
+
+The installation has no command that registers a brand-new team. If you need a complete team with its own terminals, add it to the framework as described below.
+
+| Option | Meaning |
+|--------|---------|
+| `--team-id <id>` | Lowercase letters, digits and dashes (required) |
+| `--kanban-dir <path>` | Absolute path for the board (required) |
+| `--team-code <CODE>` | Three letters or digits, used in item ids |
+| `--team-name <name>` | Display name |
+| `--working-dir <path>` | Project directory; defaults to the parent of the kanban directory |
+| `--series <CODE>` | Theme pack for the crew |
+| `--lcars-port <port>` | Checked for validity; no port is registered on a Homebrew installation |
+| `--non-interactive` | Fail instead of asking |
+| `--dry-run` | Print the changes without making them |
+| `--check-only` | Report whether the team is set up |
+| `--help` | Full option list |
+
+The ids `ios`, `android`, `firebase` and `mainevent` (and `mainevent-*`) are reserved and are refused.
 
 ---
 
-## Step 2: Add to Team Registry
+## Add a team to the framework
 
-Edit `share/teams/registry.json` and add your team to the `teams` array:
+Work in a clone of [the AITeamForge repository](https://github.com/DoubleNode/homebrew-aiteamforge) and submit the change as a pull request. Editing the copy that Homebrew installed does not last: the next upgrade replaces it.
 
-```json
-{
-  "id": "myteam",
-  "name": "My Team Name",
-  "category": "platform",
-  "description": "Brief description",
-  "color": "#00FF00",
-  "theme": "My Star Trek Series",
-  "icon": "🚀",
-  "order": 11,
-  "recommended": false
-}
-```
+### 1. Create `share/teams/<team-id>.conf`
 
-**Order Guidelines:**
-- Lower numbers appear first in setup wizard
-- Current teams use 1-10
-- Start your team at 11+
-
----
-
-## Step 3: Test Configuration
-
-```bash
-cd homebrew-tap
-./libexec/installers/test-install-team.sh
-```
-
-**Expected Output:**
-```
-Testing team: myteam
-  ✓ Configuration loaded successfully
-  ✓ Validation passed
-```
-
-If you see errors, fix them before proceeding.
-
----
-
-## Step 4: Install Team
-
-```bash
-./libexec/installers/install-team.sh myteam
-```
-
-**What Happens:**
-1. ✅ Installs Homebrew dependencies
-2. ✅ Creates `~/aiteamforge/myteam/` directory structure
-3. ✅ Generates startup/shutdown scripts
-4. ✅ Creates kanban board
-5. ✅ Sets up LCARS port assignments
-6. ✅ Adds agent aliases
-
----
-
-## Step 5: Verify Installation
-
-```bash
-# Check team directory was created
-ls -la ~/aiteamforge/myteam/
-
-# Check startup script exists
-ls -la ~/aiteamforge/myteam-startup.sh
-
-# Check kanban board created
-cat ~/aiteamforge/kanban/myteam-board.json
-
-# Source aliases and try launching an agent
-source ~/aiteamforge/claude_agent_aliases.sh
-myteam-agent1
-```
-
----
-
-## Example: Adding a "QA Team"
-
-### qa.conf
+Copy an existing file and change it. The main settings:
 
 ```bash
 TEAM_ID="qa"
 TEAM_NAME="Quality Assurance"
-TEAM_DESCRIPTION="End-to-end testing and quality assurance"
+TEAM_DESCRIPTION="End-to-end testing"
 TEAM_CATEGORY="platform"
 TEAM_COLOR="#FF00FF"
-TEAM_LCARS_PORT="8400"
+TEAM_LCARS_PORT_BASE="8440"
+TEAM_LCARS_PORT_RANGE="10"
+TEAM_LCARS_PORT="8440"            # deprecated, but still read; use the base
 TEAM_TMUX_SOCKET="qa"
 
-TEAM_REPOS=(
-    "YourOrgApp-iOS"       # replace with your org's repo names
-    "YourOrgApp-Android"
-)
+TEAM_WORKING_DIR="$HOME/qa"
+TEAM_HAS_PROJECTS="false"         # true if each project has its own board
 
-TEAM_BREW_DEPS=(
-    "appium"
-    "selenium"
-)
+TEAM_REPOS=()
+TEAM_BREW_DEPS=()                 # installed with brew when the team is installed
+TEAM_BREW_CASK_DEPS=()
 
-TEAM_BREW_CASK_DEPS=(
-    "android-studio"
-)
-
+# Terminal roles, one terminal per entry
 TEAM_AGENTS=(
-    "tester-alpha"
-    "tester-beta"
-    "automation-lead"
+    "lead"
+    "automation"
 )
+
+# Optional: tmux window names, terminal routing
+AGENT_WINDOWS_lead="lead-cmd planning review notes"
+AGENT_COORDINATOR="lead"          # never receives routed work
+AGENT_ROLES_automation="test,code"  # any of code, test, docs, ui
 
 TEAM_STARTUP_SCRIPT="qa-startup.sh"
 TEAM_SHUTDOWN_SCRIPT="qa-shutdown.sh"
 
-TEAM_THEME="Star Trek: Lower Decks"
-TEAM_SHIP="USS Cerritos"
+TEAM_THEME="Quality"
+TEAM_SHIP="Test Lab"
 ```
 
-### registry.json entry
+`AGENT_TERMINAL_<persona>="<role>"` lines map each persona's `name:` to a terminal role. See `share/teams/academy.conf` and `share/teams/README.md`.
+
+### 2. Pick a port band
+
+Bands must not overlap. Shipped teams use:
+
+| Team | Ports |
+|------|-------|
+| dns | 8180-8189 |
+| academy | 8200-8209 |
+| command | 8230-8239 |
+| legal | 8320-8329 |
+| medical | 8340-8349 |
+| finance | 8360-8369 |
+| spacedock | 8380-8389 |
+| freelance | 8500-8599 |
+| richmond | 8620-8629 |
+
+Ports 8240-8249, 8260-8269, 8280-8289 and 8400-8419 are reserved for retired teams.
+
+### 3. Add personas and prompts
+
+Add the team's persona files under `share/personas/<team-id>/agents/`, and the terminal prompts (`<team-id>-<role>-prompt.txt`) under `share/personas/<team-id>/prompts/`.
+
+### 4. Register it in `share/teams/registry.json`
 
 ```json
 {
   "id": "qa",
   "name": "Quality Assurance",
   "category": "platform",
-  "description": "End-to-end testing and quality assurance",
+  "description": "End-to-end testing",
   "color": "#FF00FF",
-  "theme": "Star Trek: Lower Decks",
+  "theme": "Quality",
   "icon": "🧪",
-  "order": 11,
+  "order": 13,
   "recommended": false
 }
 ```
 
----
+Pick an `order` that no other team uses; lower numbers sort first.
 
-## Checklist
+### 5. Test
 
-- [ ] Created `share/teams/<team-id>.conf` with all required variables
-- [ ] Chose unique LCARS port number (no conflicts)
-- [ ] Added team to `share/teams/registry.json`
-- [ ] Ran `test-install-team.sh` (all tests passed)
-- [ ] Ran `install-team.sh <team-id>` (installed successfully)
-- [ ] Verified team directory created
-- [ ] Verified startup/shutdown scripts exist
-- [ ] Verified kanban board created
-- [ ] Sourced aliases and tested agent launch
+From the repository root:
 
----
+```bash
+jq empty share/teams/registry.json
+./libexec/installers/test-install-team.sh
+```
 
-## Troubleshooting
+The test loads every `.conf` file and checks its required settings. To try a real installation, use a test Mac or account, because this installs Homebrew packages and writes to your home directory:
 
-**Port conflict:**
-Check existing ports: `grep TEAM_LCARS_PORT share/teams/*.conf`
+```bash
+./libexec/installers/install-team.sh qa
+```
 
-**JSON validation error:**
-Validate JSON: `jq empty share/teams/registry.json`
+Add `--project <id>` (and `--client <id>`) for a project-based team.
 
-**Missing homebrew package:**
-Install manually: `brew install <package>`
+### 6. Verify
 
-**Agent alias not working:**
-Source the file: `source ~/aiteamforge/claude_agent_aliases.sh`
+```bash
+ls ~/aiteamforge/qa/
+ls ~/qa/kanban/
+~/aiteamforge/qa-startup.sh
+~/aiteamforge/qa-connect.sh
+```
 
----
-
-## That's It
-
-You've added a new team. No code changes required - just data configuration.
-
-**Welcome to the fleet! 🚀**
+In a team tab, run `cc` to start Claude Code. **`cc` runs with permission prompts bypassed** (`--permission-mode bypassPermissions`).

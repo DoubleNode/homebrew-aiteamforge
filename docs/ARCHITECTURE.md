@@ -1,6 +1,6 @@
 # Architecture Overview
 
-**Technical architecture and design principles of the AITeamForge system**
+**Technical architecture of the AITeamForge system**
 
 ---
 
@@ -10,41 +10,23 @@
 - [Two-Layer Architecture](#two-layer-architecture)
 - [Directory Structure](#directory-structure)
 - [Component Relationships](#component-relationships)
-- [Setup Wizard Orchestration](#setup-wizard-orchestration)
+- [Setup Wizard](#setup-wizard)
 - [Lifecycle Commands](#lifecycle-commands)
+- [Background Services](#background-services)
 - [Configuration System](#configuration-system)
+- [Install Profiles](#install-profiles)
+- [Personas](#personas)
 - [Extension Points](#extension-points)
+- [Security Considerations](#security-considerations)
 
 ---
 
 ## Design Philosophy
 
-### Core Principles
-
-**1. Two-Layer Separation**
-- **Framework layer** (Homebrew-managed) provides immutable product code
-- **Working layer** (user-managed) contains mutable configuration and data
-- Clean separation enables safe upgrades without data loss
-
-**2. Data-Driven Configuration**
-- Teams, agents, and features defined in data files (JSON, `.conf`)
-- Adding teams doesn't require code changes
-- Generic installers read configuration and act accordingly
-
-**3. Idempotent Operations**
-- All operations safe to run multiple times
-- Setup wizard can be re-run to add features
-- Installers check existing state before modifying
-
-**4. Graceful Degradation**
-- Missing optional dependencies don't block installation
-- Service failures are logged but don't crash system
-- Network issues don't prevent local work
-
-**5. Progressive Enhancement**
-- Minimal install works standalone
-- Optional features add capabilities
-- Multi-machine setup is entirely optional
+- **Two layers.** Homebrew owns the product code. Your configuration and data live outside it, so upgrades do not remove them.
+- **Data-driven teams.** Teams are defined in `.conf` files and a registry; installers read them.
+- **Re-runnable setup.** Running setup again on an existing install offers to upgrade, leave it unchanged, or reconfigure.
+- **Local first.** A single Mac works on its own. Multi-machine features are optional.
 
 ---
 
@@ -52,88 +34,23 @@
 
 ### Framework Layer
 
-**Location:** `$(brew --prefix)/opt/aiteamforge/libexec/`
+**Location:** `$(brew --prefix aiteamforge)/libexec/`
 
-**Content:**
-- Core executables and scripts
-- Installer modules
-- Configuration templates
-- Documentation
-- LCARS UI files
-- Skills and helpers
-
-**Management:**
-- Installed via `brew install aiteamforge`
-- Upgraded via `brew upgrade aiteamforge`
-- Read-only to users
-- Rolled back via `brew switch aiteamforge <version>`
-
-**Purpose:**
-- Provides stable, versioned product code
-- Shared across all users on the system
-- Enables clean upgrades
+Executables, installers, templates, team definitions, personas, skills, the LCARS UI, the Fleet Monitor server and documentation. Homebrew installs and replaces it. Do not edit files here.
 
 ### Working Layer
 
-**Location:** `~/aiteamforge/` (or custom location via `--install-dir`)
+**Location:** `~/aiteamforge/` (or the directory given with `--install-dir`)
 
-**Content:**
-- User-specific configuration
-- Kanban board data
-- Team directories
-- Generated scripts
-- Service logs
-- Git worktrees
+Configuration, generated team scripts, copies of the templates and UI, and service logs. `aiteamforge setup` creates it and `aiteamforge upgrade` refreshes it.
 
-**Management:**
-- Created by `aiteamforge setup`
-- Modified by user and agents
-- Persisted across framework upgrades
-- Backed up by user
-
-**Purpose:**
-- Holds user's work and customizations
-- Preserves data during upgrades
-- Allows multiple working directories
-
-### Interaction
+Your boards are not in either layer: each team keeps them in its own working directory, for example `~/academy/kanban/`. Runtime state lives in `~/.aiteamforge/`, and backups in `~/aiteamforge-backups/`.
 
 ```
-┌───────────────────────────────────────┐
-│  Framework Layer (Homebrew)           │
-│  /opt/homebrew/opt/aiteamforge/libexec/  │
-│                                       │
-│  ├── bin/                             │
-│  │   ├── aiteamforge-cli.sh              │
-│  │   └── aiteamforge-setup.sh            │
-│  ├── libexec/                         │
-│  │   ├── commands/                    │
-│  │   ├── installers/                  │
-│  │   └── ui/lib/                      │
-│  ├── share/                           │
-│  │   ├── teams/                       │
-│  │   └── templates/                   │
-│  └── docs/                            │
-└───────────────────────────────────────┘
-              ↓ Reads templates
-              ↓ Generates configs
-              ↓
-┌───────────────────────────────────────┐
-│  Working Layer (User Data)            │
-│  ~/aiteamforge/                          │
-│                                       │
-│  ├── .aiteamforge-config                 │
-│  ├── config.json                      │
-│  ├── teams/                           │
-│  ├── kanban/                          │
-│  ├── claude/                          │
-│  ├── lcars-ui/                        │
-│  ├── fleet-monitor/                   │
-│  └── worktrees/                       │
-└───────────────────────────────────────┘
-              ↑ Users work here
-              ↑ Agents modify data
-              ↑ Services read/write
+Framework (Homebrew)          setup / upgrade          Working layer
+$(brew --prefix aiteamforge)  ─────────────────────>   ~/aiteamforge/
+                                                       ~/.aiteamforge/
+                                                       <team directory>/kanban/
 ```
 
 ---
@@ -157,444 +74,157 @@ environment variable, which `post_install` resolves to the venv interpreter.
 ### Framework Directory
 
 ```
-$(brew --prefix)/opt/aiteamforge/libexec/
-├── bin/
-│   ├── aiteamforge-cli.sh              # Main CLI dispatcher
-│   └── aiteamforge-setup.sh            # Setup wizard entry point
+$(brew --prefix aiteamforge)/libexec/
+├── bin/                  # CLI and setup entry points
 ├── libexec/
-│   ├── commands/                    # Subcommand scripts
-│   │   ├── aiteamforge-doctor.sh       # Health check
-│   │   ├── aiteamforge-status.sh       # Status display
-│   │   ├── aiteamforge-start.sh        # Start services
-│   │   ├── aiteamforge-stop.sh         # Stop services
-│   │   ├── aiteamforge-upgrade.sh      # Upgrade components
-│   │   └── aiteamforge-uninstall.sh    # Uninstall
-│   ├── installers/                  # Installer modules
-│   │   ├── install-team.sh          # Team installer
-│   │   ├── install-shell-env.sh     # Shell environment
-│   │   ├── install-claude.sh        # Claude Code config
-│   │   ├── install-kanban.sh        # LCARS Kanban
-│   │   └── install-fleet.sh         # Fleet Monitor
-│   └── ui/lib/
-│       └── wizard-ui.sh             # UI library for setup wizard
+│   ├── commands/         # doctor, status, start, stop, upgrade, uninstall, ci
+│   ├── installers/       # install-team, install-shell, install-claude-config,
+│   │                     # install-kanban, install-fleet-monitor
+│   └── lib/              # shared libraries, including wizard-ui.sh
 ├── share/
-│   ├── teams/                       # Team definitions
-│   │   ├── ios.conf
-│   │   ├── android.conf
-│   │   ├── firebase.conf
-│   │   └── registry.json
-│   └── templates/                   # Configuration templates
-│       ├── claude-settings.json.template
-│       ├── fleet-config.json.template
-│       └── machine.json.template
-├── lcars-ui/                        # LCARS Kanban web UI
-│   ├── index.html
-│   ├── server.py
-│   ├── css/
-│   ├── js/
-│   └── images/
-├── fleet-monitor/                   # Fleet Monitor server
-│   ├── server/
-│   │   ├── server.js
-│   │   └── package.json
-│   └── client/
-├── scripts/                         # Helper scripts
-│   ├── kanban-helpers.sh
-│   ├── worktree-helpers.sh
-│   └── claude_agent_aliases.sh
-├── kanban-hooks/                    # Kanban automation
-│   ├── kanban-session-start.py
-│   ├── kanban-hook.py
-│   └── kanban-stop.py
-├── skills/                          # Claude Code skills
-│   ├── Kanban Manager/
-│   ├── Project Planner/
-│   └── git-worktree/
-└── docs/                            # Documentation
-    ├── QUICK_START.md
-    ├── INSTALLATION.md
-    ├── USER_GUIDE.md
-    └── ...
+│   ├── teams/            # <team>.conf and registry.json
+│   ├── templates/        # templates rendered into the working layer
+│   ├── lcars-ui/         # LCARS web UI and server
+│   ├── kanban-hooks/     # Claude Code hooks and board tooling
+│   ├── scripts/          # helper scripts
+│   ├── skills/  personas/  claude-mods/
+│   └── config/  iterm2/  terminals/  themes/
+├── fleet-monitor/server/ # Fleet Monitor server
+├── scripts/  tests/
+└── docs/
 ```
 
 ### Working Directory
 
 ```
 ~/aiteamforge/
-├── .aiteamforge-config                 # Installation marker
-├── config.json                      # User configuration
-├── teams/                           # Team-specific files
-│   ├── ios/
-│   │   ├── personas/
-│   │   ├── scripts/
-│   │   └── terminals/
-│   ├── android/
-│   └── firebase/
-├── kanban/                          # Kanban board data
-│   ├── ios-board.json
-│   ├── android-board.json
-│   └── releases/
-├── kanban-backups/                  # Automatic backups
-│   └── ios-board-20260217-1400.json
-├── claude/                          # Claude Code configs
-│   ├── settings.json
-│   ├── current-agent
-│   └── agents/
-│       ├── iOS Development/
-│       ├── Android Development/
-│       └── Firebase Development/
-├── lcars-ui/                        # LCARS instance
-│   └── config/
-├── lcars-ports/                     # Port assignments
-│   ├── ios-picard.port
-│   ├── ios-picard.theme
-│   └── ios-picard.order
-├── fleet-monitor/                   # Fleet Monitor config
-│   ├── config.json
-│   └── data/
-├── scripts/                         # Generated scripts
-│   ├── ios-startup.sh
-│   ├── ios-shutdown.sh
-│   └── shell-env.sh
-├── worktrees/                       # Git worktrees
-│   ├── feature-xios-0042/
-│   └── bugfix-crash/
-├── logs/                            # Service logs
-│   ├── lcars.log
-│   └── fleet-monitor.log
-└── docs/                            # Copied documentation
+├── .aiteamforge-config     # installation configuration (JSON)
+├── .install-profile        # "full" or "cockpit"
+├── .installed-version
+├── <team>-startup.sh       # also -shutdown, -connect, -disconnect
+├── <team>/                 # personas/, scripts/, terminals/
+├── share/                  # aiteamforge-env.sh, aiteamforge-prompt.sh, aliases/
+├── kanban-helpers.sh       # kb-* commands
+├── worktree-helpers.sh     # wt-* commands
+├── kanban-backup.py
+├── secrets.env.template
+├── config/  scripts/  templates/  docs/  skills/  avatars/
+├── kanban-hooks/  lcars-ui/  lcars-ports/  teams/
+├── fleet-monitor/          # when Fleet Monitor or the reporter is installed
+└── logs/                   # for example lcars-server-<team>.log
 ```
+
+Git worktrees created by `kb-run` are placed in each project repository, under `<repository>/worktrees/`.
 
 ---
 
 ## Component Relationships
 
-### Data Flow
-
 ```
-User runs: aiteamforge setup
-         ↓
-    Setup Wizard (aiteamforge-setup.sh)
-         ↓
-    ┌────────────────────┐
-    │ Stage 1: Check Deps│
-    └────────────────────┘
-         ↓
-    ┌────────────────────┐
-    │ Stage 2: Machine ID│
-    └────────────────────┘
-         ↓
-    ┌────────────────────┐
-    │ Stage 3: Select    │
-    │         Teams      │
-    └────────────────────┘
-         ↓
-    ┌────────────────────┐
-    │ Stage 4: Select    │
-    │         Features   │
-    └────────────────────┘
-         ↓
-    Generates config.json
-         ↓
-    ┌─────────────────────────────────────┐
-    │ Stage 5: Run Installers             │
-    ├─────────────────────────────────────┤
-    │  install-team.sh (for each team)    │
-    │       ↓                              │
-    │  install-shell-env.sh                │
-    │       ↓                              │
-    │  install-claude.sh                   │
-    │       ↓                              │
-    │  install-kanban.sh                   │
-    │       ↓                              │
-    │  install-fleet.sh                    │
-    └─────────────────────────────────────┘
-         ↓
-    ┌────────────────────┐
-    │ Stage 6: Summary   │
-    └────────────────────┘
-         ↓
-    Installation Complete
+CLI dispatcher
+├── commands (doctor, status, start, stop, upgrade, uninstall, ci)
+│     read .aiteamforge-config and the runtime state in ~/.aiteamforge/
+└── setup wizard
+      reads share/teams/registry.json
+      ├── install-team.sh            for each selected team
+      │     reads share/teams/<team>.conf; creates team files and scripts
+      ├── install-fleet-monitor.sh   optional server, and the reporter
+      ├── install-shell.sh           environment script, helpers, ~/.zshrc block
+      ├── install-claude-config.sh   ~/.claude/settings.json and hooks
+      └── install-kanban.sh          boards, LCARS UI, LaunchAgents
 ```
 
-### Component Dependencies
-
-```
-aiteamforge CLI
-    ↓
-    ├── Commands (doctor, status, start, stop, etc.)
-    │   ├── Read config.json
-    │   ├── Use wizard-ui.sh for output
-    │   └── Call service scripts
-    │
-    └── Setup Wizard
-        ├── Use wizard-ui.sh for UI
-        ├── Read share/teams/registry.json
-        └── Call Installer Modules
-            ├── install-team.sh
-            │   ├── Read share/teams/<team>.conf
-            │   └── Generate team directories/scripts
-            ├── install-shell-env.sh
-            │   └── Copy scripts/ to working dir
-            ├── install-claude.sh
-            │   ├── Read templates/claude-settings.json.template
-            │   └── Generate claude/settings.json
-            ├── install-kanban.sh
-            │   ├── Copy lcars-ui/ to working dir
-            │   └── Install LaunchAgents
-            └── install-fleet.sh
-                ├── Copy fleet-monitor/ to working dir
-                └── Install fleet server/client
-```
+At runtime, the `kb-*` commands and the Claude Code hooks write each team's board file. That team's LCARS server reads it and serves the web UI on the team's own port. A LaunchAgent copies changed boards to `~/aiteamforge-backups/`. If configured, the fleet reporter sends this Mac's status to a Fleet Monitor server.
 
 ---
 
-## Setup Wizard Orchestration
+## Setup Wizard
 
-### Wizard Stages
+In order:
 
-**Stage 1: Prerequisites Check**
-- Checks for required tools (Python, Node, jq, gh, Git)
-- Checks for optional tools (iTerm2, Claude Code, Tailscale)
-- Offers to install missing tools via Homebrew
-- Aborts if critical dependencies missing
+1. **Dependency check.** Offers to install what is missing.
+2. **Install location.** `~/aiteamforge` by default. On an existing install it offers Upgrade, Preserve or Reconfigure.
+3. **Machine name.** Defaults to the hostname.
+4. **Teams.** A numbered list; Space Dock is always added. Project teams ask for their ids.
+5. **Features.** Shell environment, Claude Code configuration, LCARS Kanban, and Fleet Monitor (skip, new server, or connect).
+6. **Change-request workflow**, per team (off by default).
+7. **Summary and confirmation**, then installation. Installer errors are counted and reported without stopping the others.
 
-**Stage 2: Machine Identity**
-- Prompts for machine name
-- Prompts for user display name
-- Used for Fleet Monitor and logging
-
-**Stage 3: Team Selection**
-- Loads `share/teams/registry.json`
-- Displays teams grouped by category
-- User selects teams (comma or space-separated)
-
-**Stage 4: Feature Selection**
-- LCARS Kanban (yes/no)
-- Fleet Monitor (yes/no, mode selection)
-- Shell Environment (yes/no)
-- Claude Code Config (yes/no)
-- iTerm2 Integration (yes/no)
-
-**Stage 5: Configuration Generation**
-- Creates `~/.aiteamforge/config.json`
-- Records machine identity, teams, features, paths, timestamp
-
-**Stage 6: Installation**
-- Runs installer modules in sequence
-- Shows progress with LCARS-style UI
-- Logs output to `~/aiteamforge/logs/install.log`
-- Continues on installer failures (non-fatal)
-
-**Stage 7: Summary**
-- Shows what was installed successfully
-- Reports warnings/errors
-- Shows manual steps (if any)
-- Displays quick-start commands
-
-### Installer Module Interface
-
-Each installer module:
-- Is a bash script in `libexec/installers/`
-- Is sourced (not executed as subprocess)
-- Has access to `$CONFIG_FILE` variable
-- Returns 0 on success, non-zero on failure
-- Uses wizard-ui.sh functions for output
-- Is idempotent (safe to run multiple times)
-
-**Example module signature:**
-```bash
-#!/bin/bash
-# install-example.sh
-
-install_example() {
-    local config_file="${1:-$HOME/.aiteamforge/config.json}"
-
-    print_section "Installing Example Component"
-
-    # Check if already installed
-    if [ -f "$HOME/aiteamforge/example/.installed" ]; then
-        print_warning "Already installed, skipping"
-        return 0
-    fi
-
-    # Perform installation
-    # ...
-
-    # Mark as installed
-    touch "$HOME/aiteamforge/example/.installed"
-
-    print_success "Example component installed"
-    return 0
-}
-
-# Allow running standalone
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    install_example "$@"
-fi
-```
+The yes/no questions about dependencies, location, features and confirmation need the full word `yes`. `aiteamforge setup --dry-run` stops at the summary.
 
 ---
 
 ## Lifecycle Commands
 
-### aiteamforge start
+| Command | What it does |
+|---------|--------------|
+| `aiteamforge start [all\|lcars\|kanban\|fleet\|agents]` | Starts one LCARS server per configured team, Fleet Monitor if installed, and three LaunchAgents (`kanban-backup`, `lcars-health`, `fleet-reporter`). Opens no terminal windows |
+| `aiteamforge stop [all\|lcars\|kanban\|fleet\|agents]` | Stops those services, for all teams. tmux sessions keep running |
+| `aiteamforge status` | Shows machine, teams and their ports, services, background services, active work, boards and storage |
+| `aiteamforge doctor` | Health checks; exit 0 pass, 1 warnings, 2 failures |
+| `aiteamforge upgrade` | Upgrades the framework and refreshes the working layer |
+| `aiteamforge uninstall` | Removes the working layer; see [what it deletes](TROUBLESHOOTING.md#what-uninstall-deletes) first |
 
-**Purpose:** Start aiteamforge services and team environments
+Only one service can be named per call. To use `--open` or `--persist`, name the service: `aiteamforge start all --open`, `aiteamforge stop all --persist`.
 
-**What it does:**
-1. Reads `config.json` to determine enabled features
-2. Starts LCARS server (if enabled)
-3. Starts Fleet Monitor (if enabled)
-4. Starts team-specific environments (if team specified)
+Team environments are started separately:
 
-**Team startup:**
-- Calls `~/aiteamforge/<team>-startup.sh`
-- Opens iTerm2 windows/tabs (if iTerm2 integration enabled)
-- Initializes kanban board state
-- Starts team-specific services
+- `~/aiteamforge/<team>-startup.sh` creates the tmux sessions, deploys personas and starts LCARS. It opens no windows
+- `~/aiteamforge/<team>-connect.sh` opens the iTerm2 tabs
+- `<team>-disconnect.sh` and `<team>-shutdown.sh` reverse them
 
-### aiteamforge stop
+### Upgrade behavior
 
-**Purpose:** Stop aiteamforge services and close team environments
+`aiteamforge upgrade` refreshes templates, the LCARS UI, hooks, helper and team scripts, aliases, the environment script, skills, docs, personas, Claude settings and hooks, and LaunchAgents. Changed template files get a `.backup-<timestamp>` copy and personas are backed up to `~/aiteamforge-backups/personas/`. Boards, team configuration, `secrets.env` and credentials are preserved. It does not back up the whole working directory.
 
-**What it does:**
-1. Stops team-specific environments
-2. Stops Fleet Monitor
-3. Stops LCARS server
-4. Saves kanban board state
+---
 
-### aiteamforge doctor
+## Background Services
 
-**Purpose:** Comprehensive health check and diagnostics
+LaunchAgents are in `~/Library/LaunchAgents/` with the prefix `com.aiteamforge.`:
 
-**Check categories:**
-- **Dependencies** - External tools (Python, Node, etc.)
-- **Framework** - Framework installation integrity
-- **Config** - Working directory and configuration files
-- **Services** - Running services (LCARS, Fleet Monitor)
-- **Permissions** - File permissions and write access
+| Agent | Purpose |
+|-------|---------|
+| `kanban-backup` | Board backups every 15 minutes, when content changed |
+| `lcars-health` | Starts LCARS servers at login, then checks and restarts them |
+| `host-ready` | Restores the Mac's configured team tmux sessions at login |
+| `lcars-watch` | Restarts LCARS when the installed UI files change |
+| `cellar-watch` | Applies an upgrade after a plain `brew upgrade` |
+| `auto-upgrade` | Daily upgrade at 03:15 |
+| `fleet-reporter` | Status reporting and `kb-msg` delivery, every 60 seconds |
 
-**Output format:**
-- ✓ Pass (green) - Check succeeded
-- ⚠ Warn (yellow) - Non-critical issue
-- ✗ Fail (red) - Critical issue
+Depending on your choices there may also be `fleet-monitor`, `tailscale-funnel`, `knowledge-sync` and `cr-confluence-poller.<team>`.
 
-### aiteamforge status
-
-**Purpose:** Show current environment status
-
-**Displays:**
-- Installed teams
-- Running services with ports
-- Active terminals and agents
-- Kanban summary (items in progress)
-- Fleet Monitor status
-
-### aiteamforge upgrade
-
-**Purpose:** Upgrade working directory components
-
-**What it does:**
-1. Checks for framework updates (via Homebrew)
-2. Backs up current working directory
-3. Updates scripts from framework templates
-4. Merges new configurations with existing
-5. Updates LCARS UI
-6. Updates Fleet Monitor
-7. Preserves user data and customizations
+To hold the current version, put a one-line version number in `~/aiteamforge/version-pin`.
 
 ---
 
 ## Configuration System
 
-### Configuration Files
+| File | Contents |
+|------|----------|
+| `~/aiteamforge/.aiteamforge-config` | Machine, teams, team directories, features, install profile |
+| `~/.aiteamforge/team-paths.json` | Where each team's files and board are |
+| `~/.aiteamforge/organization.yaml` | Organization settings ([details](ORGANIZATION_CONFIG.md)) |
+| `~/.aiteamforge/fleet-config.json` | Fleet reporter mode, server URL and key |
+| `~/.claude/settings.json` | Claude Code settings and hooks |
+| `share/teams/<team>.conf` (framework) | Team definition |
 
-**1. User Configuration (`~/.aiteamforge/config.json`)**
-```json
-{
-  "version": "1.0.0",
-  "machine": {
-    "name": "macbook-pro-office",
-    "hostname": "macbook-pro.local",
-    "user": "John Doe"
-  },
-  "teams": ["ios", "firebase", "academy"],
-  "features": {
-    "kanban": true,
-    "fleet_monitor": false,
-    "shell_env": true,
-    "claude_config": true,
-    "iterm_integration": false
-  },
-  "paths": {
-    "install_dir": "/Users/johndoe/aiteamforge",
-    "config_dir": "/Users/johndoe/.aiteamforge"
-  },
-  "installed_at": "2026-02-17T10:30:00Z"
-}
-```
+A team definition contains, among other things:
 
-**2. Team Configuration (`share/teams/<team>.conf`)**
 ```bash
-TEAM_ID="ios"
-TEAM_NAME="iOS Development"
-TEAM_CATEGORY="platform"
-TEAM_COLOR="#FF9500"
-TEAM_LCARS_PORT="8260"
-TEAM_REPOS=("AcmeCorpApp-iOS" "DNSFramework")  # repo names configured via organization.yaml
-TEAM_BREW_DEPS=("swiftlint" "xcodegen")
-TEAM_AGENTS=("picard" "beverly" "data")
+TEAM_ID="academy"
+TEAM_CATEGORY="infrastructure"
+TEAM_LCARS_PORT_BASE="8200"    # first port of the team's band
+TEAM_LCARS_PORT_RANGE="10"     # number of ports in the band
+TEAM_WORKING_DIR="$HOME/academy"
+TEAM_HAS_PROJECTS="false"
+TEAM_AGENTS=("chancellor" "engineering" "medical" "training")   # terminals
 ```
 
-**3. Fleet Monitor Configuration (`~/aiteamforge/fleet-monitor/config.json`)**
-```json
-{
-  "mode": "server",
-  "port": 3000,
-  "hostname": "0.0.0.0",
-  "sync": {
-    "kanban": true,
-    "interval": 300
-  }
-}
-```
+### Templates
 
-**4. Claude Code Settings (`~/aiteamforge/claude/settings.json`)**
-```json
-{
-  "hooks": {
-    "SessionStart": "~/aiteamforge/kanban-hooks/kanban-session-start.py",
-    "PostToolUse": "~/aiteamforge/kanban-hooks/kanban-hook.py",
-    "Stop": "~/aiteamforge/kanban-hooks/kanban-stop.py"
-  },
-  "mcpServers": {
-    "kanban": {
-      "command": "python3",
-      "args": ["~/aiteamforge/kanban-hooks/kanban_mcp_server.py"]
-    }
-  }
-}
-```
-
-### Template System
-
-Templates in `share/templates/` are processed by installers:
-- Variables like `${TEAM_NAME}` are substituted
-- Conditional blocks are evaluated
-- Result is written to working directory
-
-**Example template processing:**
-```bash
-# Template: share/templates/team-startup.sh.template
-# Becomes: ~/aiteamforge/ios-startup.sh
-
-# Variables available:
-# - ${TEAM_ID}
-# - ${TEAM_NAME}
-# - ${TEAM_LCARS_PORT}
-# - ${INSTALL_DIR}
-```
+Files in `share/templates/` contain `{{NAME}}` placeholders that the installers fill in. For example, `team-startup.sh.template` becomes `~/aiteamforge/academy-startup.sh`.
 
 ---
 
@@ -644,9 +274,7 @@ The table below shows which components are installed by each profile.
 | Team zshrc fragments | Yes | No |
 | Fleet Monitor | Yes | No |
 
-The connect scripts for every available team are always installed regardless of
-profile. This depends on XACA-0160, which renders connect scripts universally rather
-than only for selected teams.
+The connect scripts for every available team are installed by both profiles. One exception to the cockpit column: a mandatory team (Space Dock) is still installed in full.
 
 ### Doctor Integration
 
@@ -655,160 +283,25 @@ When the profile is `cockpit`, checks for kanban boards, LCARS servers, team
 directories, and other cockpit-excluded components are skipped entirely — they are
 absent by design, not by error.
 
-```
-aiteamforge doctor (cockpit install)
-  ✓ Dependencies
-  ✓ Framework installation
-  ✓ Connect scripts
-  ✓ Python venv (iterm2)
-  ✓ Dynamic profile
-  — Kanban boards        [skipped: cockpit profile]
-  — LCARS server         [skipped: cockpit profile]
-  — Team directories     [skipped: cockpit profile]
-```
-
 ### Design Rationale
 
-**Why cockpit exists:** Some machines — laptops, second workstations, thin clients —
-only ever connect *into* teams running on a primary dev machine over Tailscale. A
-full install on these machines creates ~300 MB of team infrastructure that is never
-used locally. The cockpit profile ships only what is needed to open a remote
-session.
+**Why cockpit exists:** some Macs only ever connect to teams running on another machine. They do not need local boards or servers. See [Cockpit Install](MULTI_MACHINE.md#cockpit-install) for how to use it.
 
-**Why the profile is immutable per install:** Mixing partial and full components in
-the same working directory risks inconsistent state. If a cockpit user later needs
-full capabilities, they re-run `aiteamforge setup` without `--cockpit-only`. There is
-no in-place migration path.
-
-**XACA-0160 dependency:** The cockpit profile relies on XACA-0160 (always render all
-connect scripts for every team) so that cockpit machines receive a complete set of
-`<team>-connect.sh` scripts without requiring team selection during setup.
+**Changing profile:** run `aiteamforge setup` again, with `--cockpit-only` for a cockpit or without it for a full install. When changing to a full install, choose `R` (Reconfigure); the default, Upgrade, skips the team and feature questions. There is no in-place migration.
 
 ---
 
-## Per-Team Persona Architecture (XACA-0285)
+## Personas
 
-### Overview
-
-Claude Code agent personas are deployed per-team-repository rather than user-level. This architecture reduces token usage ~85% by loading only the personas for the team you're currently working in, and allows teams to version-control and own their persona definitions.
-
-### Three-Layer Model
-
-**1. Master (canonical source):** `~/dev-team/.claude/agents-master/`
-- All 68 persona files organized by team slug: `academy/`, `ios/`, `android/`, `firebase/`, `command/`, `dns/`, `finance/`, `legal/`, `medical/`, `mainevent/`, `freelance/`
-- Maintained by Academy team
-- Tracked in main git repo
-
-**2. Manifest:** `~/dev-team/.claude/personas-manifest.json`
-- JSON file listing which teams deploy to which repositories
-- 13 deployment entries (e.g., iOS repo gets iOS + MainEvent personas)
-- Single source of truth for "which personas go where"
-- Editable for hot-swaps and dynamic persona variants
-
-**3. Team repo deployments:** `<team-repo>/.claude/agents/`
-- Synced copies of the appropriate master personas
-- Per-repo git-tracked (not symlinks)
-- Token-loaded per-session: opening iOS terminal loads only iOS + MainEvent personas (~14), not all 68
-
-### Install Flow
-
-During `aiteamforge setup --install-path <dir>`:
-
-1. Framework copies `.claude/agents-master/` and `.claude/personas-manifest.json` from tap share (if not present)
-2. `install-claude-config.sh` calls `kb-sync-personas sync --all`
-3. Each team repo's `.claude/agents/` is populated from master based on manifest
-4. User-level `~/.claude/agents/` remains empty post-migration
-
-### Sync Mechanism
-
-The `kb-sync-personas` command (from Academy's `~/dev-team/scripts/`) reads master and manifest, then:
-- `sync <team|--all>` — Copy master files to target repos
-- `check [team]` — Detect drift; exit 1 on mismatch
-- `diff <team>` — Show per-file diffs vs. master
-- `list` — Show all deployments and their status
-
-**Safety guardrails:**
-- Refuses to write into `/worktrees/` (preserves parallel development)
-- Skips missing target repos with WARN
-- Writes `.synced-from-master` marker (timestamp, commit SHA, schema version)
-
-### Token Savings
-
-| Context | Pre-XACA-0285 | Post-XACA-0285 | Reduction |
-|---------|---------------|----------------|-----------|
-| iOS dev session | 68 personas | 14 (iOS + MainEvent) | ~79% |
-| Android dev session | 68 personas | 14 (Android + MainEvent) | ~79% |
-| Firebase dev session | 68 personas | 14 (Firebase + MainEvent) | ~79% |
-| Academy session | 68 personas | 4 (Academy only) | ~94% |
-| Average across fleet | 68 personas | 11 (median) | ~85% |
-
-### Naming Disambiguation
-
-Two collisions were resolved by suffix:
-- `janeway` (Command team, Strategic) remains
-- `janeway-me` (MainEvent team, Lead Feature) — renamed to avoid collision
-- `paris` (Command team, Communications) remains
-- `paris-me` (MainEvent team, UX) — renamed to avoid collision
-
-The rename applies to both frontmatter `name:` field and Task subagent_type references.
-
-### Multi-Machine Sync
-
-On a fresh machine or after pulling from main:
-```bash
-~/dev-team/scripts/kb-sync-personas sync --all
-```
-
-Master is canonical; per-repo edits are valid but sync overwrites them. Use the manifest to describe variants; edit master for shared updates.
+Persona files define how each terminal's agent behaves. They ship with the framework in `share/personas/`, are installed per team under `~/aiteamforge/<team>/personas/`, and are deployed for Claude Code by the team's startup script, so a session loads only its own team's personas. `aiteamforge upgrade` refreshes them and keeps backups of the previous copies in `~/aiteamforge-backups/personas/`.
 
 ---
 
 ## Extension Points
 
-### Adding New Teams
+### Adding Teams
 
-1. Create `share/teams/newteam.conf`
-2. Add entry to `share/teams/registry.json`
-3. Run `aiteamforge setup` and select new team
-
-No code changes required - team installer reads configuration.
-
-### Adding New Features
-
-1. Create installer module: `libexec/installers/install-newfeature.sh`
-2. Add feature prompt in `aiteamforge-setup.sh` Stage 4
-3. Add installer call in `aiteamforge-setup.sh` Stage 6
-4. Update `config.json` schema to include feature flag
-
-### Custom Commands
-
-Add new commands in `libexec/commands/`:
-```bash
-# libexec/commands/aiteamforge-mycommand.sh
-#!/bin/bash
-# Implementation
-```
-
-Update `bin/aiteamforge-cli.sh` dispatcher:
-```bash
-case "${1:-}" in
-  mycommand)
-    shift
-    exec "${AITEAMFORGE_HOME}/libexec/commands/aiteamforge-mycommand.sh" "$@"
-    ;;
-esac
-```
-
-### Custom Installers
-
-Create custom installer for special setup:
-```bash
-# ~/my-custom-installer.sh
-source "$(brew --prefix)/opt/aiteamforge/libexec/ui/lib/wizard-ui.sh"
-
-print_header "My Custom Setup"
-# ... installation logic ...
-```
+For your own install, `kb-init-team` creates a kanban board only, not terminals, personas or startup scripts. To add a team to the tap itself, add `share/teams/<team>.conf`, an entry in `share/teams/registry.json` and its persona files. See [Adding a Team](ADDING_A_TEAM.md).
 
 ### CR (Change Request) Lifecycle Axis
 
@@ -817,7 +310,7 @@ The kanban schema supports an optional CR-lifecycle axis layered orthogonally to
 **Three orthogonal axes per item:**
 1. **`status`** — kanban workflow state (`backlog`, `in_progress`, `pr_review`, `completed`, …). Pre-existing.
 2. **`releaseAssignment`** — environment promotion track (`DEV`, `QA`, `BETA`, `PROD`, …). Pre-existing.
-3. **`crState`** — CR lifecycle state (`cr-drafted`, `cr-published`, `cr-submitted`, `cr-approved`, `implementing`, `deployed-dev`, `deployed-prod`, `emergency-deployed`, `cr-closed`, …). Added by XACA-0291. `cr-published` (rank 5, between `cr-drafted`=0 and `cr-submitted`=10) was added by XACA-0895 to split "local draft, nothing published" from "Confluence page live, CR-Proper link not yet appended" — previously both conditions were carried by `cr-drafted` alone. `cr-closed` is a manual terminal archive state (XACA-0349) — reachable from any state via `kb-cr close`; does not increment `pushback_count`.
+3. **`crState`** — CR lifecycle state (`cr-drafted`, `cr-published`, `cr-submitted`, `cr-approved`, `implementing`, `deployed-dev`, `deployed-prod`, `emergency-deployed`, `cr-closed`, …). `cr-published` (rank 5, between `cr-drafted`=0 and `cr-submitted`=10) splits "local draft, nothing published" from "Confluence page live, CR-Proper link not yet appended". `cr-closed` is a manual terminal archive state — reachable from any state via `kb-cr close`; does not increment `pushback_count`.
 
 The three axes do not gate each other. An item can be `status=in_progress`, `releaseAssignment=PROD`, `crState=cr-approved` simultaneously. State transitions on one axis do not constrain the others.
 
@@ -825,73 +318,27 @@ The three axes do not gate each other. An item can be `status=in_progress`, `rel
 
 **Disabled-state invariant.** When `crSupport.enabled=false` (or absent), every `kb-cr` subcommand exits 0 with a single informational message and performs zero side effects. UI components that consume CR fields short-circuit symmetrically. The migration script adds `crStates` + `teamConfig.crSupport={enabled:false}` to a board without touching item-level data — the board behaves byte-for-byte like its pre-migration state until the flag is flipped. This is what makes the system safely reversible per board.
 
-See `homebrew-tap/share/templates/kanban/cr-schema.json` for the canonical schema and the [CR Schema Opt-In Workflow](USER_GUIDE.md#cr-change-request-schema--opt-in-workflow) section of the User Guide for operator instructions.
+See `share/templates/kanban/cr-schema.json` in the framework for the canonical schema and the [CR Schema Opt-In Workflow](USER_GUIDE.md#cr-change-request-schema--opt-in-workflow) section of the User Guide for operator instructions.
 
 ---
 
-## Performance Considerations
+### Adding Features (tap contributors)
 
-### Startup Time
+Add an installer in `libexec/installers/`, a prompt and a call in `bin/aiteamforge-setup.sh`, and record the choice in `.aiteamforge-config`.
 
-- **Initial setup:** 5-10 minutes (includes dependency installation)
-- **Team start:** 2-5 seconds per team
-- **LCARS start:** < 1 second
-- **Fleet Monitor start:** 1-2 seconds
+### Custom Commands
 
-### Memory Usage
-
-- **LCARS server:** ~50 MB
-- **Fleet Monitor:** ~100 MB
-- **Claude Code agent:** ~500 MB per agent
-- **Total baseline:** ~200 MB without agents
-
-### Disk Usage
-
-- **Framework:** ~100 MB
-- **Working directory:** ~500 MB (excluding kanban data and worktrees)
-- **Kanban backups:** ~10 MB (grows with board size)
-- **Fleet Monitor data:** ~50 MB (grows with fleet size)
+Add a script in `libexec/commands/` and a case label for it in `bin/aiteamforge-cli.sh`.
 
 ---
 
 ## Security Considerations
 
-### Credentials and Secrets
-
-- **Never stored in config files** - Use macOS Keychain or environment variables
-- **GitHub CLI authentication** - Handled by `gh` with OAuth
-- **Claude Code authentication** - Handled by Claude SDK
-- **Tailscale authentication** - Handled by Tailscale app
-
-### Network Security
-
-- **Fleet Monitor** - HTTP by default, HTTPS via Tailscale Funnel
-- **LCARS** - Localhost only by default
-- **Tailscale** - End-to-end encrypted VPN
-
-### File Permissions
-
-- **Working directory:** User-owned, mode 755
-- **Scripts:** Executable by user only
-- **Configs:** Readable/writable by user only
-
----
-
-## Future Architecture Enhancements
-
-### Planned
-
-- **Plugin system** - Load third-party extensions
-- **API server** - REST API for external integrations
-- **Event system** - Pub/sub for component communication
-- **Remote execution** - Run commands on remote machines via Fleet Monitor
-
-### Possible
-
-- **Container support** - Run in Docker/Podman
-- **Cloud sync** - Sync configuration to cloud storage
-- **Web UI** - Full web-based management interface
-- **Mobile app** - iOS/Android app for monitoring
+- **Claude Code permissions.** `cc` starts Claude Code with permission prompts bypassed (`--permission-mode bypassPermissions`), so the agent runs commands without asking.
+- **Secrets on disk.** `~/aiteamforge/secrets.env`, `~/.aiteamforge/fleet-config.json` (access key) and `~/.config/aiteamforge/confluence-credentials.json` can hold secrets in plain text. Keep them private and out of version control.
+- **Tool sign-in** for GitHub CLI, Claude Code and Tailscale is handled by those tools.
+- **LCARS** binds loopback plus the Tailscale address when one is detected. See [LCARS Network Binding](LCARS-NETWORK-BINDING.md).
+- **Fleet Monitor** listens on all interfaces over HTTP and accepts writes without a key unless one is set. Setup may also configure Tailscale Funnel, which is public. See [Securing the Server](MULTI_MACHINE.md#securing-the-server).
 
 ---
 

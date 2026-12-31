@@ -1,392 +1,296 @@
 # Multi-Machine Setup Guide
 
-**Connect multiple aiteamforge installations for coordinated development**
+**Watch several Macs from one dashboard, and connect to a team running on another Mac**
 
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
-- [Fleet Monitor Architecture](#fleet-monitor-architecture)
 - [Tailscale Setup](#tailscale-setup)
 - [Server Configuration](#server-configuration)
 - [Client Configuration](#client-configuration)
-- [Hybrid Configuration](#hybrid-configuration)
+- [Securing the Server](#securing-the-server)
+- [Connecting to a Team on Another Mac](#connecting-to-a-team-on-another-mac)
+- [Cockpit Install](#cockpit-install)
+- [Fleet Monitor API](#fleet-monitor-api)
 - [Fleet System Names](#fleet-system-names)
-- [Service Discovery](#service-discovery)
-- [Shared Kanban State](#shared-kanban-state)
-- [Monitoring Agents](#monitoring-agents)
 - [Troubleshooting Network Issues](#troubleshooting-network-issues)
 
 ---
 
 ## Overview
 
-AITeamForge supports multi-machine setups through **Fleet Monitor**, a distributed system for coordinating development across multiple machines.
+There are two independent multi-machine features:
 
-### Use Cases
+| Feature | What it does |
+|---------|--------------|
+| **Fleet Monitor** | A web server on one Mac. Each Mac reports to it, and its dashboard shows machines, sessions and work in progress |
+| **Remote connect** | `<team>-connect.sh <host>` opens a team that is running on another Mac, over SSH |
 
-- **Main workstation + secondary machines** - Distribute workload across multiple Macs
-- **Office + home machines** - Continue work seamlessly between locations
-- **Team collaboration** - Multiple developers sharing kanban state
-- **Build farm** - Dedicated machines for CI/CD and testing
+Neither one synchronizes kanban boards. Each board lives on the Mac that runs the team. Fleet Monitor shows what machines report to it; it does not merge boards or write them back.
 
-### Architecture Modes
+### Fleet Monitor modes
 
-| Mode | Description | Use Case |
-|------|-------------|----------|
-| **Standalone** | Single machine, no networking | Default, single-machine development |
-| **Server** | Central coordinator, hosts Fleet Monitor | Main workstation, always running |
-| **Client** | Connects to server, reports status | Secondary machines, mobile setups |
-| **Hybrid** | Acts as both server and client | Advanced: peer-to-peer networks |
+The setup wizard offers three choices:
 
----
-
-## Fleet Monitor Architecture
-
-Fleet Monitor provides:
-- **Machine registration** - Each machine reports identity and status
-- **Agent status tracking** - Monitor which agents are active on which machines
-- **Kanban aggregation** - View all kanban boards across machines
-- **Service health monitoring** - Track LCARS and other services
-- **Cross-machine coordination** - Coordinate parallel development
-
-### Components
+| Choice | Result on this Mac |
+|--------|--------------------|
+| 1. Skip (default) | No dashboard server and no status reporting |
+| 2. New Server | Runs the dashboard server on port 3000 and reports to itself |
+| 3. Connect | Reports to an existing server; runs no dashboard |
 
 ```
-┌─────────────────┐         ┌─────────────────┐
-│  Machine A      │         │  Machine B      │
-│  (Server)       │◄────────┤  (Client)       │
-│                 │  HTTP   │                 │
-│  Fleet Monitor  │         │  Fleet Client   │
-│  :3000          │────────►│  Reports Status │
-│                 │         │                 │
-│  LCARS :8082    │         │  LCARS :8082    │
-│  Kanban Boards  │         │  Kanban Boards  │
-└─────────────────┘         └─────────────────┘
-         │                           │
-         │       Tailscale VPN       │
-         └───────────────────────────┘
-              (Secure tunnel)
+  Mac A (server)                      Mac B (connect)
+  Fleet Monitor :3000  <── HTTP ───   fleet reporter, every 60 seconds
+  fleet reporter (reports to itself)
 ```
 
-### Data Flow
-
-1. **Client machines** periodically POST status to server
-2. **Server** aggregates data from all clients
-3. **Dashboard** displays unified view of entire fleet
-4. **Kanban sync** (optional) keeps boards in sync across machines
+The **fleet reporter** is a LaunchAgent (`com.aiteamforge.fleet-reporter`) that runs every 60 seconds. It is installed even when you choose Skip, because it also delivers cross-machine `kb-msg` messages.
 
 ---
 
 ## Tailscale Setup
 
-Tailscale provides secure networking between machines without port forwarding or firewall configuration.
+Tailscale is one way to let your Macs reach each other without port forwarding. Any network in which they can reach each other also works.
 
-> **Note:** this section covers Tailscale for **Fleet Monitor** (the
-> cross-machine coordinator on its own port, e.g. 3000). Each **team's LCARS
-> kanban dashboard** (`lcars-ui/server.py`, one port per team) has its own,
-> separate Tailscale-aware bind control — see
-> [LCARS-NETWORK-BINDING.md](LCARS-NETWORK-BINDING.md) for how to reach a
-> team's dashboard from another machine over the tailnet.
+1. Install Tailscale on each Mac: <https://tailscale.com/download>
+2. Sign in on each Mac with the same account.
+3. Check that they see each other:
 
-### Why Tailscale?
+   ```bash
+   tailscale status
+   ```
 
-- **Zero-config VPN** - Machines connect automatically
-- **No port forwarding** - Works behind NATs and firewalls
-- **Encrypted** - All traffic is encrypted end-to-end
-- **Fast** - Direct peer-to-peer connections when possible
-- **Funnel support** - Expose services with HTTPS
+4. Optional: enable **MagicDNS** in the Tailscale admin console so you can use machine names instead of IP addresses.
 
-### Installing Tailscale
+Each team's LCARS dashboard has its own bind control. See [LCARS-NETWORK-BINDING.md](LCARS-NETWORK-BINDING.md) for how to reach a team dashboard from another machine.
 
-#### Step 1: Install on All Machines
+### Tailscale Funnel: check it after setup
 
-```bash
-# Install Tailscale
-brew install --cask tailscale
+**Tailscale Funnel publishes a service to the public internet, not just to your tailnet.**
 
-# Or download from: https://tailscale.com/download
-```
+If Tailscale is installed when you choose New Server or Connect, setup writes `~/aiteamforge/tailscale-funnel-restore.sh` and a LaunchAgent (`~/Library/LaunchAgents/com.aiteamforge.tailscale-funnel.plist`) that runs it at login. When Tailscale is signed in and Funnel is enabled for your account, setup also configures Funnel without asking. The script can publish team LCARS dashboards as well.
 
-#### Step 2: Create Tailscale Account
-
-1. Sign up at [tailscale.com](https://tailscale.com)
-2. Choose authentication provider (Google, GitHub, Microsoft, etc.)
-
-#### Step 3: Connect Each Machine
-
-On **each machine** you want to connect:
+After setup, look at what is published:
 
 ```bash
-# Open Tailscale app (appears in menu bar)
-# Click "Connect" or "Log in"
-# Authenticate via browser
-
-# Verify connection
-tailscale status
+tailscale funnel status
 ```
 
-**Example output:**
-```
-100.64.0.1    macbook-pro-office    user@    macOS   active
-100.64.0.2    macbook-air-home      user@    macOS   active
-100.64.0.3    mac-mini-server       user@    macOS   active
-```
-
-#### Step 4: Enable MagicDNS
-
-MagicDNS allows using machine names instead of IP addresses.
-
-1. Open Tailscale admin console: https://login.tailscale.com/admin
-2. Navigate to **DNS** settings
-3. Enable **MagicDNS**
-
-Now you can access machines by name:
-```bash
-# Instead of: http://100.64.0.1:3000
-# Use: http://macbook-pro-office:3000
-```
-
-#### Step 5: Enable Funnel (Optional)
-
-Funnel exposes services with HTTPS certificates.
+To turn it off:
 
 ```bash
-# Enable Funnel for Fleet Monitor
-tailscale funnel 3000
-
-# Enable Funnel for LCARS
-tailscale funnel 8082
+launchctl unload ~/Library/LaunchAgents/com.aiteamforge.tailscale-funnel.plist
+rm ~/Library/LaunchAgents/com.aiteamforge.tailscale-funnel.plist
+tailscale funnel reset
 ```
 
-**Note:** Funnel requires admin approval in Tailscale console for some plans.
+`tailscale funnel reset` removes all Funnel routes on the Mac, including any you added yourself.
 
 ---
 
 ## Server Configuration
 
-The **server machine** hosts the Fleet Monitor service and acts as the central coordinator.
+Pick a Mac that is usually on.
 
-### Prerequisites
-
-- Tailscale installed and connected
-- AITeamForge installed
-- Machine that's usually running (main workstation or dedicated server)
-
-### Setup Steps
-
-#### Step 1: Run Setup Wizard
+### Set up
 
 ```bash
 aiteamforge setup
 ```
 
-During feature selection:
-- **Fleet Monitor:** Yes
-- **Fleet Monitor Mode:** Server
-- **Fleet Monitor Port:** 3000 (default)
+At the Fleet Monitor question, choose **2) New Server**. Setup copies the server into `~/aiteamforge/fleet-monitor/server/`, installs its Node packages, and installs the LaunchAgent `~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist`, which starts the server at login and restarts it if it dies.
 
-#### Step 2: Configure Machine Identity
+Then [set an access key](#securing-the-server) before other machines can reach it.
 
-When prompted:
-- **Machine name:** Choose descriptive name (e.g., "macbook-pro-office")
-- **User display name:** Your name
-
-#### Step 3: Verify Configuration
+### Verify
 
 ```bash
-# Check Fleet Monitor config
-cat ~/aiteamforge/fleet-monitor/config.json
-```
-
-**Example server config:**
-```json
-{
-  "mode": "server",
-  "port": 3000,
-  "hostname": "0.0.0.0",
-  "machines": [],
-  "sync": {
-    "kanban": false,
-    "interval": 60
-  }
-}
-```
-
-#### Step 4: Start Fleet Monitor
-
-```bash
-# Start Fleet Monitor
-aiteamforge start fleet-monitor
-
-# Verify it's running
 curl http://localhost:3000/api/health
-# Expected: {"status":"ok","version":"1.0.0"}
 ```
 
-#### Step 5: Access Dashboard
+The response contains `"status":"operational"`, the uptime, and the number of machines and teams tracked. Open the dashboard at `http://localhost:3000`, or from another Mac at `http://<server-host>:3000`.
 
-Open in browser:
-```
-http://localhost:3000
-```
+### Manage
 
-**Via Tailscale from other machines:**
-```
-http://macbook-pro-office:3000
-```
-
-**Via Tailscale Funnel (if enabled):**
-```
-https://macbook-pro-office.TAILNET.ts.net:3000
-```
-
-### Server Management
+The launchd label inside the server's plist is `com.devteam.fleet-monitor`.
 
 ```bash
-# Check Fleet Monitor status
 aiteamforge status
+aiteamforge start fleet
 
-# View Fleet Monitor logs
-tail -f ~/aiteamforge/logs/fleet-monitor.log
+# Restart the server
+launchctl kickstart -k gui/$(id -u)/com.devteam.fleet-monitor
 
-# Restart Fleet Monitor
-aiteamforge restart fleet-monitor
+# Stop it until you load it again
+launchctl unload ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
 
-# Stop Fleet Monitor
-aiteamforge stop fleet-monitor
+# Start it again
+launchctl load ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
 ```
+
+Use the `launchctl` commands to stop or restart: launchd restarts a server that is only killed.
+
+Logs:
+
+| Started by | Log |
+|------------|-----|
+| LaunchAgent | `~/aiteamforge/logs/fleet-monitor.log` and `fleet-monitor.error.log` |
+| `aiteamforge start fleet` | `/tmp/fleet-monitor.log` |
+
+To use another port, set `FLEET_MONITOR_PORT` when you run setup, and use that port in every client's server URL.
 
 ---
 
 ## Client Configuration
 
-**Client machines** report their status to the server but don't host the Fleet Monitor dashboard.
-
-### Prerequisites
-
-- Tailscale installed and connected
-- AITeamForge installed
-- Know server machine's Tailscale hostname or IP
-
-### Setup Steps
-
-#### Step 1: Run Setup Wizard
-
 ```bash
 aiteamforge setup
 ```
 
-During feature selection:
-- **Fleet Monitor:** Yes
-- **Fleet Monitor Mode:** Client
-- **Server Address:** Enter server's Tailscale hostname (e.g., "macbook-pro-office:3000")
+At the Fleet Monitor question, choose **3) Connect** and enter the server URL without a path, for example `http://<server-host>:3000`.
 
-#### Step 2: Configure Machine Identity
+Setup writes `~/.aiteamforge/fleet-config.json`:
 
-When prompted:
-- **Machine name:** Choose descriptive name (e.g., "macbook-air-home")
-- **User display name:** Your name
-
-#### Step 3: Verify Configuration
-
-```bash
-# Check Fleet Monitor config
-cat ~/aiteamforge/fleet-monitor/config.json
-```
-
-**Example client config:**
 ```json
 {
   "mode": "client",
-  "server": "http://macbook-pro-office:3000",
-  "machine": {
-    "name": "macbook-air-home",
-    "user": "John Doe",
-    "hostname": "macbook-air-home.local"
+  "centralServer": {
+    "enabled": true,
+    "apiEndpoint": "http://<server-host>:3000/api/status",
+    "authToken": ""
   },
-  "report_interval": 60
+  "localServer": { "enabled": false, "port": 3000 },
+  "reporting": { "interval": 60 },
+  "dashboardGroup": ""
 }
 ```
 
-#### Step 4: Start Fleet Monitor Client
+If the server has an access key, [give it to this Mac](#securing-the-server).
+
+A client runs no server of its own. Check the reporter:
 
 ```bash
-# Start Fleet Monitor client
-aiteamforge start fleet-monitor
-
-# Verify it's reporting
-curl http://localhost:3000/api/status
+launchctl list com.aiteamforge.fleet-reporter
+tail -20 ~/aiteamforge/logs/fleet-reporter.log
+tail -20 ~/aiteamforge/logs/fleet-reporter.error.log
 ```
 
-#### Step 5: Verify on Server
-
-On the **server machine**, check if client is registered:
+On the server, the Mac appears in the dashboard and in:
 
 ```bash
-# Via API
-curl http://localhost:3000/api/machines
-
-# Via dashboard
-open http://localhost:3000
-# You should see the client machine listed
+curl http://localhost:3000/api/machines/list
 ```
 
-### Client Management
-
-```bash
-# Check client status
-aiteamforge status
-
-# View client logs
-tail -f ~/aiteamforge/logs/fleet-monitor-client.log
-
-# Restart client
-aiteamforge restart fleet-monitor
-
-# Stop client
-aiteamforge stop fleet-monitor
-```
+A machine is flagged after 2 minutes without a report and shown offline after 3 minutes.
 
 ---
 
-## Hybrid Configuration
+## Securing the Server
 
-**Hybrid mode** allows a machine to act as both server (hosting dashboard) and client (reporting to another server). This creates peer-to-peer networks.
+**Without an access key, the server accepts writes from anyone who can reach its port.** This includes the reporting endpoint `POST /api/status` and the administrative routes (dashboards, epics, stored integration credentials, machine nicknames). The server listens on all network interfaces. Most read requests, including the dashboard, need no key even when one is set. Token reports, encrypted vault secrets, `kb-msg` messages, notification settings and CI fallback switches do need it. **The names and details of stored credentials can be read without a key**, though not the secret values.
 
-### Use Case
+Two environment variables on the **server** control this:
 
-- Multiple developers each running their own server
-- Mutual monitoring across team
-- Decentralized architecture
+| Variable | Protects |
+|----------|----------|
+| `FLEET_AUTH_TOKEN` | Reporting and other machine-to-machine writes. Also the administrative routes while `FLEET_ADMIN_TOKEN` is unset |
+| `FLEET_ADMIN_TOKEN` | Administrative routes, so that a reporting machine cannot use them |
 
-### Setup
+A blank value counts as unset.
+
+### Set the key on the server
+
+Generate a key (`openssl rand -hex 32` produces a suitable one) and add it to the server's LaunchAgent. `read -rs` waits for you to paste the key and press Return, and keeps it out of your shell history:
 
 ```bash
-aiteamforge setup
+read -rs FLEET_KEY
+/usr/libexec/PlistBuddy \
+  -c "Add :EnvironmentVariables:FLEET_AUTH_TOKEN string $FLEET_KEY" \
+  ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
+unset FLEET_KEY
+chmod 600 ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
+launchctl unload ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
+launchctl load ~/Library/LaunchAgents/com.aiteamforge.fleet-monitor.plist
 ```
 
-During feature selection:
-- **Fleet Monitor:** Yes
-- **Fleet Monitor Mode:** Hybrid
-- **Server Port:** 3000
-- **Report to Server:** Enter another server's address
+The key is stored in that file in plain text. Running setup again rewrites the file, so add the key again afterwards. A server started with `aiteamforge start fleet` takes the variable from your shell instead.
 
-**Example hybrid config:**
-```json
-{
-  "mode": "hybrid",
-  "server": {
-    "port": 3000,
-    "hostname": "0.0.0.0"
-  },
-  "client": {
-    "report_to": "http://other-machine:3000",
-    "interval": 60
-  }
-}
+### Give the key to each reporting Mac
+
+Do this on every client, and on the server itself because it reports too. Copy the key to the clipboard, then:
+
+```bash
+pbpaste | ~/aiteamforge/scripts/kb-msg-provision --fleet-token-stdin
 ```
+
+This stores it in `~/.aiteamforge/fleet-config.json` without putting it in your shell history. Keys must be 16 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -`.
+
+---
+
+## Connecting to a Team on Another Mac
+
+The team runs on the remote Mac. Your Mac only opens windows onto it.
+
+Requirements:
+
+- SSH from your Mac to `<host>` works with a key, without a password prompt
+- The team is already started on `<host>` (`~/aiteamforge/<team>-startup.sh` there)
+- iTerm2 and the team's connect script on your Mac
+
+```bash
+~/aiteamforge/<team>-connect.sh <host>
+```
+
+This opens an iTerm2 window with the team's LCARS tab and one tab per terminal. For project teams the host comes first:
+
+```bash
+~/aiteamforge/freelance-connect.sh <host> <client> <project>
+```
+
+With no host, or with `--local`, the script connects to the team on this Mac. Close the connection with `~/aiteamforge/<team>-disconnect.sh <host>`.
+
+The LCARS tab loads `http://<host>:<team port>`, so the team's dashboard must be bound where your Mac can reach it. See [LCARS-NETWORK-BINDING.md](LCARS-NETWORK-BINDING.md).
+
+---
+
+## Cockpit Install
+
+A Mac that only connects to teams elsewhere does not need a full install:
+
+```bash
+aiteamforge setup --cockpit-only     # --connect-only is an alias
+```
+
+It installs the connect scripts for every team and the iTerm2 support they need. The mandatory Space Dock team is still installed in full. See [Install Profiles](ARCHITECTURE.md#install-profiles) for the component list.
+
+Typical use:
+
+1. On the main Mac, run a full install and start the team.
+2. On the other Mac, run the cockpit install.
+3. From the other Mac, run `~/aiteamforge/<team>-connect.sh <host>`.
+
+To turn a cockpit Mac into a full install, run `aiteamforge setup` again without the flag and choose `R` (Reconfigure). The default, Upgrade, skips the team and feature questions.
+
+---
+
+## Fleet Monitor API
+
+Commonly used endpoints on the server:
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /api/health` | Server status |
+| `GET /api/fleet` | Fleet data |
+| `GET /api/machines/list` | Known machines |
+| `GET /api/machine/:machineId/history` | History for one machine |
+| `GET /api/registered-teams` | Registered teams |
+| `GET /api/working-items` | Work in progress |
+| `GET /api/kanban-stats` | Kanban statistics |
+| `POST /api/status` | Machine status report, sent by the fleet reporter |
+
+`/api/status` accepts `POST` only.
 
 ---
 
@@ -401,8 +305,7 @@ hostname. When a Mac has one, these surfaces show it:
 | tmux status line (right side) of every team station | `<system name> · <host>` | When the team's tmux session next starts (restart the team after upgrading) |
 | Fleet Monitor dashboard, MACHINES card | The system name, with the hostname beside it | On the Mac's next fleet-reporter run |
 
-A Mac **without** a system name shows its hostname exactly as before, on all three surfaces.
-Nothing breaks and nothing needs configuring.
+A Mac **without** a system name shows its hostname on all three surfaces. Nothing needs configuring.
 
 - **Statusline cache:** the statusline caches the lookup for 10 minutes, including a "no name"
   answer. A Mac that gets its helper after that answer was cached can take up to 10 minutes to
@@ -413,457 +316,61 @@ Nothing breaks and nothing needs configuring.
 
 ### Where the name comes from
 
-The name comes from a small helper, `kb-fleet-identity`, and its registry,
-`fleet-systems.json`. They are **not shipped in this tap**: a fleet's naming is its own and is
-installed on each Mac by hand. The supported location on a tap Mac is
-`~/aiteamforge/scripts/kb-fleet-identity` (or `$AITEAMFORGE_DIR/scripts/` when that is set),
-with the registry in `~/aiteamforge/config/fleet-systems.json`. Every surface checks
-there. Each surface also checks a few places of its own first, such as a framework development
-checkout in `~/dev-team/scripts/`.
-
-If the helper is missing or fails, or if the name it returns is just the Mac's own hostname,
-the surfaces fall back to the hostname.
-
-### Turning it on for a Mac
-
-1. Put `kb-fleet-identity` in `~/aiteamforge/scripts/` (executable) and `fleet-systems.json`
-   in `~/aiteamforge/config/`.
-2. Check it: `~/aiteamforge/scripts/kb-fleet-identity get` should print the Mac's system
-   name.
-3. Run `aiteamforge upgrade`. It refreshes the statusline and regenerates every team's
-   station scripts.
-4. Restart each team (`<team>-shutdown.sh` then `<team>-startup.sh`) to pick up the tmux
-   name. The statusline and the MACHINES card need no restart.
-
----
-
-## Service Discovery
-
-Fleet Monitor uses HTTP-based service discovery.
-
-### How It Works
-
-1. **Client registration** - Each client POSTs to `/api/register` on server
-2. **Heartbeat** - Clients POST to `/api/heartbeat` every 60 seconds
-3. **Machine list** - Server maintains list at `/api/machines`
-4. **Status aggregation** - Server queries clients for status via `/api/status`
-
-### Discovery Endpoints
-
-```bash
-# List all registered machines
-curl http://server:3000/api/machines
-
-# Get specific machine status
-curl http://server:3000/api/machines/macbook-air-home
-
-# Get aggregated fleet status
-curl http://server:3000/api/fleet/status
-```
-
-### Manual Registration
-
-If auto-discovery fails, manually register client:
-
-```bash
-curl -X POST http://server:3000/api/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "macbook-air-home",
-    "hostname": "macbook-air-home.local",
-    "user": "John Doe",
-    "tailscale_ip": "100.64.0.2"
-  }'
-```
-
----
-
-## Shared Kanban State
-
-Fleet Monitor can optionally sync kanban boards across machines.
-
-### Enabling Kanban Sync
-
-#### On Server
-
-Edit `~/aiteamforge/fleet-monitor/config.json`:
-
-```json
-{
-  "sync": {
-    "kanban": true,
-    "interval": 300,
-    "strategy": "server_primary"
-  }
-}
-```
-
-**Sync strategies:**
-- `server_primary` - Server is source of truth, clients pull from server
-- `last_write_wins` - Most recent change wins across all machines
-- `manual` - No auto-sync, manual sync only
-
-#### On Clients
-
-Edit `~/aiteamforge/fleet-monitor/config.json`:
-
-```json
-{
-  "sync": {
-    "kanban": true,
-    "pull_interval": 300,
-    "push_on_change": true
-  }
-}
-```
-
-### Sync Workflow
-
-**Server Primary Mode:**
-1. Server's kanban boards are authoritative
-2. Clients pull updates every 5 minutes
-3. Client changes are pushed to server immediately
-4. Server merges changes and broadcasts to other clients
-
-**Conflict Resolution:**
-- Same item modified on multiple machines → last write wins
-- Items deleted on one machine → tombstone marker prevents resurrection
-- Sync errors are logged but don't block local work
-
-### Manual Sync
-
-```bash
-# Pull latest from server
-kb-sync pull
-
-# Push local changes to server
-kb-sync push
-
-# Full sync (push then pull)
-kb-sync
-```
-
-### Viewing Sync Status
-
-```bash
-# Check sync status
-kb-sync status
-
-# View sync log
-tail -f ~/aiteamforge/logs/kanban-sync.log
-```
-
----
-
-## Persona Synchronization Across Machines
-
-### Overview
-
-Agent personas are version-controlled in each team repository. Across a multi-machine fleet, the canonical source remains `~/dev-team/.claude/agents-master/`, synced to all team repos via `kb-sync-personas`.
-
-### Sync Strategy
-
-**On fresh machines or after pulling from main:**
-```bash
-~/dev-team/scripts/kb-sync-personas sync --all
-```
-
-This command:
-1. Reads `~/dev-team/.claude/personas-manifest.json`
-2. For each team, copies current master files to target repo's `.claude/agents/`
-3. Skips repositories that don't exist (per-repo setup varies by machine)
-4. Writes a `.synced-from-master` marker with timestamp and commit SHA
-
-**Checking for drift across the fleet:**
-```bash
-kb-sync-personas check --all
-```
-
-Exit code 0 = all deployments in sync; 1 = drift detected. Shows which files differ from master.
-
-### Multi-Machine Conflict Resolution
-
-When two machines diverge on persona definitions:
-
-1. **Canonical master** is always at `~/dev-team/.claude/agents-master/` in the main dev repo
-2. **Per-repo edits** are valid (teams can customize locally) but are overwritten on next sync
-3. **Resolution:** Edit the master, commit, push to all machines, then run `kb-sync-personas sync --all` on each
-
-If a machine has no Fleet Monitor network connection:
-- Master changes pull via git on the next `git pull` in that repo
-- Then manually run `kb-sync-personas sync --all` to propagate to team repos
-- No coordination needed; last-sync-timestamp in `.synced-from-master` helps diagnose stale state
-
-### Token Efficiency Across Machines
-
-Each machine loads only its relevant personas. A machine working on iOS loads iOS + MainEvent personas (~14 personas, ~79% token savings vs. loading all 68). This per-repo scoping scales linearly:
-- Fewer personas per terminal session → fewer tokens in parallel work
-- Fewer tokens → faster agent responses
-- Fewer tokens → cheaper on usage-based billing (if applicable)
-
----
-
-## Monitoring Agents
-
-Fleet Monitor tracks active Claude Code agents across all machines.
-
-### Agent Status Display
-
-On Fleet Monitor dashboard:
-- **Active agents** - Which agents are currently running
-- **Machine location** - Which machine each agent is on
-- **Current work** - Which kanban items agents are working on
-- **Session duration** - How long each agent has been active
-
-### Agent API
-
-```bash
-# List all active agents across fleet
-curl http://server:3000/api/agents
-
-# Get agents on specific machine
-curl http://server:3000/api/machines/macbook-air-home/agents
-
-# Get agent work history
-curl http://server:3000/api/agents/ios-picard/history
-```
-
-### Agent Coordination
-
-Fleet Monitor helps avoid conflicts:
-- **Work item locking** - Alerts if multiple agents work on same item
-- **Resource awareness** - Shows which machines are under load
-- **Session tracking** - Historical record of agent activity
+The name comes from a separate identity helper and name registry. They are **not shipped in
+this tap**: a fleet's naming is its own and is installed on each Mac by hand. Without them, or
+if the helper fails or returns the Mac's own hostname, every surface shows the hostname.
 
 ---
 
 ## Troubleshooting Network Issues
 
-### Common Issues
+### A client does not appear on the dashboard
 
-#### Issue: Client Can't Connect to Server
+On the client:
 
-**Symptoms:** Client shows "Connection refused" or "Network unreachable"
-
-**Diagnosis:**
 ```bash
-# On client, test connection to server
-ping macbook-pro-office
+ping <server-host>
+nc -zv <server-host> 3000
+curl http://<server-host>:3000/api/health
+tail -20 ~/aiteamforge/logs/fleet-reporter.error.log
+cat ~/.aiteamforge/fleet-config.json
+```
 
-# Test Fleet Monitor port
-nc -zv macbook-pro-office 3000
+The last command shows the access key if one is stored, so do not paste its output anywhere.
 
-# Check Tailscale status
+Check that:
+
+- `centralServer.apiEndpoint` points at the server and ends in `/api/status`
+- If the server has an access key, this Mac has the same one. Reports without it are rejected with status 401
+- The reporter is loaded: `launchctl list com.aiteamforge.fleet-reporter`
+- The server's macOS firewall allows incoming connections (System Settings, Network, Firewall)
+
+If the name does not resolve, use the server's IP address in the URL. Run `aiteamforge setup` again to change it.
+
+### The server does not start
+
+```bash
+lsof -i :3000
+tail -50 ~/aiteamforge/logs/fleet-monitor.error.log
+tail -50 /tmp/fleet-monitor.log
+```
+
+If another program holds port 3000, identify it from the `lsof` output before stopping it, or choose another port with `FLEET_MONITOR_PORT`.
+
+### Connect cannot reach a team
+
+```bash
+ssh <host> true
+curl http://<host>:<team-port>/api/status
+```
+
+Find the port with `aiteamforge status` on the remote Mac. If SSH works and the request fails, check that the team is started and see [LCARS-NETWORK-BINDING.md](LCARS-NETWORK-BINDING.md).
+
+### General checks
+
+```bash
+aiteamforge doctor --check network
 tailscale status
 ```
 
-**Solutions:**
-
-1. **Verify Tailscale is connected on both machines:**
-   ```bash
-   tailscale status
-   # Should show both machines as "active"
-   ```
-
-2. **Verify server is running:**
-   ```bash
-   # On server
-   curl http://localhost:3000/api/health
-   ```
-
-3. **Check firewall (macOS):**
-   ```bash
-   # Allow incoming connections for Fleet Monitor
-   # System Settings → Network → Firewall → Allow Fleet Monitor
-   ```
-
-4. **Use IP address instead of hostname:**
-   ```bash
-   # Find server's Tailscale IP
-   tailscale status | grep macbook-pro-office
-
-   # Update client config with IP
-   # Edit ~/aiteamforge/fleet-monitor/config.json
-   # Change "server" to use IP: "http://100.64.0.1:3000"
-   ```
-
-#### Issue: Intermittent Disconnections
-
-**Symptoms:** Client connects sometimes but drops frequently
-
-**Diagnosis:**
-```bash
-# Check Tailscale connection quality
-tailscale ping macbook-pro-office
-
-# View Fleet Monitor logs
-tail -f ~/aiteamforge/logs/fleet-monitor-client.log
-```
-
-**Solutions:**
-
-1. **Increase heartbeat interval:**
-   ```json
-   {
-     "report_interval": 120
-   }
-   ```
-
-2. **Check for network issues:**
-   ```bash
-   tailscale status --active
-   ```
-
-3. **Use DERP relay (if direct connection fails):**
-   Tailscale automatically uses relay servers if P2P fails.
-
-#### Issue: Kanban Sync Conflicts
-
-**Symptoms:** Changes on one machine don't appear on others
-
-**Diagnosis:**
-```bash
-# Check sync status
-kb-sync status
-
-# View sync log
-tail -f ~/aiteamforge/logs/kanban-sync.log
-```
-
-**Solutions:**
-
-1. **Verify sync is enabled:**
-   ```bash
-   cat ~/aiteamforge/fleet-monitor/config.json | jq .sync
-   ```
-
-2. **Manually trigger sync:**
-   ```bash
-   kb-sync
-   ```
-
-3. **Check for conflicts:**
-   ```bash
-   kb-sync conflicts
-   ```
-
-4. **Resolve conflicts manually:**
-   ```bash
-   # Pull latest from server (overwrites local)
-   kb-sync pull --force
-
-   # Or: keep local, push to server
-   kb-sync push --force
-   ```
-
-#### Issue: Port Already in Use
-
-**Symptoms:** Fleet Monitor won't start, "Port 3000 already in use"
-
-**Diagnosis:**
-```bash
-# Find what's using the port
-lsof -i :3000
-```
-
-**Solutions:**
-
-1. **Kill the process:**
-   ```bash
-   kill -9 <PID>
-   ```
-
-2. **Change Fleet Monitor port:**
-   ```bash
-   # Edit ~/aiteamforge/fleet-monitor/config.json
-   # Change "port" to different value (e.g., 3001)
-
-   # Restart
-   aiteamforge restart fleet-monitor
-   ```
-
-3. **Update clients to use new port:**
-   ```bash
-   # On each client, edit config.json
-   # Change "server" URL to include new port
-   ```
-
-### Network Diagnostics
-
-```bash
-# Comprehensive network test
-aiteamforge doctor --check network
-
-# Test connectivity to all registered machines
-fleet-monitor-test-connections
-
-# View network topology
-tailscale status --json | jq .
-```
-
-### Getting Help
-
-If network issues persist:
-
-1. **Collect diagnostic info:**
-   ```bash
-   aiteamforge doctor --verbose > ~/diagnostic-report.txt
-   tailscale status >> ~/diagnostic-report.txt
-   ```
-
-2. **Check Fleet Monitor logs:**
-   ```bash
-   tail -100 ~/aiteamforge/logs/fleet-monitor.log
-   ```
-
-3. **Check Tailscale logs:**
-   ```bash
-   tail -100 /Library/Logs/Tailscale/tailscaled.log
-   ```
-
----
-
-## Advanced Configuration
-
-### Custom Network Topology
-
-For complex setups (multiple offices, VPNs, etc.), see [Advanced Fleet Monitor Configuration](fleet-monitor/ADVANCED_CONFIG.md).
-
-### Security Considerations
-
-- **Tailscale authentication** - Only machines in your Tailnet can connect
-- **API keys** - Optional: require API keys for Fleet Monitor access
-- **HTTPS** - Use Tailscale Funnel for HTTPS with automatic certificates
-- **Access control** - Limit which machines can access server
-
-### Performance Tuning
-
-```json
-{
-  "report_interval": 30,
-  "cache_ttl": 300,
-  "max_clients": 10,
-  "compression": true
-}
-```
-
----
-
-## Summary
-
-Multi-machine setup enables:
-- **Distributed development** across multiple Macs
-- **Seamless context switching** between office and home
-- **Team collaboration** with shared kanban state
-- **Fleet monitoring** of all development machines
-
-**Key Components:**
-- **Tailscale** - Secure networking
-- **Fleet Monitor** - Central coordination
-- **Kanban sync** - Shared task state
-- **Agent tracking** - Cross-machine agent monitoring
-
-**Next Steps:**
-- Continue to [Troubleshooting](TROUBLESHOOTING.md) for common issues
-- Review [Architecture](ARCHITECTURE.md) to understand the system design
-- Check [User Guide](USER_GUIDE.md) for day-to-day usage
+See also [Troubleshooting](TROUBLESHOOTING.md), [Architecture](ARCHITECTURE.md) and the [User Guide](USER_GUIDE.md).

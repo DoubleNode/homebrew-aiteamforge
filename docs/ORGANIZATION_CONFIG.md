@@ -49,7 +49,7 @@ Callers (both the shell resolver and the Python resolver) search for an active c
 | Field | Type | Purpose |
 |---|---|---|
 | `slug` | `string` (lowercase-kebab) | Filesystem-safe identifier. Used in paths, log tags, plugin enable-lists. Keep stable — renaming orphans per-org state. |
-| `name` | `string` (UTF-8) | Human-readable org name. Appears in agent prompts, LCARS headers, generated docs. |
+| `name` | `string` (UTF-8) | Human-readable org name. Filled into generated shell files such as `kanban-helpers.sh`. |
 | `display_short` | `string` (≤ 12 chars, optional) | Compact label for statuslines and narrow UI. Defaults to `name`. |
 | `domain` | `string` (optional) | Primary DNS domain. Integrations use it as a URL hint. |
 

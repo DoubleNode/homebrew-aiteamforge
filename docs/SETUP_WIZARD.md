@@ -1,612 +1,214 @@
 # AITeamForge Setup Wizard
 
-**Version:** 1.0.0
-**Component:** Interactive environment installer
-**Phase:** 3 (Homebrew Tap Infrastructure)
+`aiteamforge setup` configures AITeamForge after `brew install aiteamforge`. The command `aiteamforge-setup` runs the same wizard.
 
 ---
 
-## Overview
+## Usage
 
-The aiteamforge setup wizard (`aiteamforge-setup`) is an interactive CLI tool that guides new users through setting up the AITeamForge on their machine. It runs after `brew install aiteamforge` and handles all configuration and installation tasks.
-
-## Features
-
-### 1. **LCARS-Styled UI**
-- Color-coded output using LCARS color scheme (amber/blue/red/lilac)
-- Progress indicators and status displays
-- Clear visual hierarchy and section headers
-- Professional, polished user experience
-
-### 2. **Interactive Workflow**
-The wizard guides users through seven stages:
-
-1. **Welcome & Prerequisites Check**
-   - Displays welcome banner
-   - Checks for required tools (git, node, python3, gh, jq)
-   - Checks for optional tools (claude, brew)
-   - Reports missing dependencies with install instructions
-   - Allows continuing with warnings for optional deps
-
-2. **Machine Identity**
-   - Prompts for machine name/identifier (e.g., "macbook-pro-office")
-   - Prompts for user display name
-   - Used for Fleet Monitor identification
-
-3. **Team Selection**
-   - Presents available teams with descriptions
-   - Allows multi-select (comma-separated or space-separated)
-   - Teams: iOS, Android, Firebase, Academy, DNS, Freelance, Command, Legal, Medical, `mainevent`
-
-4. **Feature Selection**
-   - LCARS Kanban System (default: yes)
-   - Fleet Monitor (default: no - only for multi-machine setups)
-   - Shell Environment (default: yes)
-   - Claude Code Configuration (default: yes)
-   - iTerm2 Integration (default: no - optional)
-
-4.5. **Change Request (CR) Workflow** *(new in XACA-0470)*
-   - Prompted per selected team: "Enable Change Request workflow for team '<X>'?" (default No)
-   - If any team opts in, captures shared Atlassian credentials once (see [CR Workflow Setup](#change-request-cr-workflow-setup) below)
-   - Skipped in non-interactive, auto-upgrade, and cockpit modes (migration handles those cases)
-
-5. **Configuration Generation**
-   - Creates `~/.aiteamforge/config.json` with all selections
-   - Records machine identity, teams, features, paths, timestamp
-   - This config drives all subsequent installers
-
-6. **Installation Orchestration**
-   - Calls each selected installer module in order:
-     1. Shell environment (Phase 5 - TODO)
-     2. Claude Code config (Phase 6 - TODO)
-     3. LCARS Kanban (Phase 7 - TODO)
-     4. Fleet Monitor (Phase 8 - TODO)
-     5. Team-specific setup (Phase 4 - TODO)
-   - Shows progress with LCARS-style progress bars
-   - Handles errors gracefully (continue with warnings, don't abort)
-
-7. **Summary & Next Steps**
-   - Shows what was installed
-   - Displays any warnings or manual steps needed
-   - Shows quick-start commands
-
-### 3. **Non-Interactive Mode**
-For scripted/automated installations:
 ```bash
-aiteamforge-setup --non-interactive
+aiteamforge setup [options]
 ```
-- Reads from existing config file or uses defaults
-- No prompts
-- Suitable for CI/CD or remote provisioning
 
-### 4. **Dry Run Mode**
-Preview changes without applying them:
+| Option | Effect |
+|--------|--------|
+| `--install-dir DIR` | Install into `DIR` instead of `~/aiteamforge` |
+| `--upgrade` | Refresh an existing installation, keeping its teams and settings |
+| `--uninstall` | Removes two LaunchAgents and the `~/.zshrc` block, then asks whether to remove the working directory. **Answering `yes` deletes all of `~/aiteamforge`, including `secrets.env` and any boards in it, with no option to keep them.** Use [`aiteamforge uninstall`](INSTALLATION.md#uninstalling) instead |
+| `--non-interactive` | Ask no wizard questions and use defaults |
+| `--dry-run` | Show the choices and summary, then stop without installing |
+| `--refresh-profiles` | Refresh the AITeamForge settings in the iTerm2 profile, keeping your colors, fonts and layout |
+| `--cockpit-only` | Install only what is needed to connect to another machine (`--connect-only` is an alias); see [Cockpit Install](INSTALLATION.md#cockpit-install-remote-connect-only) |
+| `-h`, `--help` | Show help |
+
+---
+
+## Answering Prompts
+
+**At `(yes/no)` prompts, type the full word `yes`, or press Enter where the prompt shows `[yes]`.** `y` is not accepted. Typing `y` declines the default location, stops setup at the dependency and final confirmation steps, and skips a feature without saying so.
+
+The exception is the Change Request prompt, which shows `[y/N]` and accepts `y`.
+
+---
+
+## What the Wizard Asks
+
+### 1. Dependency check
+
+It checks Python 3, Node.js, jq, GitHub CLI, Git, tmux, iTerm2, Fira Code Nerd Font and Claude Code.
+
+- A missing Fira Code Nerd Font is installed without asking.
+- If iTerm2 is installed but its Python API is off, it asks to enable it (default yes).
+- If other tools are missing, it asks `Install missing dependencies now? (yes/no)`. Anything but `yes` stops setup.
+
+### 2. Installation location
+
+`Use default location? (yes/no)`. Only `yes` accepts `~/aiteamforge`; any other answer, including Enter, asks you for a directory.
+
+### 3. Existing installation
+
+If one is found:
+
+```
+[U] Upgrade     - refresh components, keep teams/config
+[P] Preserve    - exit, change nothing
+[R] Reconfigure - re-run the full wizard
+```
+
+The default is Upgrade. Choose Reconfigure to add teams or change features.
+
+### 4. Machine name
+
+Defaults to the Mac's host name. Fleet Monitor uses it to identify this machine.
+
+### 5. Teams
+
+A numbered list of the available teams. Type numbers separated by spaces (for example `1 3`), `all`, or `none`. The Space Dock team is mandatory: it is always added and is not listed.
+
+Project-based teams then ask for more:
+
+- **Freelance:** a client id and a project id
+- **Finance, legal, medical:** a project id
+
+See [Team Reference](TEAM_REFERENCE.md).
+
+### 6. Features
+
+| Prompt | Default |
+|--------|---------|
+| Shell environment | yes |
+| Claude Code configuration | yes |
+| LCARS Kanban | yes |
+| Fleet Monitor: `1` Skip, `2` New Server, `3` Connect to an existing server | `1` |
+
+Choosing `3` asks for the server URL.
+
+### 7. Change Request workflow
+
+Asked once for each selected team, default no. See [below](#change-request-cr-workflow-setup).
+
+### 8. Summary and confirmation
+
+`Proceed with installation? (yes/no)`. Only `yes` continues. With `--dry-run`, the wizard stops after this point.
+
+### 9. During and after installation
+
+- If `~/.aiteamforge/organization.yaml` does not exist, team installation asks for your organization's slug, name, short name and domain. Pressing Enter saves placeholders such as "Example Organization" in that file.
+- If Tailscale is not set up, the wizard asks about it. It is optional.
+- It ends with a validation check and the command to start a team.
+
+Then reload your shell (`source ~/.zshrc`) and run `aiteamforge doctor`.
+
+---
+
+## Non-Interactive Mode
+
 ```bash
-aiteamforge-setup --dry-run
+AITEAMFORGE_TEAMS="1 2" aiteamforge setup --non-interactive
 ```
-- Shows what would be installed
-- Prints config that would be generated
-- No files created or modified
-- Useful for testing or pre-approval review
 
-### 5. **Idempotent & Safe**
-- Safe to run multiple times
-- Won't overwrite existing configurations without confirmation
-- Each installer module is idempotent
-- Can be re-run to add new teams or features
+`AITEAMFORGE_TEAMS` takes the numbers from the wizard's team list, not team ids. Without it, all teams are installed. Missing dependencies are not installed, and the Change Request workflow is not asked about. See [Non-interactive installation](INSTALLATION.md#non-interactive-installation).
 
 ---
 
 ## Change Request (CR) Workflow Setup
 
-The CR workflow connects AITeamForge to your Atlassian Confluence instance so that
-change requests can be created and polled automatically per team. It is entirely
-optional and opt-in per team.
+The CR workflow connects AITeamForge to your Atlassian Confluence so that change requests can be created and polled per team. It is optional and enabled team by team.
 
-### Wizard Prompts (STEP 3.5)
+### Wizard Prompts
 
-After team selection the wizard asks once per selected team:
+After feature selection, and only if you chose LCARS Kanban, the wizard asks for each selected team:
 
 ```
-Enable Change Request workflow for team 'ios'? [y/N]
+Enable Change Request workflow for team '<team>'? [y/N]
 ```
 
-The default is **No**. Teams you decline are recorded as disabled and will not get a
-CR poller LaunchAgent.
-
-If at least one team answers Yes, the wizard prompts once for **shared Atlassian credentials**:
+The default is **No**. If at least one team answers yes, it asks once for credentials shared by those teams:
 
 ```
 Atlassian API credentials (shared across CR-enabled teams)
   Create an API token: https://id.atlassian.com/manage-profile/security/api-tokens
   Atlassian account email: you@example.com
-  Atlassian API token (hidden): ••••••••••••••••
-  Confluence site [mainevent.atlassian.net]: <Enter to accept default>
-  Confluence space key [DPD2]: <Enter to accept default>
+  Atlassian API token (hidden):
+  Confluence site [<built-in default>]: your-site.atlassian.net
+  Confluence space key [<built-in default>]: SPACE
 ```
 
-Defaults for site (`mainevent.atlassian.net`) and space key (`DPD2`) can be accepted
-with Enter or overridden by typing the desired value. If email or token are left
-blank the credential write is skipped and the wizard prints a reminder to re-run
-`aiteamforge upgrade` interactively to finish CR setup.
+**Type your own site and space key.** Pressing Enter accepts built-in defaults that will not match your Atlassian account.
+
+If the email or token is left blank, no credentials are written. Run `aiteamforge upgrade` interactively to finish.
+
+The CR prompts are skipped in non-interactive, upgrade and cockpit modes.
 
 ### Configuration Files
 
-Two files in `~/.config/aiteamforge/` drive the per-team CR workflow:
+Both files are in `~/.config/aiteamforge/`.
 
-#### `cr-config.json` — per-team opt-in record (mode 644, non-secret)
-
-Records which teams have CR enabled. Lives in `~/.config/` so `aiteamforge upgrade`
-never touches it.
+`cr-config.json` records which teams have CR enabled and decides which teams get a poller. It contains no secrets.
 
 ```json
 {
   "version": 1,
   "prompted": true,
   "teams": {
-    "ios":     true,
-    "android": false
+    "academy": true,
+    "command": false
   }
 }
 ```
 
-The `prompted` flag is set to `true` after the first time the wizard runs the CR
-prompts. It suppresses re-nagging on subsequent `aiteamforge setup` runs. This file
-is the **authority** for which teams get a CR poller LaunchAgent.
+`prompted` stops later setup runs from asking again.
 
-#### `confluence-credentials.json` — shared Atlassian credentials (mode 600, secret)
-
-Written under `umask 077` so the file is never group- or world-readable, even
-briefly. Contains one entry per opted-in team. Teams that are not CR-enabled are
-never written here.
+`confluence-credentials.json` holds the credentials, in plain text, with mode 600. Only enabled teams have an entry.
 
 ```json
 {
   "teams": {
-    "ios": {
-      "site":      "mainevent.atlassian.net",
-      "email":     "you@example.com",
+    "academy": {
+      "site": "your-site.atlassian.net",
+      "email": "you@example.com",
       "api_token": "your-atlassian-api-token",
-      "space_key": "DPD2"
+      "space_key": "SPACE"
     }
   },
-  "default": "ios"
+  "default": "academy"
 }
 ```
 
-Both files are **merge-safe**: a partial re-run (e.g. adding a new team) never
-drops flags or credentials for teams that were set up previously.
+A later run that adds a team keeps the existing entries.
 
 ### LaunchAgent Behavior
 
-After the wizard runs the installer reconciles LaunchAgents:
+Each enabled team with credentials gets its own poller, `~/Library/LaunchAgents/com.aiteamforge.cr-confluence-poller.<team>.plist`. Pollers for teams that are not enabled are unloaded and removed on install and upgrade.
 
-- **Opted-in teams with credentials** receive a per-team plist at
-  `~/Library/LaunchAgents/com.aiteamforge.cr-confluence-poller.<team>.plist`.
-- **Non-enabled teams** have their plists unloaded and removed automatically on
-  every install or upgrade.
+### Existing Installations
 
-Each plist runs independently; a broken credential for one team does not affect
-others.
-
-### MIGRATION: Existing Installs
-
-For installations predating this feature the installer performs a one-time migration
-(`maybe_migrate_cr_config`) the next time `aiteamforge upgrade` runs:
+For an installation that has not yet recorded a CR choice, `aiteamforge upgrade` does this:
 
 | Situation | What happens |
 |---|---|
-| `confluence-credentials.json` already has teams | Those teams are inferred as CR-enabled; `cr-config.json` is written silently — no prompts |
-| No credentials file, interactive TTY | Prompted per team; credentials captured if any team opts in |
-| No credentials file, `--non-interactive` / CI / auto-upgrade | No-op — `cr-config.json` is left absent so a future interactive run can prompt. Never blocks an unattended upgrade |
+| `confluence-credentials.json` already has teams | Those teams are treated as enabled and `cr-config.json` is written without prompting |
+| No credentials file, interactive terminal | You are asked per team, then for credentials if any team opts in |
+| No credentials file, unattended run | Nothing changes, so a later interactive run can ask |
 
-To enable or change the CR workflow after initial setup, run `aiteamforge upgrade`
-interactively. (Dedicated `aiteamforge cr-enable` / `cr-disable` CLI subcommands are
-planned as future work.)
+To enable or change the workflow later, run `aiteamforge upgrade` in a terminal. There are no separate enable or disable commands.
 
 ---
 
-## Usage
+## What Setup Writes
 
-### Basic Interactive Setup
-```bash
-# After installing via Homebrew
-brew install aiteamforge
-
-# Run the setup wizard
-aiteamforge-setup
-```
-
-### Preview Without Changes
-```bash
-aiteamforge-setup --dry-run
-```
-
-### Automated Setup
-```bash
-# Create config file first
-cat > ~/.aiteamforge/config.json <<EOF
-{
-  "machine": {
-    "name": "macbook-pro-office",
-    "user": "John Doe"
-  },
-  "teams": ["iOS", "Firebase"],
-  "features": {
-    "kanban": true,
-    "fleet_monitor": false,
-    "shell_env": true,
-    "claude_config": true,
-    "iterm_integration": false
-  }
-}
-EOF
-
-# Run in non-interactive mode
-aiteamforge-setup --non-interactive
-```
-
-### Get Help
-```bash
-aiteamforge-setup --help
-```
+| Location | Contents |
+|----------|----------|
+| `~/aiteamforge/` | Scripts, LCARS web files, documentation, team folders |
+| `~/aiteamforge/.aiteamforge-config` | Your machine name, teams, features and paths |
+| `~/aiteamforge/.install-profile` | `full` or `cockpit` |
+| `~/.aiteamforge/` | Team registry and organization settings |
+| `~/.claude/settings.json` | Claude Code settings |
+| `~/.zshrc` | A block starting `# >>> aiteamforge initialize >>>` |
+| `~/Library/LaunchAgents/com.aiteamforge.*` | Background jobs |
 
 ---
 
-## Configuration File Format
+## If Something Fails
 
-The wizard generates `~/.aiteamforge/config.json`:
-
-```json
-{
-  "version": "1.0.0",
-  "machine": {
-    "name": "macbook-pro-office",
-    "hostname": "macbook-pro.local",
-    "user": "John Doe"
-  },
-  "teams": ["iOS", "Firebase", "Academy"],
-  "features": {
-    "kanban": true,
-    "fleet_monitor": false,
-    "shell_env": true,
-    "claude_config": true,
-    "iterm_integration": false
-  },
-  "paths": {
-    "install_dir": "/Users/johndoe/aiteamforge",
-    "config_dir": "/Users/johndoe/.aiteamforge"
-  },
-  "installed_at": "2026-02-17T10:30:00Z"
-}
-```
-
-This config is used by:
-- Installer modules (to know what to install)
-- Fleet Monitor (for machine identification)
-- Team startup scripts (to know which teams to activate)
-- Non-interactive mode (to skip prompts)
-
----
-
-## Architecture
-
-### File Structure
-```
-homebrew-tap/
-├── bin/
-│   └── aiteamforge-setup           # Wrapper script (Homebrew adds to PATH)
-├── libexec/
-│   ├── aiteamforge-setup.sh        # Main wizard logic
-│   ├── lib/
-│   │   └── wizard-ui.sh         # UI helpers (colors, prompts, banners)
-│   └── installers/              # Module installers (built by other phases)
-│       ├── install-shell-env.sh
-│       ├── install-claude.sh
-│       ├── install-kanban.sh
-│       ├── install-fleet.sh
-│       └── install-teams.sh
-└── docs/
-    └── SETUP_WIZARD.md          # This file
-```
-
-### Installer Modules (To Be Built)
-
-The wizard calls these installer modules (currently placeholders):
-
-1. **`install-shell-env.sh`** (Phase 5)
-   - Installs shell environment (prompts, aliases)
-   - Configures zsh integration
-   - Sets up kanban-helpers.sh, worktree-helpers.sh, etc.
-
-2. **`install-claude.sh`** (Phase 6)
-   - Installs Claude Code configuration
-   - Sets up agent personas
-   - Configures settings.json with hooks and MCP servers
-
-3. **`install-kanban.sh`** (Phase 7)
-   - Installs LCARS Kanban system
-   - Sets up lcars-ui web server
-   - Configures port assignments
-   - Installs LaunchAgents (backup, health check)
-
-4. **`install-fleet.sh`** (Phase 8)
-   - Installs Fleet Monitor server/client
-   - Configures multi-machine setup
-   - Sets up Tailscale integration (if needed)
-
-5. **`install-teams.sh`** (Phase 4)
-   - Generates team-specific configs from templates
-   - Creates team directories
-   - Sets up startup/shutdown scripts
-   - Configures team-specific zshrc files
-
-Each module:
-- Is sourced by the main wizard (not executed as subprocess)
-- Has access to `$CONFIG_FILE` for reading selections
-- Uses wizard-ui.sh functions for output
-- Is idempotent (safe to run multiple times)
-- Returns 0 on success, non-zero on failure
-- Does NOT abort the wizard on failure (logs warning, continues)
-
----
-
-## UI Library (wizard-ui.sh)
-
-The wizard uses a shared UI library for consistent styling.
-
-### Color Functions
-```bash
-print_color <color> <text>       # Print colored text
-print_success <message>          # Green checkmark + message
-print_error <message>            # Red X + message
-print_warning <message>          # Amber warning + message
-print_info <message>             # Blue info + message
-```
-
-### Headers
-```bash
-print_header <text>              # Major section header (amber, double border)
-print_section <text>             # Minor section header (blue, single border)
-```
-
-### Progress
-```bash
-print_progress <current> <total> <label>    # Progress bar
-run_with_spinner <command> <label>          # Spinner animation
-```
-
-### Interactive Prompts
-```bash
-prompt_yes_no <question> [default]          # Returns 0=yes, 1=no
-prompt_text <question> [default]            # Returns user input
-prompt_select <question> <opt1> <opt2>...   # Returns selected index
-prompt_multi_select <question> <opt1>...    # Returns space-separated indices
-```
-
-### Status Display
-```bash
-print_status <label> <status>    # Status can be: ok, missing, installed, skipped, failed
-```
-
-### Utility
-```bash
-press_any_key [prompt]           # Wait for key press
-clear_screen                     # Clear and show header
-die <message> [exit_code]        # Print error and exit
-```
-
----
-
-## Error Handling
-
-The wizard handles errors gracefully:
-
-### Missing Required Dependencies
-- Wizard aborts if missing: git, python3, node, jq, gh
-- Shows install instructions for each missing tool
-- User must install deps and re-run wizard
-
-### Missing Optional Dependencies
-- Warns if missing: claude, brew
-- Shows install instructions
-- Prompts to continue or abort
-- Continues with warnings if user approves
-
-### Installer Module Failures
-- Logs warning if installer fails
-- Continues to next installer (doesn't abort wizard)
-- Shows failed status in summary
-- User can re-run wizard to retry failed installers
-
-### User Cancellation
-- User can Ctrl-C at any time
-- Wizard cleans up partial state
-- Config file only written after all prompts complete
-
----
-
-## Testing
-
-### Manual Testing
-```bash
-# Test help
-aiteamforge-setup --help
-
-# Test dry run
-aiteamforge-setup --dry-run
-
-# Test non-interactive with defaults
-aiteamforge-setup --non-interactive
-
-# Test interactive (full wizard)
-aiteamforge-setup
-```
-
-### Automated Testing
-```bash
-# TODO: Phase 11 (Testing & Documentation)
-# - Create automated test suite
-# - Test all prompts and selections
-# - Test error handling
-# - Test idempotency
-```
-
----
-
-## Integration with Homebrew
-
-The wizard is designed to work with Homebrew Tap installation:
-
-### Homebrew Formula (Phase 2)
-```ruby
-class Aiteamforge < Formula
-  desc "AITeamForge"
-  homepage "https://github.com/YOUR_ORG/aiteamforge"
-  url "https://github.com/YOUR_ORG/aiteamforge/archive/v1.0.0.tar.gz"
-
-  depends_on "python@3"
-  depends_on "node"
-  depends_on "jq"
-  depends_on "gh"
-  depends_on "git"
-
-  def install
-    libexec.install Dir["homebrew-tap/libexec/*"]
-    bin.install "homebrew-tap/bin/aiteamforge-setup"
-  end
-
-  def caveats
-    <<~EOS
-      AITeamForge has been installed. Run the setup wizard:
-        aiteamforge-setup
-    EOS
-  end
-end
-```
-
-### Post-Install Flow
-1. User runs: `brew install aiteamforge`
-2. Homebrew installs dependencies (python, node, jq, gh)
-3. Homebrew shows caveats message
-4. User runs: `aiteamforge-setup`
-5. Wizard completes setup
-6. User restarts terminal
-7. Dev-team environment is ready
-
----
-
-## Future Enhancements
-
-### Phase 3 (Current)
-- [x] Basic wizard structure
-- [x] LCARS-styled UI
-- [x] All 7 stages implemented
-- [x] Dry-run mode
-- [x] Non-interactive mode
-- [x] Config file generation
-- [x] Placeholder installer modules
-
-### Phase 4-8 (Upcoming)
-- [ ] Implement installer modules:
-  - [ ] Team configuration (Phase 4)
-  - [ ] Shell environment (Phase 5)
-  - [ ] Claude Code config (Phase 6)
-  - [ ] LCARS Kanban (Phase 7)
-  - [ ] Fleet Monitor (Phase 8)
-
-### Phase 11 (Testing)
-- [ ] Automated test suite
-- [ ] Integration tests with Homebrew
-- [ ] Error scenario testing
-
-### Future Ideas
-- [ ] Update mode: `aiteamforge-setup --update` (add new teams/features)
-- [ ] Uninstall mode: `aiteamforge-setup --uninstall`
-- [ ] Repair mode: `aiteamforge-setup --repair` (fix broken installations)
-- [ ] Config validation: `aiteamforge-setup --validate`
-- [ ] Migration tool for upgrading from old versions
-
----
-
-## Troubleshooting
-
-### Wizard Won't Start
-```bash
-# Check if wrapper is executable
-ls -la $(which aiteamforge-setup)
-
-# Check if libexec path is correct
-aiteamforge-setup --help
-```
-
-### Missing Dependencies Error
-```bash
-# Check what's missing
-which git python3 node jq gh
-
-# Install missing deps
-brew install python@3 node jq gh
-```
-
-### Config File Issues
-```bash
-# View current config
-cat ~/.aiteamforge/config.json
-
-# Validate JSON
-jq . ~/.aiteamforge/config.json
-
-# Reset config (deletes existing)
-rm ~/.aiteamforge/config.json
-aiteamforge-setup
-```
-
-### Installer Module Failures
-```bash
-# Re-run wizard to retry failed installers
-aiteamforge-setup
-
-# Check logs (when implemented)
-cat ~/.aiteamforge/logs/install.log
-```
-
----
-
-## Developer Notes
-
-### Adding New Teams
-Edit `AVAILABLE_TEAMS` array in `aiteamforge-setup.sh`:
-```bash
-AVAILABLE_TEAMS=(
-  "NewTeam|Description of new team"
-)
-```
-
-### Adding New Features
-1. Add boolean flag to globals section
-2. Add prompt in `stage_feature_selection()`
-3. Add to config JSON in `stage_generate_config()`
-4. Add installer function and call in `stage_installation()`
-
-### Customizing UI Colors
-Edit color definitions in `wizard-ui.sh`:
-```bash
-readonly COLOR_AMBER='\033[38;5;214m'
-```
-
-### Testing Installer Modules
-```bash
-# Source the wizard environment
-source homebrew-tap/libexec/lib/wizard-ui.sh
-
-# Test individual installer
-source homebrew-tap/libexec/installers/install-kanban.sh
-install_lcars_kanban
-```
-
----
-
-**Last Updated:** 2026-02-17
-**Maintained By:** Academy Team (Commander Jett Reno)
-**Related:** XACA-0073 (Homebrew Tap Infrastructure)
+If an installer reports errors, the wizard continues with the rest. Fix the cause, run `aiteamforge setup` again and choose Upgrade or Reconfigure, then run `aiteamforge doctor`. See [Troubleshooting](TROUBLESHOOTING.md).
