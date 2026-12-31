@@ -6494,33 +6494,35 @@ update_shell_helpers() {
       continue
     fi
 
-    if [ "$source" -nt "$target" ] || [ "$FORCE" = true ]; then
+    # XACA-1127: staleness is decided by RENDERED CONTENT, never by mtime (same
+    # reason as kanban-helpers.sh above). An mtime check left a raw placeholder
+    # in place whenever the target was newer than an unchanged template.
+    local _alias_placement="sibling"
+    [ "$DRY_RUN" = true ] && _alias_placement="tmpdir"
+    local _alias_rendered="" _alias_rc=0
+    _alias_rendered="$(_aitf_render_template "$source" "$target" "$_alias_placement")" || _alias_rc=$?
+    if [ "$_alias_rc" -eq 1 ]; then
+      print_warning "Could not create a temp file to render ${alias_file} - skipping refresh this run"
+    elif [ "$_alias_rc" -eq 3 ]; then
+      print_warning "Refusing to render ${alias_file}: a substituted value contains a newline, which cannot be expressed safely in the substitution - leaving the existing copy untouched"
+    elif [ "$_alias_rc" -ne 0 ]; then
+      print_warning "Refusing to install ${alias_file}: rendering produced an incomplete file - leaving the existing copy untouched"
+    elif [ "$FORCE" != true ] && cmp -s "$_alias_rendered" "$target"; then
+      rm -f "$_alias_rendered"
+    elif [ "$DRY_RUN" = true ]; then
+      echo "Would update: share/aliases/${alias_file}"
+      updated=$((updated + 1))
+      rm -f "$_alias_rendered"
+    else
       print_info "Updating share/aliases/${alias_file}..."
-
-      local _alias_placement="sibling"
-      [ "$DRY_RUN" = true ] && _alias_placement="tmpdir"
-      local _alias_rendered="" _alias_rc=0
-      _alias_rendered="$(_aitf_render_template "$source" "$target" "$_alias_placement")" || _alias_rc=$?
-      if [ "$_alias_rc" -eq 1 ]; then
-        print_warning "Could not create a temp file to render ${alias_file} - skipping refresh this run"
-      elif [ "$_alias_rc" -eq 3 ]; then
-        print_warning "Refusing to render ${alias_file}: a substituted value contains a newline, which cannot be expressed safely in the substitution - leaving the existing copy untouched"
-      elif [ "$_alias_rc" -ne 0 ]; then
-        print_warning "Refusing to install ${alias_file}: rendering produced an incomplete file - leaving the existing copy untouched"
-      elif [ "$DRY_RUN" = true ]; then
-        echo "Would update: share/aliases/${alias_file}"
+      # PRESERVE the existing mode -- never assert one. Fails CLOSED (see
+      # _aitf_install_rendered) if the target's current mode can't be read.
+      if _aitf_install_rendered "$_alias_rendered" "$target" preserve; then
+        print_success "Updated share/aliases/${alias_file}"
         updated=$((updated + 1))
-        rm -f "$_alias_rendered"
       else
-        # PRESERVE the existing mode -- never assert one. Fails CLOSED (see
-        # _aitf_install_rendered) if the target's current mode can't be read.
-        if _aitf_install_rendered "$_alias_rendered" "$target" preserve; then
-          print_success "Updated share/aliases/${alias_file}"
-          updated=$((updated + 1))
-        else
-          print_warning "Could not install rendered ${alias_file} - existing copy left in place"
-          rm -f "$_alias_rendered"
-        fi
+        print_warning "Could not install rendered ${alias_file} - existing copy left in place"
+        rm -f "$_alias_rendered"
       fi
     fi
   done

@@ -27,6 +27,9 @@ source "$SCRIPT_DIR/../lib/imessage-relay-bundle.sh"
 # XACA-0730: aiteamforge-env.sh renderer, shared verbatim with
 # aiteamforge-upgrade.sh (update_env_loader). Defines one function, runs nothing.
 source "$SCRIPT_DIR/../lib/env-loader.sh"
+# XACA-1127: the one placeholder list every template renderer shares.
+# shellcheck source=../lib/aiteamforge-org-paths.sh
+source "$SCRIPT_DIR/../lib/aiteamforge-org-paths.sh"
 
 #──────────────────────────────────────────────────────────────────────────────
 # Constants
@@ -157,6 +160,12 @@ install_aliases() {
 
     info "Installing shell aliases"
 
+    local render_script
+    if ! render_script="$(_aitf_placeholder_sed_script "$AITEAMFORGE_DIR")"; then
+        error "Cannot render shell aliases: a substituted value contains a newline"
+        return 1
+    fi
+
     # Install each alias file
     # Note: there is no kanban alias file here (kanban-aliases.sh was retired in
     # XACA-1337) — kanban-helpers.sh (installed by install-kanban.sh) is sourced
@@ -170,11 +179,14 @@ install_aliases() {
             continue
         fi
 
-        # Substitute variables in template
-        sed -e "s|{{AITEAMFORGE_DIR}}|$AITEAMFORGE_DIR|g" \
-            "$template" > "$target"
-
-        chmod +x "$target"
+        # Render beside the target, so a failure keeps the existing file.
+        if ! sed -e "$render_script" "$template" > "$target.tmp" || [ ! -s "$target.tmp" ]; then
+            rm -f "$target.tmp"
+            error "Could not render $alias_file"
+            return 1
+        fi
+        chmod +x "$target.tmp"
+        mv -f "$target.tmp" "$target"
     done
 
     success "Installed shell aliases"
