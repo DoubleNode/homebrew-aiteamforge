@@ -1290,6 +1290,11 @@ run_test_file() {
   #   3. leak_guard_assert, after the suite exits, reports what changed anyway
   #      and boots out jobs that were loaded from the suite's own sandbox.
 
+  # XACA-2086: _aitf_launchctl refuses to load a plist from a temp folder, which
+  # is where every suite's sandbox lives. Safe to allow here: item 2 above still
+  # keeps the real launchctl out of reach. A suite testing the refusal unsets it.
+  export AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1
+
   # Run the test file
   local test_exit_code=0
   bash "$test_file" || test_exit_code=$?

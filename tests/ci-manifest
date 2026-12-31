@@ -185,6 +185,8 @@ test-xaca-1669-tmux-theme-contrast.sh            plain-shell
 test-xaca-1740-upgrade-skill-links.sh           plain-shell
 test-xaca-1624-managed-policy-surfacing.sh      plain-shell
 test-xaca-1835-claude-md-historical-variants.sh  plain-shell
+test-xaca-2086-e2e-isolation.sh                 plain-shell
+test-xaca-2086-product-guards.sh                plain-shell
 test-xaca-2115-live-launchagents.sh             plain-shell
 test-xaca-1187-017-kb-port-fix-stale-plan-guard.sh plain-shell
 test-xaca-1187-absent-parent-directory.sh       plain-shell

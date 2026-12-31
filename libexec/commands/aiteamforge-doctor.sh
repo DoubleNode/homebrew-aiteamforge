@@ -559,8 +559,9 @@ attempt_remediation() {
       if [ "$apply" = true ]; then
         if [ -f "$plist" ]; then
           _remediation_note "[fix] keepalive: launchctl load ${plist}"
-          _aitf_launchctl load "$plist" >/dev/null 2>&1 || \
-            _remediation_note "[fix] keepalive: launchctl load returned non-zero (may already be loaded)"
+          local _ka_stderr
+          _ka_stderr="$(_aitf_launchctl load "$plist" 2>&1 >/dev/null)" || \
+            _remediation_note "[fix] keepalive: launchctl load returned non-zero (${_ka_stderr:-may already be loaded})"
         elif ! _xaca0734_launchagents_applicable; then
           # XACA-0734 review, BLOCKING 1: this install RECORDED that it has no
           # LaunchAgents (cockpit / kanban declined). `--fix` must not "fix" a box

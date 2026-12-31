@@ -18,6 +18,9 @@ _COMMON_SH_LOADED=1
 # install-fleet-monitor.sh + validate-install.sh by XACA-0682.
 # `unload` is additionally refused when the label belongs to a job loaded from a
 # different plist (XACA-2115, _aitf_launchctl_unload_allowed below).
+# `load` and `bootstrap` are refused for a plist in a temporary folder
+# (XACA-2086, _aitf_launchctl_load_allowed below). Tests that load a sandbox
+# plist into their own fake launchctl set AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1.
 #──────────────────────────────────────────────────────────────────────────────
 _aitf_launchctl() {
     if [ "${AITEAMFORGE_SKIP_LAUNCHCTL:-}" = "1" ]; then
@@ -26,7 +29,125 @@ _aitf_launchctl() {
     if [ "${1:-}" = "unload" ]; then
         _aitf_launchctl_unload_allowed "$@" || return 1
     fi
+    case "${1:-}" in
+        load|bootstrap) _aitf_launchctl_load_allowed "$@" || return 1 ;;
+    esac
     launchctl "$@"
+}
+
+# XACA-2086: launchd is per user and ignores HOME, so loading a plist from a
+# sandbox HOME starts a real job, which outlives the sandbox and points at
+# deleted files. Refuse a plist that physically lives under a temp root.
+# This Mac's own ~/Library/LaunchAgents is always allowed, whatever TMPDIR is.
+# Sourced by zsh callers too: see the note on _aitf_launchctl_unload_allowed.
+_aitf_launchctl_load_allowed() {
+    if [ "${AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS:-}" = "1" ]; then
+        return 0
+    fi
+
+    local verb="$1" plist real root account_home skip_next=false
+    shift
+    # bootstrap's first argument is a domain (gui/501, system), not a file.
+    if [ "$verb" = "bootstrap" ] && [ "$#" -gt 0 ]; then
+        shift
+    fi
+
+    for plist in "$@"; do
+        if [ "$skip_next" = "true" ]; then
+            skip_next=false
+            continue
+        fi
+        case "$plist" in
+            # load -S <session type> and -D <search path> take a value.
+            -*[SD]) skip_next=true; continue ;;
+            -*|"") continue ;;
+        esac
+
+        real="$(_aitf_physical_path "$plist")"
+        for root in "${TMPDIR:-}" /tmp /private/tmp /var/tmp /private/var/tmp \
+                    /var/folders /private/var/folders; do
+            # A TMPDIR of "/" would make every path temporary.
+            if [ -z "$root" ] || [ "$root" -ef / ]; then
+                continue
+            fi
+            _aitf_path_is_within "$real" "$root" || continue
+
+            account_home="$(_aitf_account_home)"
+            if [ -n "$account_home" ] \
+                && _aitf_path_is_within "$real" "$account_home/Library/LaunchAgents"; then
+                break
+            fi
+            echo "Refusing to load ${plist}: it is in a temporary folder (${root}), so the job would outlive its files. To load it anyway, set AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1" >&2
+            return 1
+        done
+    done
+    return 0
+}
+
+# True when $1 (a physical path) is $2 or lies below it. Compares each parent by
+# inode, not by text: /tmpfoo is not /tmp, and symlinked roots, letter case and
+# /System/Volumes/Data spellings all match.
+_aitf_path_is_within() {
+    local current="$1"
+    while [ -n "$current" ]; do
+        if [ "$current" -ef "$2" ]; then
+            return 0
+        fi
+        current="${current%/*}"
+    done
+    return 1
+}
+
+# Print $1 as an absolute path with every symlink resolved, the last component
+# included. Parts that do not exist are kept as given. (macOS before 12.3 has no
+# `readlink -f` or `realpath`.)
+_aitf_physical_path() {
+    local target="$1" parent rest link physical hops=0
+    while :; do
+        case "$target" in
+            /*) ;;
+            *) target="$PWD/$target" ;;
+        esac
+        while [ "$target" != "/" ] && [ "${target%/}" != "$target" ]; do
+            target="${target%/}"
+        done
+
+        if physical="$(builtin cd -P -- "$target" >/dev/null 2>&1 && pwd -P)"; then
+            printf '%s\n' "$physical"
+            return 0
+        fi
+
+        parent="${target%/*}"
+        if [ -L "$target" ] && [ "$hops" -lt 40 ] && link="$(readlink "$target")"; then
+            hops=$((hops + 1))
+            case "$link" in
+                /*) target="$link" ;;
+                *) target="$parent/$link" ;;
+            esac
+            continue
+        fi
+
+        rest="${target##*/}"
+        until physical="$(builtin cd -P -- "${parent:-/}" >/dev/null 2>&1 && pwd -P)"; do
+            rest="${parent##*/}/$rest"
+            parent="${parent%/*}"
+        done
+        printf '%s\n' "${physical%/}/$rest"
+        return 0
+    done
+}
+
+# Print the account's home from the password database. Not $HOME, which a sandbox
+# changes. `id -P` is macOS only; /usr/bin because GNU id has no -P.
+_aitf_account_home() {
+    local entry
+    entry="$(/usr/bin/id -P 2>/dev/null)" || entry=""
+    if [ -n "$entry" ]; then
+        printf '%s\n' "$entry" | cut -d: -f9
+        return 0
+    fi
+    entry="$(getent passwd "$(id -u)" 2>/dev/null)" || entry=""
+    printf '%s\n' "$entry" | cut -d: -f6
 }
 
 # XACA-2115: launchd unloads by the LABEL inside the plist, not by its path. So

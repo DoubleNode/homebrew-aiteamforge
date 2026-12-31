@@ -98,6 +98,11 @@ fi
 cleanup() { if [ "${_OWN_TMP:-false}" = true ] && [ -n "${TEST_TMP_DIR:-}" ]; then rm -rf "$TEST_TMP_DIR"; fi; }
 trap cleanup EXIT
 
+# XACA-2086: validate_installation loads the agents it finds in the user's HOME.
+# shellcheck source=lib/live-state-stubs.sh
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+launchctl_stub_install "$TEST_TMP_DIR/launchctl-stub" || exit 1
+
 SANDBOX="$TEST_TMP_DIR/xaca1322-vd"
 mkdir -p "$SANDBOX"
 

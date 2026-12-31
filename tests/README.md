@@ -305,6 +305,17 @@ source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
 live_state_stubs_install "$TEST_TMP_DIR/live-stubs" || exit 1
 ```
 
+launchd ignores `HOME` too, and the runner's guard is absent when a suite is run directly.
+So a suite that can load LaunchAgents (`setup`, `start`, `upgrade`, `doctor`,
+`install-kanban.sh`, `validate_installation`, ...) must also fake `launchctl` before the
+first such call. If it needs the real `pgrep`, use `launchctl_stub_install <dir>` from the
+same file. `test-xaca-2115-live-launchagents.sh` catches the usual forms of such a call,
+not every one.
+
+The product refuses to load a plist that lives in a temp folder (XACA-2086). The runner sets
+`AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1`, because sandboxed suites test loading against
+fakes. Set it yourself when you run such a suite directly.
+
 After each suite the leak guard compares real LaunchAgents with the state before it. It
 boots out a new job only if launchd says the job was loaded from that suite's sandbox. A
 job loaded from anywhere else is reported as `LEAK [launchctl:unattributed]` and left

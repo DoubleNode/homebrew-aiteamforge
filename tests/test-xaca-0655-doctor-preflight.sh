@@ -90,6 +90,11 @@ trap _cleanup EXIT
 SANDBOX="$TEST_TMP_DIR/xaca0655"
 mkdir -p "$SANDBOX"
 
+# XACA-2086: the doctor reloads agents, and launchd ignores the sandbox HOME.
+# shellcheck source=lib/live-state-stubs.sh
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+launchctl_stub_install "$SANDBOX/launchctl-stub" || exit 1
+
 # ── Source-level caches (read once, reused across all Layer-1 tests) ──────────
 _DOCTOR_SRC="$(cat "$DOCTOR_CMD")"
 _START_SRC="$(cat "$START_CMD")"

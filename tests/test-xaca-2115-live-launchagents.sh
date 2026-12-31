@@ -8,7 +8,7 @@
 #   3  leak_guard_assert acts only on jobs loaded from the suite's own sandbox
 #   4  _aitf_launchctl refuses to unload a job loaded from another plist
 #   5  `aiteamforge stop` does not misread a loaded agent as "not loaded"
-#   6  static ratchet over tests/*.sh
+#   6  static ratchets over tests/*.sh: stop calls and LaunchAgent loads
 #
 # Every behaviour also has a mutation sentinel (M*): the old code is put back in
 # a throwaway copy, the copy is shown to really differ, and the same check must
@@ -448,6 +448,46 @@ ratchet_stop() { # <dir>
     if [ -z "$stubs" ] || [ "$stubs" -gt "$first" ]; then echo "$(basename "$f"):$first"; fi
   done
 }
+# Lines that run a script or function which loads LaunchAgents (XACA-2086):
+# launchd ignores HOME, so a sandbox does not contain them. Scripts are found by
+# name, or through a variable assigned from that name, with or without `bash`.
+# A text search: it knows the usual ways to start them, not every way.
+load_calls() { # <file>
+  local v names vars="" cli='aiteamforge-cli\.sh"' at sub fns
+  names='(aiteamforge-(setup|start|upgrade|doctor|migrate)|install-(kanban|fleet-monitor))\.sh'
+  for v in $(sed -nE "s/^[[:space:]]*(export |local |readonly )?([A-Za-z_][A-Za-z0-9_]*)=.*${names}[\"'}]*[[:space:]]*(#.*)?\$/\\2/p" "$1" | sort -u); do
+    vars="$vars|\\\$\\{?$v\\}?\""
+  done
+  for v in $(sed -nE "s/^[[:space:]]*(export |local |readonly )?([A-Za-z_][A-Za-z0-9_]*)=.*aiteamforge-cli\.sh[\"'}]*[[:space:]]*(#.*)?\$/\\2/p" "$1" | sort -u); do
+    cli="$cli|\\\$\\{?$v\\}?\""
+  done
+  # Where a command can start: after a separator, a keyword, a wrapper or VAR=x.
+  at='(^|[;&|(!])[[:space:]]*((if|then|do|else|!|exec|env|nohup|command|timeout [0-9]+|"\$BASH"|[A-Za-z_]+=("[^"]*"|[^[:space:]("]*))[[:space:]]+)*'
+  sub='[[:space:]]+(setup|start|restart|upgrade|doctor)'
+  fns='(validate_installation|_val_check_launchagents|attempt_remediation|_xaca0734_render_and_load_launchagent|install_[a-z_]*launchagent|install_kanban_system|install_tailscale_funnel|update_launchagents|update_knowledge_sync)([[:space:]]|$)'
+  # Join continued lines; blank lines keep the numbering.
+  awk '{ if (sub(/\\$/, "")) { b = b $0; n++; next } print b $0; for (; n > 0; n--) print ""; b = "" }' "$1" \
+    | grep -nE "(^|[^[:alnum:]_.-])(bash|zsh|sh)\"?[[:space:]]+\"?[^;|]*($names$vars|($cli)$sub)|$at(\"(\\\$[^\"[:space:]]*$names\"$vars)|\"[^\"[:space:]]*($cli)$sub|aiteamforge$sub|$fns)|run_cli$sub" \
+    | grep -vE '^[0-9]+:[[:space:]]*#|--help|(bash|zsh) -n |--retire-legacy-connect-scripts|AITEAMFORGE_SKIP_LAUNCHCTL=1|--check (connect|vault-readiness)'
+}
+# Suites that make such a call without a launchctl fake, each with the reason it
+# cannot reach launchd. An entry that is no longer needed fails 6e.
+LOAD_EXCEPTIONS='
+test-fresh-install.sh|checks a real installation: doctor without --fix only reads, start needs --runtime
+test-python-venv.sh|setup --dry-run, which loads nothing (test-xaca-1162-dry-run-is-read-only.sh)
+'
+# Makes a load call before faking launchctl or setting the skip variable.
+ratchet_load() { # <dir>
+  local f first iso
+  for f in "$1"/test-*.sh; do
+    [ "$(basename "$f")" = "$SELF" ] && continue
+    first="$(load_calls "$f" | head -1 | cut -d: -f1)"
+    [ -n "$first" ] || continue
+    echo "$(basename "$f")" >> "$WORK/load-callers"
+    iso="$(grep -nE '^[[:space:]]*(launchctl_stub_install |live_state_stubs_install |setup_start_stop_mocks$|export AITEAMFORGE_SKIP_LAUNCHCTL=1)|>[[:space:]]*"[^"]*/launchctl"|^[[:space:]]*launchctl\(\)' "$f" | head -1 | cut -d: -f1)"
+    if [ -z "$iso" ] || [ "$iso" -gt "$first" ]; then echo "$(basename "$f"):$first"; fi
+  done
+}
 : > "$WORK/stop-callers"
 DETAIL="$(ratchet_absolute "$SCRIPT_DIR")"
 ok "6a no test changes launchd state through an absolute path" test -z "$DETAIL"
@@ -456,6 +496,23 @@ ok "6b every test that runs stop/uninstall/migrate installs process stubs first"
 DETAIL="found: $(tr '\n' ' ' < "$WORK/stop-callers")"
 for f in test-integration.sh test-lifecycle.sh test-e2e-setup-launch.sh test-cli.sh test-migration.sh; do
   ok "6c the detector sees the known caller $f" grep -qx "$f" "$WORK/stop-callers"
+done
+
+: > "$WORK/load-callers"
+ratchet_load "$SCRIPT_DIR" > "$WORK/load-flagged"
+excepted() { printf '%s\n' "$LOAD_EXCEPTIONS" | cut -d'|' -f1 | grep -qxF "$1"; }
+DETAIL="$(while IFS=: read -r f line; do excepted "$f" || echo "$f:$line"; done < "$WORK/load-flagged")"
+ok "6d every test that can load LaunchAgents fakes launchctl first" test -z "$DETAIL"
+DETAIL="$(printf '%s' "$LOAD_EXCEPTIONS" | while IFS='|' read -r f why; do
+  [ -n "$f" ] || continue
+  [ -n "$why" ] || echo "$f has no reason"
+  grep -q "^$f:" "$WORK/load-flagged" || echo "$f is no longer needed"
+done)"
+ok "6e every exception has a reason and is still needed" test -z "$DETAIL"
+DETAIL="found: $(tr '\n' ' ' < "$WORK/load-callers")"
+for f in test-xaca-0653-e2e-fresh-install.sh test-xaca-0655-doctor-preflight.sh test-validate-install.sh \
+  test-xaca-1322-vault-drift.sh test-lifecycle.sh test-xaca-0510-launchagent-render.sh; do
+  ok "6f the detector sees the known caller $f" grep -qx "$f" "$WORK/load-callers"
 done
 
 mkdir -p "$WORK/mut-static"
@@ -467,6 +524,46 @@ ok "M6 mutant differs: tailscale cleanup with the absolute bootout" \
     $LCTL bootout \"gui/502/com.aiteamforge.tailscale-funnel\"#"
 ok "M6 the ratchet catches the unstubbed stop" test -n "$(ratchet_stop "$WORK/mut-static")"
 ok "M6 the ratchet catches the absolute bootout" test -n "$(ratchet_absolute "$WORK/mut-static")"
+
+# XACA-2086: each suite as it was before it faked launchctl.
+mkdir -p "$WORK/mut-load"
+for f in test-xaca-0653-e2e-fresh-install.sh test-xaca-0655-doctor-preflight.sh test-validate-install.sh \
+  test-xaca-1322-vault-drift.sh; do
+  ok "M6 mutant differs: $f without the launchctl stub" \
+    mutate "$SCRIPT_DIR/$f" "$WORK/mut-load/$f" '/launchctl_stub_install /d'
+  DETAIL="$(ratchet_load "$WORK/mut-load")"
+  ok "M6 the ratchet catches $f without it" grep -q "^$f:" <<< "$DETAIL"
+done
+# One new suite per way of starting a loading script.
+i=0
+while IFS= read -r how; do
+  i=$((i + 1))
+  printf 'SETUP="$TAP_ROOT/bin/aiteamforge-setup.sh"\n%b\n' "$how" > "$WORK/mut-load/test-new-$i.sh"
+  DETAIL="$(ratchet_load "$WORK/mut-load")"
+  ok "M6 the ratchet catches: $how" grep -q "^test-new-$i.sh:" <<< "$DETAIL"
+done <<'CALLS'
+bash "$SETUP" --non-interactive
+HOME="$S" bash "${SETUP}" --non-interactive
+"$SETUP" --non-interactive
+out="$(HOME="$S" "$SETUP" 2>&1)"
+HOME="$S" \\\n  bash "$SETUP" --non-interactive
+bash "$TAP_ROOT/libexec/commands/aiteamforge-upgrade.sh"
+run_cli start
+HOME="$S" PATH="$S/bin:$PATH" update_launchagents
+if "$SETUP" --non-interactive; then :; fi
+env HOME="$S" "$SETUP" --non-interactive
+timeout 60 "$SETUP" --non-interactive
+"$BASH" "$SETUP" --non-interactive
+bash "$TAP_ROOT/bin/aiteamforge-cli.sh" start
+CLI="$TAP_ROOT/bin/aiteamforge-cli.sh"\n"$CLI" upgrade
+aiteamforge doctor
+attempt_remediation
+AITEAMFORGE_SKIP_LAUNCHCTL=1 bash "$SETUP"\nbash "$SETUP"
+AITEAMFORGE_SKIP_LAUNCHCTL=1\nbash "$SETUP"
+CALLS
+printf 'bash "$TAP_ROOT/bin/aiteamforge-setup.sh"\nlaunchctl_stub_install "$T/stub" || exit 1\n' > "$WORK/mut-load/test-late.sh"
+DETAIL="$(ratchet_load "$WORK/mut-load")"
+ok "M6 a stub installed after the call does not count" grep -q "^test-late.sh:" <<< "$DETAIL"
 
 echo ""
 echo "XACA-2115: $CHECKS checks, $FAILS failed"

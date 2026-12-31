@@ -28,8 +28,9 @@
 #   7. doctor PASS — `aiteamforge doctor` reports 0 failures (venv deps green).
 #   8. cockpit scripts import iterm2 — the tap venv python can `import iterm2`
 #      (import-only; the iTerm2 GUI/API server is NOT available headless).
-#   9. teardown — stop the server, remove the temp sandbox (EXIT trap; runs even
-#      on failure).
+#   9. teardown — stop everything the test started, remove the temp sandbox (EXIT
+#      trap; runs once, also after a failure, a signal or a time limit).
+#   Between 8 and 9: the launchd isolation checks (see "Isolation" below).
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # HOW DURABILITY IS ACHIEVED + VERIFIED (read before changing step 5)
@@ -93,10 +94,33 @@
 # source. See the dev-machine guard below.
 #
 # Isolation: HOME and AITEAMFORGE_DIR are overridden to a mktemp sandbox (pattern
-# from test-e2e-setup-launch.sh). The real ~/aiteamforge, real config, and real
-# com.aiteamforge.* LaunchAgents are NEVER touched.
+# from test-e2e-setup-launch.sh). That contains FILES only. launchd is per user
+# and Homebrew is per machine, whatever HOME says, and the wizard loads
+# LaunchAgents, installs a font, trusts the tap and sets preferences. Until XACA-2086 a direct run
+# therefore replaced the user's live agents. So, however this file is started:
+#   * launchctl is a recording stub. No agent is ever loaded. The stub's `list`
+#     reports no jobs, so the wizard and doctor see their agents as "not loaded".
+#     That is a doctor WARN, never a FAIL, and it is what CI already saw when the
+#     runner's guard refused the loads. Pretending they were loaded would turn
+#     doctor checks green for jobs that never ran.
+#   * brew records and skips the font install and `brew trust`. Every other brew
+#     call goes to the real brew.
+#   * defaults only reads; anything else is recorded and skipped. Preferences
+#     ignore HOME too, and the wizard turns on iTerm2's Python API.
+#   * After the run, before the sandbox is removed, the real launchctl is READ to
+#     prove that no live job points into it.
+# Still real: network downloads, and step 1's brew install when it runs.
 #
-# Exit codes: 0 = every step passed · 1 = at least one step failed.
+# Time limits (each kills every process this test started, then tears down):
+#   ATF_E2E_WIZARD_TIMEOUT_S  setup wizard, default 900. CI needs about 35 s for
+#       the whole test, but a cold npm cache on a slow line can take minutes, and
+#       the product's own limit on `npm ci` has to be able to expire first.
+#   ATF_E2E_TOTAL_TIMEOUT_S   everything, default 1800: the wizard's limit plus
+#       the same again for a step 1 source build and the other steps. Far below
+#       the CI job's limit (it sets none, so GitHub's default of 360 minutes).
+#
+# Exit codes: 0 = every step passed · 1 = at least one step failed or a limit was
+# reached · 129/130/143 = stopped by HUP/INT/TERM.
 # Usage:
 #   bash tests/test-xaca-0653-e2e-fresh-install.sh
 #   ATF_E2E_DO_BREW_INSTALL=1 bash tests/...   # force step 1 even if on PATH
@@ -124,31 +148,318 @@ note()  { echo -e "  ${YELLOW}note${NC}: $1"; }
 # Sandbox + teardown (EXIT trap fires even on failure — step 9)
 # ─────────────────────────────────────────────────────────────────────────────
 SANDBOX=""
+SANDBOX_REAL=""       # the same folder without symlinks (/private/var/...)
+STUB_DIR=""
 SERVER_PID=""
 LCARS_PORT=""
 TEST_TEAM=""
+CURRENT_LOG=""        # log of the step now running, shown if a limit is reached
+WATCHDOG_PID=""
+LIMITED_PID=""
+REAL_LAUNCHCTL=""
+LAUNCHD_CHECKED=0
+LIVE_JOB_IN_SANDBOX=0
+
+WIZARD_LIMIT_S="${ATF_E2E_WIZARD_TIMEOUT_S:-900}"
+TOTAL_LIMIT_S="${ATF_E2E_TOTAL_TIMEOUT_S:-1800}"
+for _limit in "$WIZARD_LIMIT_S" "$TOTAL_LIMIT_S"; do
+  case "$_limit" in
+    ''|*[!0-9]*|???????*) echo "time limits must be whole seconds, 6 digits at most, got '$_limit'" >&2; exit 1 ;;
+  esac
+done
+# Base 10, or a leading zero breaks the arithmetic and with it the limit.
+WIZARD_LIMIT_S=$((10#$WIZARD_LIMIT_S))
+TOTAL_LIMIT_S=$((10#$TOTAL_LIMIT_S))
+
+show_tail() { # <log> [lines]
+  [ -s "$1" ] || return 0
+  note "last lines of $(basename "$1"):"
+  tail -n "${2:-20}" "$1" | sed 's/^/    | /'
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Process tree (XACA-2086). Step 5's server, and anything a stuck installer
+# spawned, can sit in other process groups and outlive its parent. So the
+# watchdog records every descendant once a second, and a kill goes to the
+# recorded processes: pid AND start time must match, never a name.
+# Known gap: a process orphaned AND moved to its own group within one second.
+# ─────────────────────────────────────────────────────────────────────────────
+# tree_scan <role>: writes "$SANDBOX/live.<role>", one pid per line. Each role
+# (main, watchdog) writes its own files and reads the records of both.
+tree_scan() {
+  local snap="$SANDBOX/ps.$1" seen="$SANDBOX/seen.$1" out="$SANDBOX/live.$1"
+  touch "$SANDBOX/seen.main" "$SANDBOX/seen.watchdog"
+  # Written to a file first, so no helper of ours but ps is in its own snapshot.
+  LC_ALL=C ps -axo pid=,ppid=,pgid=,stat=,lstart= > "$snap" 2>/dev/null
+  awk -v main="$$" -v dog="$WATCHDOG_PID" -v out="$out.new" '
+    FILENAME != ARGV[3] { seen[$0] = 1; next }
+    $4 !~ /^Z/ {
+      ppid[$1] = $2; pgid[$1] = $3
+      key[$1] = $1 " " $5 " " $6 " " $7 " " $8 " " $9
+    }
+    $1 == main { own = $3 }
+    END {
+      # Our own group also holds the runner, or whatever this is piped into.
+      do {
+        grew = 0
+        for (p in key) {
+          if ((p in ours) || p == main || p == dog) continue
+          if (ppid[p] == main || (ppid[p] in ours) || (key[p] in seen) \
+              || (pgid[p] != own && (pgid[p] in groups))) {
+            ours[p] = 1; groups[pgid[p]] = 1; grew = 1
+          }
+        }
+      } while (grew)
+      printf "" > out
+      for (p in ours) { print key[p]; print p > out }
+    }' "$SANDBOX/seen.main" "$SANDBOX/seen.watchdog" "$snap" > "$seen.new" 2>/dev/null \
+    && mv "$seen.new" "$seen" && mv "$out.new" "$out"
+}
+
+tree_signal() { # <signal> <pid file>; fails when nobody was left to signal
+  local pid hit=1
+  while read -r pid; do
+    kill "-$1" "$pid" 2>/dev/null && hit=0
+  done < "$2"
+  return "$hit"
+}
+
+# Stop everything this test started. TERM first, then KILL until none is left.
+tree_kill() {
+  local sig=TERM round
+  [ -n "$SANDBOX" ] && [ -d "$SANDBOX" ] || return 0
+  for round in 1 2 3 4 5 6 7 8; do
+    : > "$SANDBOX/live.main"
+    tree_scan main
+    tree_signal "$sig" "$SANDBOX/live.main" || return 0
+    [ "$round" = 1 ] && sleep 1.5
+    sleep 0.3
+    sig=KILL
+  done
+  fail "processes started by this test are still running: $(tr '\n' ' ' < "$SANDBOX/live.main")"
+}
+
+# run_limited <seconds> <log> <command...>: no stdin, own session (so it has no
+# terminal to wait on either). Returns the command's status, or 124 at the limit.
+run_limited() {
+  local limit="$1" log="$2" stop_at rc=0
+  shift 2
+  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    "$@" </dev/null >"$log" 2>&1 &
+  LIMITED_PID=$!
+  stop_at=$((SECONDS + limit))
+  while kill -0 "$LIMITED_PID" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$stop_at" ]; then
+      tree_kill
+      wait "$LIMITED_PID" 2>/dev/null
+      return 124
+    fi
+    sleep 0.2
+  done
+  wait "$LIMITED_PID" 2>/dev/null || rc=$?
+  return "$rc"
+}
+
+# Limit on the whole test. bash runs a trap only once its foreground command has
+# ended, so signalling the test is not enough: the stuck command must die too.
+watchdog() {
+  local main="$1" deadline="$2" napper="" sig=TERM
+  trap '[ -n "$napper" ] && kill "$napper" 2>/dev/null; exit 0' TERM
+  trap - EXIT
+  # This shell's own pid: $$ is the parent's, and bash 3.2 has no BASHPID.
+  WATCHDOG_PID="$(exec sh -c 'echo $PPID')"
+  # Ends by itself if the test is killed outright.
+  while kill -0 "$main" 2>/dev/null && [ ! -e "$SANDBOX/teardown" ]; do
+    tree_scan watchdog
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      if [ "$sig" = TERM ]; then
+        touch "$SANDBOX/expired"
+        kill -TERM "$main" 2>/dev/null
+      fi
+      # Once teardown has started, its own helpers must be left alone.
+      [ -e "$SANDBOX/teardown" ] || tree_signal "$sig" "$SANDBOX/live.watchdog"
+      sig=KILL
+    fi
+    sleep 1 &
+    napper=$!
+    wait "$napper"
+    napper=""
+  done
+}
+start_watchdog() {
+  watchdog "$$" "$((SECONDS + TOTAL_LIMIT_S))" </dev/null >/dev/null 2>&1 &
+  WATCHDOG_PID=$!
+}
+stop_watchdog() {
+  [ -n "$WATCHDOG_PID" ] || return 0
+  kill -TERM "$WATCHDOG_PID" 2>/dev/null
+  wait "$WATCHDOG_PID" 2>/dev/null
+  WATCHDOG_PID=""
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# launchd isolation (XACA-2086)
+# ─────────────────────────────────────────────────────────────────────────────
+# (a) The wizard must have tried to load something, or (b) proves nothing.
+check_loads_recorded() {
+  local n
+  n="$(grep -cE '^launchctl (load|bootstrap) ' "$STUB_DIR/calls.log" 2>/dev/null)"
+  if [ "${n:-0}" -gt 0 ]; then
+    pass "launchd: $n load call(s) recorded, none reached launchd"
+  else
+    fail "launchd: the wizard asked to load no agent, so the path check proves nothing"
+  fi
+}
+
+# (b) macOS spells the temp folder /var/... and /private/var/...; both are ours.
+check_paths_in_sandbox() {
+  local verb word words outside=""
+  if [ ! -r "$STUB_DIR/calls.log" ]; then
+    fail "launchd: no record of the launchctl calls"
+    return 0
+  fi
+  while read -r _ verb words; do
+    case "$verb" in list|print|print-disabled) continue ;; esac
+    for word in $words; do
+      case "$word" in
+        */../*) outside="$outside $word" ;;
+        "$SANDBOX"/*|"$SANDBOX_REAL"/*|"${SANDBOX_REAL#/private}"/*) ;;
+        /*|*.plist) outside="$outside $word" ;;
+      esac
+    done
+  done < "$STUB_DIR/calls.log"
+  if [ -z "$outside" ]; then
+    pass "launchd: every recorded plist path is inside the sandbox"
+  else
+    fail "launchd: recorded plist path(s) outside the sandbox:$outside"
+  fi
+}
+
+launchd_labels() { # com.aiteamforge.* labels in the live list; fails if unreadable
+  local listed
+  listed="$("$REAL_LAUNCHCTL" list 2>/dev/null)" || return 1
+  printf '%s\n' "$listed" | awk '$NF ~ /^com\.aiteamforge\./ { print $NF }'
+}
+
+# (c) Read-only look at the real launchd, for the labels it lists and the labels
+# the wizard asked for. Not being able to read is a FAIL, not a pass.
+check_no_live_jobs() {
+  local listed labels label domain domains out rc found gui bad=0
+  if [ -z "$REAL_LAUNCHCTL" ]; then
+    note "launchd: live jobs NOT CHECKED: no launchctl on this host"
+    return 0
+  fi
+  if ! listed="$(launchd_labels)"; then
+    fail "launchd: cannot read the live jobs (launchctl list failed)"
+    return 0
+  fi
+  labels="$( { printf '%s\n' "$listed"
+    grep -oE 'com\.aiteamforge\.[A-Za-z0-9._-]+' "$STUB_DIR/calls.log" 2>/dev/null | sed 's/\.plist$//'
+  } | sort -u)"
+
+  gui="gui/$(id -u)"
+  domains="$gui user/$(id -u)"
+  rc=0
+  "$REAL_LAUNCHCTL" print "$gui" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) ;;
+    112|113) domains="user/$(id -u)" ;;   # no such domain
+    *) fail "launchd: cannot read $gui (launchctl print: exit $rc)"; return 0 ;;
+  esac
+
+  for label in $labels; do
+    found=0
+    for domain in $domains; do
+      rc=0
+      out="$("$REAL_LAUNCHCTL" print "$domain/$label" 2>&1)" || rc=$?
+      case "$rc" in
+        0) found=1 ;;
+        112|113) continue ;;   # not loaded there
+        *) fail "launchd: cannot read $domain/$label (launchctl print: exit $rc)"; found=1; bad=1; continue ;;
+      esac
+      case "$out" in
+        *"$SANDBOX"/*|*"$SANDBOX_REAL"/*|*"${SANDBOX_REAL#/private}"/*)
+          fail "launchd: live job refers to the sandbox: $domain/$label"
+          LIVE_JOB_IN_SANDBOX=1
+          bad=1
+          ;;
+      esac
+    done
+    # Listed but not printable: gone in the meantime, or somewhere unread.
+    if [ "$found" = 0 ] && launchd_labels | grep -qxF "$label"; then
+      fail "launchd: cannot read $label: listed, but in none of: $domains"
+      bad=1
+    fi
+  done
+  [ "$bad" = 0 ] || return 0
+  if [ "$domains" = "user/$(id -u)" ]; then
+    note "launchd: no gui session here: only $domains was checked, and nothing in it refers to the sandbox"
+  else
+    pass "launchd: no live com.aiteamforge.* job refers to the sandbox"
+  fi
+}
+
+# Must run before anything deletes the sandbox.
+check_launchd_isolation() {
+  step "Isolation: the real launchd was not touched"
+  check_loads_recorded
+  check_paths_in_sandbox
+  LAUNCHD_CHECKED=1
+  check_no_live_jobs
+}
+
+on_signal() { # <name> <exit code>
+  if [ -n "$SANDBOX" ] && [ -e "$SANDBOX/expired" ]; then
+    exit 1
+  fi
+  echo "stopped by SIG$1" >&2
+  exit "$2"
+}
 
 teardown() {
-  local rc=$?
+  local rc=$? failed_before="$FAIL"
+  # A second signal must not start this over or cut it short.
+  trap '' INT TERM HUP
+  if [ -n "$SANDBOX" ] && [ -d "$SANDBOX" ]; then
+    touch "$SANDBOX/teardown"
+    if [ -e "$SANDBOX/expired" ]; then
+      fail "the whole test exceeded its ${TOTAL_LIMIT_S}s limit (ATF_E2E_TOTAL_TIMEOUT_S)"
+      show_tail "$CURRENT_LOG"
+    fi
+  fi
+  stop_watchdog
+  # After an abort only this check still means anything.
+  if [ "$LAUNCHD_CHECKED" = 0 ] && [ -n "$SANDBOX_REAL" ]; then
+    step "Isolation: the real launchd was not touched (run aborted)"
+    check_no_live_jobs
+  fi
+
   step "Step 9: Teardown"
   # Stop the LCARS server if we know its PID.
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
     note "stopped LCARS server (pid $SERVER_PID)"
   fi
-  # Belt-and-suspenders: kill any server bound to our sandbox port.
-  if [ -n "$LCARS_PORT" ]; then
-    pkill -f "server\.py[[:space:]]${LCARS_PORT}([[:space:]]|$)" 2>/dev/null || true
-  fi
-  # Remove the sandbox.
-  if [ -n "$SANDBOX" ] && [ -d "$SANDBOX" ]; then
+  # And everything else, including a server whose PID was never captured.
+  tree_kill
+  # Remove the sandbox, unless a live job would be left pointing at nothing.
+  if [ "$LIVE_JOB_IN_SANDBOX" = 1 ]; then
+    note "KEPT $SANDBOX: a live launchd job points into it. Reload that job from ~/Library/LaunchAgents, then delete the folder."
+  elif [ -n "$SANDBOX" ] && [ -d "$SANDBOX" ]; then
     rm -rf "$SANDBOX" 2>/dev/null || true
     note "removed sandbox $SANDBOX"
   fi
-  echo -e "  ${GREEN}PASS${NC}: teardown complete"
-  return "$rc"
+  if [ "$FAIL" -eq "$failed_before" ]; then
+    echo -e "  ${GREEN}PASS${NC}: teardown complete"
+  elif [ "$rc" -eq 0 ]; then
+    rc=1
+  fi
+  exit "$rc"
 }
-trap teardown EXIT INT TERM
+trap teardown EXIT
+trap 'on_signal HUP 129' HUP
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DEV-MACHINE GUARD — never provision from a dev-team git work-tree.
@@ -251,6 +562,22 @@ for dep in curl jq python3; do
   fi
 done
 
+# Resolved before any stub exists. type -P: only a file will do. Under
+# test-runner.sh this is its guard, which passes list and print through.
+REAL_LAUNCHCTL="$(type -P launchctl || true)"
+
+# The sandbox folder exists from here on, so every log can live in it. HOME moves
+# into it after step 1: a real brew install needs the real one.
+# A full template, not `mktemp -t`: macOS keeps the XXXXXX of a -t name as is.
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/xaca0653-e2e.XXXXXX")" || { fail "mktemp failed"; exit 1; }
+# cd + pwd drops the double slash that macOS's TMPDIR causes; paths are compared.
+SANDBOX="$(cd "$SANDBOX" && pwd)" || exit 1
+SANDBOX_REAL="$(cd "$SANDBOX" && pwd -P)" || exit 1
+STUB_DIR="$SANDBOX/stubs"
+LOG_DIR="$SANDBOX/logs"
+mkdir -p "$STUB_DIR" "$LOG_DIR" || exit 1
+start_watchdog
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Step 1: brew install (GUARDED / optional)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -265,11 +592,12 @@ else
   else
     # Mirror the tap's tests.yml: symlink the local tap, then build-from-source.
     note "installing aiteamforge from the LOCAL tap (build-from-source)…"
-    if brew install --build-from-source aiteamforge >/tmp/xaca0653-brew-install.log 2>&1; then
+    CURRENT_LOG="$LOG_DIR/brew-install.log"
+    if brew install --build-from-source aiteamforge >"$CURRENT_LOG" 2>&1; then
       pass "brew install --build-from-source aiteamforge"
     else
-      fail "brew install failed (see /tmp/xaca0653-brew-install.log)"
-      note "$(tail -5 /tmp/xaca0653-brew-install.log 2>/dev/null)"
+      fail "brew install failed"
+      show_tail "$CURRENT_LOG"
     fi
   fi
 fi
@@ -280,9 +608,8 @@ if ! command -v aiteamforge >/dev/null 2>&1; then
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Sandbox creation (isolation pattern from test-e2e-setup-launch.sh)
+# Move into the sandbox (isolation pattern from test-e2e-setup-launch.sh)
 # ═══════════════════════════════════════════════════════════════════════════
-SANDBOX="$(mktemp -d -t xaca0653-e2e.XXXXXX)"
 export HOME="$SANDBOX/home"
 export AITEAMFORGE_DIR="$SANDBOX/aiteamforge"
 mkdir -p "$HOME" "$AITEAMFORGE_DIR" "$HOME/.aiteamforge" "$HOME/Library/LaunchAgents"
@@ -290,6 +617,58 @@ mkdir -p "$HOME" "$AITEAMFORGE_DIR" "$HOME/.aiteamforge" "$HOME/Library/LaunchAg
 export AITEAMFORGE_CONFIG="$HOME/.aiteamforge/team-paths.json"
 note "sandbox HOME=$HOME"
 note "sandbox AITEAMFORGE_DIR=$AITEAMFORGE_DIR"
+
+# launchctl, brew and defaults stubs: see "Isolation" in the header.
+# shellcheck source=tests/lib/live-state-stubs.sh
+. "$SCRIPT_DIR/lib/live-state-stubs.sh" || { fail "cannot load the launchctl stub"; exit 1; }
+launchctl_stub_install "$STUB_DIR" || { fail "cannot install the launchctl stub"; exit 1; }
+if [ "$(command -v launchctl)" != "$STUB_DIR/launchctl" ]; then
+  fail "launchctl resolves to '$(command -v launchctl)', not to the stub; refusing to run the wizard"
+  exit 1
+fi
+pass "launchctl is a stub from here on"
+# Safe only because the stub is in place. Without the override the product
+# refuses a plist in a temp folder, and never makes the calls checked below.
+export AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1
+unset AITEAMFORGE_SKIP_LAUNCHCTL
+
+# Records and skips the wizard's two machine-wide changes, passes on the rest
+# (under test-runner.sh, to its guard). `brew trust` changes nothing here, so the
+# doctor, which asks the real brew, still reports an untrusted tap (XACA-2042).
+brew_stub_install() {
+  local real
+  real="$(type -P brew)" || return 0   # no brew here: do not invent one
+  cat > "$STUB_DIR/brew" <<EOF || return 1
+#!/bin/bash
+skip=0
+[ "\${1:-}" = trust ] && skip=1
+case "\$*" in "install --cask font-"*) [ "\$#" -eq 3 ] && skip=1 ;; esac
+if [ "\$skip" = 1 ]; then
+  echo "brew \$*" >> "$STUB_DIR/brew-calls.log"
+  exit 0
+fi
+exec "$real" "\$@"
+EOF
+  chmod +x "$STUB_DIR/brew"
+}
+brew_stub_install || { fail "cannot install the brew stub"; exit 1; }
+
+defaults_stub_install() {
+  local real
+  real="$(type -P defaults)" || return 0
+  cat > "$STUB_DIR/defaults" <<EOF || return 1
+#!/bin/bash
+verb="\${1:-}"
+[ "\$verb" = -currentHost ] && verb="\${2:-}"
+[ "\$verb" = -host ] && verb="\${3:-}"
+case "\$verb" in
+  read|read-type) exec "$real" "\$@" ;;
+esac
+echo "defaults \$*" >> "$STUB_DIR/defaults-calls.log"
+EOF
+  chmod +x "$STUB_DIR/defaults"
+}
+defaults_stub_install || { fail "cannot install the defaults stub"; exit 1; }
 
 # Throwaway team identity — unique per run so concurrent runners never collide.
 TEST_TEAM="e2e0653-$(date +%s)-$$"
@@ -317,8 +696,20 @@ CONFIG_FILE="$AITEAMFORGE_DIR/.aiteamforge-config"
 WIZARD_OK=0
 if [ -n "$SETUP_BIN" ]; then
   note "running real setup wizard non-interactively…"
-  AITEAMFORGE_TEAMS="academy" bash "$SETUP_BIN" --non-interactive --install-dir "$AITEAMFORGE_DIR" \
-      >/tmp/xaca0653-setup.log 2>&1 && WIZARD_OK=1 || WIZARD_OK=0
+  CURRENT_LOG="$LOG_DIR/setup.log"
+  WIZARD_RC=0
+  AITEAMFORGE_TEAMS="academy" run_limited "$WIZARD_LIMIT_S" "$CURRENT_LOG" \
+      bash "$SETUP_BIN" --non-interactive --install-dir "$AITEAMFORGE_DIR" || WIZARD_RC=$?
+  if [ "$WIZARD_RC" -eq 0 ]; then
+    WIZARD_OK=1
+  elif [ "$WIZARD_RC" -eq 124 ]; then
+    fail "setup wizard exceeded its ${WIZARD_LIMIT_S}s limit (ATF_E2E_WIZARD_TIMEOUT_S)"
+    show_tail "$CURRENT_LOG"
+    exit 1
+  else
+    note "setup wizard exited $WIZARD_RC"
+    show_tail "$CURRENT_LOG"
+  fi
 fi
 
 if [ -f "$CONFIG_FILE" ] && jq -e '.' "$CONFIG_FILE" >/dev/null 2>&1; then
@@ -396,17 +787,18 @@ else
   mkdir -p "$TEST_KANBAN_DIR"
   # Real provisioning, non-interactive. HOME/AITEAMFORGE_CONFIG are sandboxed so
   # team-paths.json is written inside the sandbox.
+  CURRENT_LOG="$LOG_DIR/kbinit.log"
   if "$KB_INIT" \
         --team-id "$TEST_TEAM" \
         --team-code "$TEST_TEAM_CODE" \
         --team-name "E2E 0653 Team" \
         --kanban-dir "$TEST_KANBAN_DIR" \
         --non-interactive \
-        >/tmp/xaca0653-kbinit.log 2>&1; then
+        >"$CURRENT_LOG" 2>&1; then
     pass "kb-init-team provisioned '$TEST_TEAM'"
   else
-    fail "kb-init-team failed (see /tmp/xaca0653-kbinit.log)"
-    note "$(tail -8 /tmp/xaca0653-kbinit.log 2>/dev/null)"
+    fail "kb-init-team failed"
+    show_tail "$CURRENT_LOG"
   fi
 
   # ───────────────────────────────────────────────────────────────────────────
@@ -762,7 +1154,9 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════
 step "Step 7: aiteamforge doctor → venv deps green (sandbox-tolerant)"
 
-DOCTOR_OUT="$(aiteamforge doctor 2>&1)"
+CURRENT_LOG="$LOG_DIR/doctor.log"
+aiteamforge doctor >"$CURRENT_LOG" 2>&1
+DOCTOR_OUT="$(cat "$CURRENT_LOG")"
 # Strip ANSI colour so our line filters match reliably.
 DOCTOR_PLAIN="$(printf '%s\n' "$DOCTOR_OUT" | sed $'s/\x1b\\[[0-9;]*m//g')"
 DOCTOR_FAIL="$(printf '%s\n' "$DOCTOR_PLAIN" | grep -oE 'Failed:[[:space:]]+[0-9]+' | grep -oE '[0-9]+' | tail -1)"
@@ -828,6 +1222,8 @@ if "$VENV_PY" -c "import iterm2" 2>/dev/null; then
 else
   fail "venv python could not import iterm2 (the iTerm2 API SERVER being absent headless is fine; the PACKAGE must import)"
 fi
+
+check_launchd_isolation
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Summary

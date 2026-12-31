@@ -7,6 +7,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VALIDATE_LIB="$TAP_ROOT/libexec/lib/validate-install.sh"
 
+if [ -z "${TEST_TMP_DIR:-}" ] || [ ! -d "${TEST_TMP_DIR:-}" ]; then
+    TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/validate-install-test.XXXXXX")" || exit 1
+    trap 'rm -rf "$TEST_TMP_DIR"' EXIT
+fi
+
+# XACA-2086: validate_installation loads the agents it finds in the user's HOME.
+# Tests below that need another launchctl define it as a function, which wins.
+# shellcheck source=lib/live-state-stubs.sh
+source "$SCRIPT_DIR/lib/live-state-stubs.sh" || exit 1
+launchctl_stub_install "$TEST_TMP_DIR/launchctl-stub" || exit 1
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Test-local helpers
 # ═══════════════════════════════════════════════════════════════════════════

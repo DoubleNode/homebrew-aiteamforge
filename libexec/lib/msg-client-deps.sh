@@ -130,6 +130,106 @@ _xaca1225_lockfile_stamp() {
   fi
 }
 
+# _aitf_mcd_npm_limit: seconds `npm ci` may run. AITEAMFORGE_NPM_CI_TIMEOUT
+# overrides it; anything but a whole number from 1 to 86400 is ignored, loudly.
+_aitf_mcd_npm_limit() {
+  local limit="${AITEAMFORGE_NPM_CI_TIMEOUT:-300}"
+  case "$limit" in
+    *[!0-9]*|??????*) limit=0 ;;
+  esac
+  if [ "$limit" -lt 1 ] || [ "$limit" -gt 86400 ]; then
+    echo "Note: ignoring AITEAMFORGE_NPM_CI_TIMEOUT='${AITEAMFORGE_NPM_CI_TIMEOUT:-}' (need 1-86400 seconds); using 300." >&2
+    limit=300
+  fi
+  printf '%s\n' "$limit"
+}
+
+# _aitf_mcd_npm_ci <scripts_dir> <limit_seconds>: run `npm ci`, but never for
+# longer than the limit (XACA-2086: one hung for 15 hours). Returns npm's exit
+# code, or 124 when the limit was hit. macOS has no `timeout`.
+#
+# The supervisor is a separate bash, so the caller's traps, shell options and
+# job table are untouched. Its output goes to /dev/null, so nothing it leaves
+# behind can hold a caller's $(...) pipe open.
+#   - npm gets its own process group; the whole group is killed, plus any
+#     descendant that moved to another group.
+#   - Ctrl-C or TERM kills npm too, then ends the supervisor by the same signal.
+#   - It also watches the caller: a TERM sent only to the caller would otherwise
+#     leave npm running with nobody to stop it. (A bash caller with an EXIT trap
+#     puts such a TERM off until npm ends; the limit still bounds that wait.)
+_aitf_mcd_npm_ci() {
+  # shellcheck disable=SC2016  # expanded by the child bash, not here
+  /bin/bash -c '
+    set +eu
+    cd "$1" || exit 1
+    limit="$2" caller="$3" parent="$PPID" npm_pid=""
+
+    # The given PIDs and all their descendants, one per line.
+    family() {
+      /bin/ps -axo pid=,ppid= | awk -v roots="$*" '\''
+        { parent_of[$1] = $2 }
+        END {
+          n = split(roots, r, " ")
+          for (i = 1; i <= n; i++) if (r[i] in parent_of) want[r[i]] = 1
+          do {
+            grew = 0
+            for (p in parent_of)
+              if (!(p in want) && (parent_of[p] in want)) { want[p] = 1; grew = 1 }
+          } while (grew)
+          for (p in want) print p
+        }'\''
+    }
+    kill_npm() {
+      npm_pid="${npm_pid:-$!}"   # a signal can land before npm_pid is set
+      [ -n "$npm_pid" ] || return 0
+      local pids tries=0
+      pids="$(family "$npm_pid")"
+      kill -TERM -- "-$npm_pid" $pids
+      # 2 seconds to exit cleanly. Remember every PID seen: once npm is gone its
+      # children no longer lead back to it.
+      while [ "$tries" -lt 10 ]; do
+        pids="$(family $pids)"
+        [ -n "$pids" ] || kill -0 -- "-$npm_pid" || return 0
+        /bin/sleep 0.2
+        tries=$((tries + 1))
+      done
+      kill -KILL -- "-$npm_pid" $(family $pids)
+    }
+    die_by() {
+      trap "" INT TERM HUP
+      kill_npm
+      trap - "$1"
+      kill -s "$1" $$
+    }
+    trap "die_by INT" INT
+    trap "die_by TERM" TERM
+    trap "die_by HUP" HUP
+
+    # Job control only for this one launch: it is what gives npm its own group.
+    set -m
+    npm ci --omit=dev --silent &
+    npm_pid=$!
+    set +m
+
+    SECONDS=0
+    while kill -0 "$npm_pid"; do
+      if [ "$SECONDS" -ge "$limit" ]; then
+        kill_npm
+        exit 124
+      fi
+      if ! kill -0 "$parent" || ! kill -0 "$caller"; then
+        kill_npm
+        exit 1
+      fi
+      /bin/sleep 0.2
+    done
+    wait "$npm_pid"
+    rc=$?
+    [ "$rc" -ne 124 ] || rc=1   # 124 is reserved for the limit
+    exit "$rc"
+  ' aitf-npm-ci "$1" "$2" "$$" </dev/null >/dev/null 2>&1
+}
+
 # provision_msg_client_node_deps <scripts_dir> [dry_run]
 #
 # <scripts_dir>: directory containing the shipped msg-client.js/vault-keygen.js/
@@ -141,10 +241,10 @@ _xaca1225_lockfile_stamp() {
 #   honoured for free without every call site having to thread it through.
 #
 # ALWAYS returns 0 — every failure mode here (files not shipped, no node/npm
-# on PATH, a network failure, npm exiting non-zero) is fail-soft: this must
-# never abort `aiteamforge setup` or `aiteamforge upgrade`. A missing Node.js
-# disables cross-machine kb-msg (Tier 2, sealed relay) — same-machine kb-msg
-# (Tier 1) is unaffected — AND the vault credential tier (vault-fetch.sh needs
+# on PATH, a network failure, npm exiting non-zero or running past its time
+# limit) is fail-soft: this must never abort `aiteamforge setup` or
+# `aiteamforge upgrade`. A missing Node.js disables cross-machine kb-msg
+# (Tier 2, sealed relay) — same-machine kb-msg (Tier 1) is unaffected — AND the vault credential tier (vault-fetch.sh needs
 # the same libsodium-wrappers), which is why those two failure branches print
 # a LOUD boxed warning via _aitf_mcd_vault_warning (XACA-1225-021). Loud, not
 # fatal: the rc stays 0. Callers that need to know whether deps ended
@@ -194,7 +294,10 @@ provision_msg_client_node_deps() {
   fi
 
   echo "Installing kb-msg client Node dependencies (npm ci --omit=dev) in $scripts_dir..."
-  if ( cd "$scripts_dir" && npm ci --omit=dev --silent >/dev/null 2>&1 ); then
+  local npm_limit npm_rc=0
+  npm_limit="$(_aitf_mcd_npm_limit)"
+  _aitf_mcd_npm_ci "$scripts_dir" "$npm_limit" || npm_rc=$?
+  if [ "$npm_rc" -eq 0 ]; then
     # npm ci recreates node_modules from scratch, so the stamp can only be
     # written AFTER a successful install (writing it earlier would survive
     # npm ci's own directory wipe and lie about what's actually installed).
@@ -207,11 +310,18 @@ provision_msg_client_node_deps() {
 
   # Fail soft: a network hiccup or a stale registry cache are both plausible
   # and recoverable later — never abort setup/upgrade over this.
-  echo "Warning: npm ci failed for kb-msg client deps in $scripts_dir." >&2
+  local npm_problem="failed"
+  if [ "$npm_rc" -eq 124 ]; then
+    npm_problem="timed out after ${npm_limit}s and was stopped"
+  fi
+  echo "Warning: npm ci ${npm_problem} for kb-msg client deps in $scripts_dir." >&2
+  if [ "$npm_rc" -eq 124 ]; then
+    echo "         On a slow connection, allow more time with AITEAMFORGE_NPM_CI_TIMEOUT=<seconds>." >&2
+  fi
   echo "         Cross-machine kb-msg (Tier 2, sealed relay) will be unavailable until this is resolved by hand:" >&2
   echo "         (cd \"$scripts_dir\" && npm ci --omit=dev)" >&2
   # XACA-1225-021: ...and the vault credential tier is off too, which makes
   # undeclared/keyless routed teams REFUSE to launch. Loud, still non-fatal.
-  _aitf_mcd_vault_warning "$scripts_dir" "npm ci --omit=dev failed in $scripts_dir"
+  _aitf_mcd_vault_warning "$scripts_dir" "npm ci --omit=dev ${npm_problem} in $scripts_dir"
   return 0
 }

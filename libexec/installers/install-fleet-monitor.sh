@@ -336,8 +336,12 @@ _write_funnel_restore_script() {
         _aitf_launchctl unload "$launchagent_file" 2>/dev/null || true
     fi
 
-    _aitf_launchctl load "$launchagent_file"
-    success "Tailscale Funnel LaunchAgent installed (will restore routes on restart)"
+    # XACA-2086: the load can be refused; under `set -e` that must not end setup.
+    if _aitf_launchctl load "$launchagent_file"; then
+        success "Tailscale Funnel LaunchAgent installed (will restore routes on restart)"
+    else
+        warning "Tailscale Funnel LaunchAgent installed but not loaded: $launchagent_file"
+    fi
 }
 
 # Attempt to configure Funnel routes and validate they work.
@@ -588,7 +592,12 @@ install_fleet_launchagent() {
     fi
 
     info "Loading Fleet Monitor LaunchAgent..."
-    _aitf_launchctl load "$launchagent_file"
+    # XACA-2086: stop here when refused. The check below looks for any running
+    # server process, so it could report another one as this agent's.
+    if ! _aitf_launchctl load "$launchagent_file"; then
+        warning "Fleet Monitor LaunchAgent installed but not loaded: $launchagent_file"
+        return 0
+    fi
 
     # Wait a moment for service to start
     sleep 2
