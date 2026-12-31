@@ -22739,7 +22739,7 @@ function _terminalRowModel(t, pending) {
         disabled: !!pending || (lanes > 0 && !co),
         title: (lanes > 0 && !co) ? laneTitle
             : (co ? 'This terminal only coordinates releases. Turn COORDINATOR off to give it worker roles.'
-                : 'Make this the coordinator terminal. Its worker roles are cleared.'),
+                : 'Make this the coordinator terminal. Its worker roles are cleared and are not restored when COORDINATOR is turned off.'),
     };
     const present = t.state === 'present';
     return {
@@ -22808,6 +22808,28 @@ function _terminalBannerLines(data) {
 function _terminalErrorText(result, status) {
     const msg = (result && typeof result.error === 'string' && result.error) ? result.error : `HTTP ${status}`;
     return (result && result.code === 'LANE_HELD') ? `Locked: ${msg}` : msg;
+}
+
+/**
+ * Whether a failed save may still have landed (XACA-1869-021/024). No answer (0) and any
+ * 5xx are UNKNOWN: the server can time out or fail on the re-read after `kb-terminals set`
+ * has already written, and a proxy error page carries no envelope at all. Only the 500
+ * codes the server returns BEFORE or INSTEAD OF a write are definite: WRITE_FAILED (set
+ * returned non-zero; its write is atomic) and BOARD_READ_FAILED (the pre-write lane check).
+ * A 2xx the client cannot read is handled separately (it reloads). 4xx are definite.
+ */
+const _TERMINAL_DEFINITE_500_CODES = ['WRITE_FAILED', 'BOARD_READ_FAILED'];
+function _terminalOutcomeUnknown(status, result) {
+    if (status === 0) return true;
+    if (status < 500) return false;
+    const code = result && typeof result.code === 'string' ? result.code : null;
+    return !(status === 500 && code !== null && _TERMINAL_DEFINITE_500_CODES.indexOf(code) !== -1);
+}
+
+/** End a message with sentence punctuation so the next sentence does not run into it. */
+function _terminalSentence(msg) {
+    const t = String(msg == null ? '' : msg).trim();
+    return /[.!?]$/.test(t) ? t : t + '.';
 }
 
 function _showTerminalRoutingError(message) {
@@ -23012,6 +23034,7 @@ function _fillTerminalRow(t) {
     });
     const coord = _terminalButton('terminal-coord-toggle', 'COORDINATOR', m.coordinator,
         `Coordinator only, terminal ${m.name}`, () => onTerminalRoutingToggle(m.name, { kind: 'coordinator' }));
+    if (!m.coordinator.pressed) coord.setAttribute('aria-describedby', 'terminal-routing-coord-warning');
     slot.controls.coordinator = coord;
     controls.appendChild(coord);
 }
@@ -23055,13 +23078,28 @@ function _flashTerminalRowStatus(name, text, cls) {
 function _focusTerminalControl(name, key) {
     const slot = _terminalRowEls[name];
     const btn = slot && slot.controls[key];
-    if (!btn) return;
+    if (!btn) return false;
     // A control that just became disabled cannot hold focus; fall back to COORDINATOR, then any chip.
     const order = [key, 'coordinator'].concat(TERMINAL_ROLE_KINDS);
     for (const k of order) {
         const b = slot.controls[k];
-        if (b && !b.disabled && typeof b.focus === 'function') { b.focus(); return; }
+        if (b && !b.disabled && typeof b.focus === 'function') { b.focus(); return true; }
     }
+    return false;
+}
+
+/**
+ * Pure: the transient status after a confirmed save. Turning COORDINATOR on clears the
+ * terminal's roles, so say which ones went (XACA-1869-023).
+ */
+function _terminalSavedText(before, after, action, changed) {
+    if (changed === false) return 'No change needed';
+    const had = (before && !before.coordinatorOnly && Array.isArray(before.roles)) ? before.roles : [];
+    const cleared = had.filter((r) => !(after && Array.isArray(after.roles) && after.roles.indexOf(r) !== -1));
+    if (action && action.kind === 'coordinator' && after && after.coordinatorOnly === true && cleared.length) {
+        return 'Saved. Roles cleared: ' + cleared.map((r) => String(r).toUpperCase()).join(', ');
+    }
+    return 'Saved';
 }
 
 /** One click on a role chip or the COORDINATOR toggle: POST, then render from the response. */
@@ -23106,30 +23144,38 @@ async function onTerminalRoutingToggle(name, action) {
             ? { team: CONFIG.team, warnings: result.warnings, warningsAvailable: true }
             : _lastGoodTerminalRouting;
         _renderTerminalBanner(_terminalBannerLines(bannerSource));
-        _flashTerminalRowStatus(name, result.changed === false ? 'No change needed' : 'Saved', 'saved');
+        _flashTerminalRowStatus(name, _terminalSavedText(before, shown, action, result.changed), 'saved');
     } catch (err) {
         console.error('[terminal-routing] Save failed:', err);
         delete _terminalRowPending[name];
         if (shown !== before) _storeTerminalRow(shown);
         _fillTerminalRow(shown);
-        if (status === 0) {
-            // No HTTP answer (network error / lost response): the server may still have
-            // written, so do not claim "Unchanged" (XACA-1869-020).
-            _showTerminalRowError(name, `Not confirmed: ${err.message} The change may or may not have been saved. Reopen TEAM CONFIG to see the current routing.`, null);
+        if (_terminalOutcomeUnknown(status, result)) {
+            // No HTTP answer, or a gateway/timeout reply: the server may still have
+            // written, so do not claim "Unchanged" (XACA-1869-020/021/024).
+            _showTerminalRowError(name, `Not confirmed: ${_terminalSentence(err.message)} The change may or may not have been saved. Reopen TEAM CONFIG to see the current routing.`, null);
             _flashTerminalRowStatus(name, 'Unknown', 'error');
             _focusTerminalControl(name, focusKey);
             return;
         }
-        _showTerminalRowError(name, `Not saved: ${err.message}`, err.field || null);
-        _flashTerminalRowStatus(name, 'Unchanged', 'error');
         if (status === 200) {
+            _showTerminalRowError(name, `Not confirmed: ${_terminalSentence(err.message)}`, null);
+            _flashTerminalRowStatus(name, 'Unknown', 'error');
             // A 200 we cannot read: the write may have happened, so re-read the truth.
             await loadTerminalRouting();
             if (_lastGoodTerminalRouting) {
                 _showTerminalRoutingError(`The save on terminal ${name} was not confirmed by the server, so the list was reloaded. Check the row before changing it again.`);
             }
+            // The reload rebuilt every row: put keyboard focus back where it was, or on the
+            // panel message if that control is gone (XACA-1869-022).
+            if (!_focusTerminalControl(name, focusKey)) {
+                const msg = _trEl('terminal-routing-error-text');
+                if (msg && typeof msg.focus === 'function') msg.focus();
+            }
             return;
         }
+        _showTerminalRowError(name, `Not saved: ${err.message}`, err.field || null);
+        _flashTerminalRowStatus(name, 'Unchanged', 'error');
     }
     _focusTerminalControl(name, focusKey);
 }

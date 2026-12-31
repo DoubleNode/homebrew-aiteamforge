@@ -21101,8 +21101,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
           live tmux lane window (lane_windows > 0), OR an in-flight orchestrated board item that
           is on this terminal or on no recorded terminal (_terminal_routing_board_lanes; fail
           closed, for hosts where tmux cannot be reached). Adding a role is always allowed.
-        - 500 kb-terminals is unavailable or the write failed. Its write is atomic, so nothing
-          changed.
+        - 500 WRITE_FAILED (set returned non-zero; its write is atomic, so nothing changed)
+          or BOARD_READ_FAILED (the pre-write lane check): definite, nothing was written.
+          Any OTHER 500 (HELPERS_UNAVAILABLE, INTERNAL) may come after `kb-terminals set`
+          already wrote: a set timeout, or a failure on the re-read, the warnings or the
+          audit. The outcome is then unknown and the client must say so (XACA-1869-024).
         Each change logs one `[LCARS] terminal-routing` audit line.
 
         An in-process lock per board serialises status -> lane check -> set -> re-read.

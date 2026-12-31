@@ -667,3 +667,147 @@ test('XACA-1869-017: lane-locked and coordinator rows show a visible lock reason
     assert.match(note(2).textContent, /^Locked while a lane runs/);
     assert.equal(note(2).className, 'terminal-routing-note');
 });
+
+// ── follow-up advisories (XACA-1869-021/022/023) ──────────────────────────────
+
+[502, 503, 504].forEach(function (code) {
+    test('XACA-1869-021: a ' + code + ' save reply says "Not confirmed" / Unknown, never Unchanged', async function () {
+        var env = seeded(body(STANDARD), function () { return resp(code, { success: false, error: 'upstream timed out' }); });
+        await env.sandbox.loadTerminalRouting();
+        await chip(env, 'engineering', 'docs').onclick();
+        var s = slot(env, 'engineering');
+        assert.match(s.error.textContent, /^Not confirmed: upstream timed out\. The change may or may not have been saved\./);
+        assert.equal(s.status.textContent, 'Unknown');
+        assert.ok(chip(env, 'engineering', 'docs').focusCount >= 1);
+    });
+});
+
+// XACA-1869-024: every (status, body) a failed save can produce, mapped to what the row
+// must claim. UNKNOWN = the write may (or did) land; DEFINITE = nothing was written.
+var UNKNOWN = { error: /^Not confirmed: /, status: 'Unknown' };
+var DEFINITE = { error: /^Not saved: /, status: 'Unchanged' };
+var SAVE_OUTCOMES = [
+    ['0 (no answer)', null, null, UNKNOWN],
+    ['500 HELPERS_UNAVAILABLE (set timeout / re-read)', 500, { success: false, code: 'HELPERS_UNAVAILABLE', error: 'kb-terminals set timed out' }, UNKNOWN],
+    ['500 INTERNAL (after set)', 500, { success: false, code: 'INTERNAL', error: 'boom' }, UNKNOWN],
+    ['500 non-envelope body', 500, null, UNKNOWN],
+    ['500 unrecognised code', 500, { success: false, code: 'SOMETHING_NEW', error: 'x' }, UNKNOWN],
+    ['500 code not a string', 500, { success: false, code: 7, error: 'x' }, UNKNOWN],
+    ['500 WRITE_FAILED', 500, { success: false, code: 'WRITE_FAILED', error: 'kb-terminals set failed (rc=1), nothing changed' }, DEFINITE],
+    ['500 BOARD_READ_FAILED', 500, { success: false, code: 'BOARD_READ_FAILED', error: 'board unreadable' }, DEFINITE],
+    ['502 WRITE_FAILED (a proxy cannot vouch)', 502, { success: false, code: 'WRITE_FAILED', error: 'x' }, UNKNOWN],
+    ['502 non-envelope', 502, null, UNKNOWN],
+    ['503', 503, { success: false, error: 'upstream' }, UNKNOWN],
+    ['504 non-envelope', 504, null, UNKNOWN],
+    ['400 INVALID_ROLE', 400, { success: false, code: 'INVALID_ROLE', error: 'bad role', field: 'roles' }, DEFINITE],
+    ['404 UNKNOWN_TERMINAL', 404, { success: false, code: 'UNKNOWN_TERMINAL', error: 'no such terminal' }, DEFINITE],
+    ['409 LANE_HELD', 409, { success: false, code: 'LANE_HELD', error: 'lane', field: 'roles' }, DEFINITE],
+];
+SAVE_OUTCOMES.forEach(function (c) {
+    test('XACA-1869-024: save outcome ' + c[0] + ' -> ' + (c[3] === UNKNOWN ? 'Not confirmed / Unknown' : 'Not saved / Unchanged'), async function () {
+        var env = makeEnv(function (url, init) {
+            if (init && init.method === 'POST') {
+                if (c[1] === null) return Promise.reject(new Error('could not reach the server'));
+                if (c[2] === null) return Promise.resolve({ ok: false, status: c[1], json: function () { return Promise.reject(new SyntaxError('not json')); } });
+                return Promise.resolve(resp(c[1], c[2]));
+            }
+            return Promise.resolve(resp(200, body(STANDARD)));
+        });
+        await env.sandbox.loadTerminalRouting();
+        await chip(env, 'engineering', 'docs').onclick();
+        var s = slot(env, 'engineering');
+        assert.match(s.error.textContent, c[3].error);
+        assert.equal(s.status.textContent, c[3].status);
+        assert.ok(chip(env, 'engineering', 'docs').focusCount >= 1);
+    });
+});
+
+test('XACA-1869-024: an unreadable 200 never flashes Unchanged before it reloads', async function () {
+    var seen = [];
+    var env = makeEnv(function (url, init) {
+        if (init && init.method === 'POST') return Promise.resolve(resp(200, { success: true, changed: true, terminal: null }));
+        var s = slot(env, 'engineering');
+        if (s) seen.push(s.status.textContent);
+        return Promise.resolve(resp(200, body(STANDARD)));
+    });
+    await env.sandbox.loadTerminalRouting();
+    await chip(env, 'engineering', 'docs').onclick();
+    assert.deepEqual(seen, ['Unknown'], 'status at the moment the reload GET went out');
+});
+
+test('XACA-1869-024: the server docstring no longer says every 500 means nothing changed', function () {
+    var src = fs.readFileSync(path.join(__dirname, '../server.py'), 'utf8');
+    var start = src.indexOf('def handle_update_terminal_routing');
+    assert.ok(start !== -1);
+    var doc = src.slice(start, src.indexOf('def _terminal_routing_apply', start));
+    assert.doesNotMatch(doc, /write failed\. Its write is atomic, so nothing\s+changed/);
+    assert.match(doc, /HELPERS_UNAVAILABLE, INTERNAL\) may come after `kb-terminals set`/);
+});
+
+test('XACA-1869-021: the unconfirmed message never runs two sentences together', function () {
+    var f = vm.runInContext('_terminalSentence', makeEnv(function () { return Promise.resolve(resp(200, body([]))); }).sandbox);
+    assert.equal(f('no answer'), 'no answer.');
+    assert.equal(f('no answer.'), 'no answer.');
+    assert.equal(f('really?'), 'really?');
+    assert.equal(f('  spaced  '), 'spaced.');
+});
+
+test('XACA-1869-022: after an unconfirmed 200 reload, focus goes back to the same control', async function () {
+    var gets = 0;
+    var env = makeEnv(function (url, init) {
+        if (init && init.method === 'POST') return Promise.resolve(resp(200, { success: true, changed: true, terminal: null }));
+        gets++;
+        return Promise.resolve(resp(200, body(gets === 1 ? STANDARD : [STANDARD[0], term('engineering', ['code', 'docs', 'ui'], false), STANDARD[2]])));
+    });
+    await env.sandbox.loadTerminalRouting();
+    await chip(env, 'engineering', 'docs').onclick();
+    assert.equal(gets, 2);
+    assert.ok(chip(env, 'engineering', 'docs').focusCount >= 1, 'the rebuilt DOCS chip has focus');
+    assert.equal(env.el['terminal-routing-error-text'].focusCount, 0);
+});
+
+test('XACA-1869-022: if the terminal vanished on reload, focus goes to the panel message', async function () {
+    var gets = 0;
+    var env = makeEnv(function (url, init) {
+        if (init && init.method === 'POST') return Promise.resolve(resp(200, { success: true, changed: true, terminal: null }));
+        gets++;
+        return Promise.resolve(resp(200, body(gets === 1 ? STANDARD : [STANDARD[0], STANDARD[2]])));
+    });
+    await env.sandbox.loadTerminalRouting();
+    await chip(env, 'engineering', 'docs').onclick();
+    assert.equal(slot(env, 'engineering'), undefined);
+    assert.equal(env.el['terminal-routing-error-text'].focusCount, 1);
+});
+
+test('XACA-1869-022: index.html makes the panel message programmatically focusable', function () {
+    var html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    assert.match(html, /id="terminal-routing-error-text"[^>]*tabindex="-1"/);
+});
+
+test('XACA-1869-023: turning COORDINATOR on says which roles were cleared', async function () {
+    var env = seeded(body(STANDARD), function () { return okPost(term('engineering', [], true)); });
+    await env.sandbox.loadTerminalRouting();
+    await chip(env, 'engineering', 'coordinator').onclick();
+    assert.equal(slot(env, 'engineering').status.textContent, 'Saved. Roles cleared: CODE, UI');
+});
+
+test('XACA-1869-023: Saved stays plain for a role click and for a role-less COORDINATOR on', async function () {
+    var f = vm.runInContext('_terminalSavedText', makeEnv(function () { return Promise.resolve(resp(200, body([]))); }).sandbox);
+    assert.equal(f(term('a', ['code'], false), term('a', ['code', 'test'], false), { kind: 'role', role: 'test' }, true), 'Saved');
+    assert.equal(f(term('a', [], false), term('a', [], true), { kind: 'coordinator' }, true), 'Saved');
+    assert.equal(f(term('a', ['code'], true), term('a', [], false), { kind: 'coordinator' }, true), 'Saved');
+    assert.equal(f(term('a', ['code'], false), term('a', ['code'], false), { kind: 'coordinator' }, false), 'No change needed');
+});
+
+test('XACA-1869-023: the clearing consequence is visible copy, wired to each off COORDINATOR button', async function () {
+    var html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    var m = html.match(/<span id="terminal-routing-coord-warning">([^<]+)<\/span>/);
+    assert.ok(m, 'visible warning span present');
+    assert.match(m[1], /clears that terminal's roles/);
+    assert.match(m[1], /does not bring them back/);
+    var env = seeded(body(STANDARD));
+    await env.sandbox.loadTerminalRouting();
+    assert.equal(chip(env, 'engineering', 'coordinator').getAttribute('aria-describedby'), 'terminal-routing-coord-warning');
+    assert.equal(chip(env, 'chancellor', 'coordinator').getAttribute('aria-describedby') || null, null, 'already-on toggle clears nothing');
+    assert.match(chip(env, 'engineering', 'coordinator').title, /not restored when COORDINATOR is turned off/);
+});
