@@ -1684,31 +1684,31 @@ cc-freelance-helm() { _cc_launch "$AITEAMFORGE_DIR/freelance/scripts/prompts/fre
 # {{ORG_NAME}} Team (VOY) — org plugin provides prompts at {{ORG_SLUG}}/scripts/prompts/
 # ─────────────────────────────────────────────────────────────────────────────
 cc-{{ORG_SLUG}}-command() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-COMMAND"
+    export CLAUDE_ORG_THEME="VOY-COMMAND"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-command-prompt.txt"
 }
 cc-{{ORG_SLUG}}-engineering() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-ENGINEERING"
+    export CLAUDE_ORG_THEME="VOY-ENGINEERING"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-engineering-prompt.txt"
 }
 cc-{{ORG_SLUG}}-science() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-SCIENCE"
+    export CLAUDE_ORG_THEME="VOY-SCIENCE"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-science-prompt.txt"
 }
 cc-{{ORG_SLUG}}-sickbay() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-SICKBAY"
+    export CLAUDE_ORG_THEME="VOY-SICKBAY"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-sickbay-prompt.txt"
 }
 cc-{{ORG_SLUG}}-tactical() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-TACTICAL"
+    export CLAUDE_ORG_THEME="VOY-TACTICAL"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-tactical-prompt.txt"
 }
 cc-{{ORG_SLUG}}-comms() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-COMMS"
+    export CLAUDE_ORG_THEME="VOY-COMMS"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-comms-prompt.txt"
 }
 cc-{{ORG_SLUG}}-helm() {
-    export CLAUDE_{{ORG_SLUG}}_THEME="VOY-HELM"
+    export CLAUDE_ORG_THEME="VOY-HELM"
     _cc_launch "$AITEAMFORGE_DIR/{{ORG_SLUG}}/scripts/prompts/{{ORG_SLUG}}-helm-prompt.txt"
 }
 
