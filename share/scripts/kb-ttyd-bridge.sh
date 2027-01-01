@@ -127,6 +127,12 @@ KB_TTYD_TEMPLATE="${KB_TTYD_TEMPLATE:-}"
 # Tests may point launchctl at a stub; the real binary is the default.
 KB_TTYD_LAUNCHCTL="${KB_TTYD_LAUNCHCTL:-launchctl}"
 
+# Where _render points the plist when ttyd is not on PATH (the Homebrew prefix).
+# ONE definition, used by both _render and reconcile's presence check, so the
+# check can never call a ttyd "missing" that the rendered plist would run
+# (XACA-1131 review). Overridable so the test sandbox can make it absent.
+KB_TTYD_FALLBACK_BIN="${KB_TTYD_FALLBACK_BIN:-/opt/homebrew/bin/ttyd}"
+
 LABEL_PREFIX="com.aiteamforge.ttyd-bridge"
 
 # Port scheme constants — see _ttyd_port() for the derivation and its rationale.
@@ -448,7 +454,7 @@ _render() {
     local template="$1" dest="$2" team="$3" terminal="$4" ttyd_port="$5"
 
     local ttyd_bin tmux_bin
-    ttyd_bin="$(command -v ttyd 2>/dev/null || echo /opt/homebrew/bin/ttyd)"
+    ttyd_bin="$(command -v ttyd 2>/dev/null || echo "$KB_TTYD_FALLBACK_BIN")"
     tmux_bin="$(command -v tmux 2>/dev/null || echo /opt/homebrew/bin/tmux)"
 
     local max_clients; max_clients="$(_config_get max_clients 4)"
@@ -521,12 +527,10 @@ cmd_reconcile() {
         return 1
     fi
 
-    if ! command -v ttyd >/dev/null 2>&1; then
-        _warn "ttyd is not installed (brew install ttyd) — rendering plists anyway;"
-        _warn "the jobs will fail to start until it is present."
-    fi
-
-    local want_file; want_file="$(mktemp -t kbttydwant)" || return 1
+    # Explicit XXXXXX template: BSD `mktemp -t name` appends its own suffix,
+    # GNU refuses a template with no X's ("too few X's"), which failed every
+    # reconcile on the Linux CI runner (PR #1586). The explicit form works on both.
+    local want_file; want_file="$(mktemp "${TMPDIR:-/tmp}/kbttydwant.XXXXXX")" || return 1
     : > "$want_file"
 
     local enabled=true
@@ -534,6 +538,24 @@ cmd_reconcile() {
         enabled=false
         _say "Terminal bridge is DISABLED (${KB_TTYD_CONFIG}); pruning any bridge LaunchAgents."
         _say "  Enable with: {\"enabled\": true, \"teams\": {\"<team>\": true}}"
+    fi
+
+    # XACA-1131: a missing ttyd matters ONLY when the bridge is enabled. ttyd
+    # is deliberately not a formula dependency (the bridge is off by default),
+    # so this is a supported degraded state: keep rendering (the plists are
+    # correct and start working the moment ttyd lands) and keep returning 0
+    # (upgrade runs this under `set -eo pipefail`; XACA-1028 measured what a
+    # non-zero here costs: every upgrade phase after it). It must be LOUD,
+    # though: an ERROR line here, a DEGRADED suffix on the summary line, and
+    # `aiteamforge doctor --check ttyd-bridge` FAILS on the same condition.
+    # It used to be a WARNING printed even when the bridge was OFF, i.e. noise
+    # on the boxes where it did not matter and no signal anywhere else.
+    local degraded=""
+    if [ "$enabled" = true ] && ! command -v ttyd >/dev/null 2>&1 \
+       && [ ! -x "$KB_TTYD_FALLBACK_BIN" ]; then
+        degraded=" — DEGRADED: ttyd not installed, bridge jobs cannot start (brew install ttyd)"
+        _err "Terminal bridge is ENABLED but ttyd is not installed: the bridge"
+        _err "LaunchAgents are rendered but their jobs cannot start. Fix: brew install ttyd"
     fi
 
     local rendered=0 refreshed=0 skipped=0 pruned=0
@@ -636,7 +658,7 @@ cmd_reconcile() {
     fi
 
     rm "$want_file" 2>/dev/null || true
-    _say "reconcile: ${rendered} installed, ${refreshed} refreshed, ${skipped} skipped, ${pruned} pruned"
+    _say "reconcile: ${rendered} installed, ${refreshed} refreshed, ${skipped} skipped, ${pruned} pruned${degraded}"
     return 0
 }
 
@@ -789,7 +811,7 @@ main() {
         ports)                 cmd_ports ;;
         check-ports)
             local rf rc
-            rf="$(mktemp -t kbttydrows)" || return 1
+            rf="$(mktemp "${TMPDIR:-/tmp}/kbttydrows.XXXXXX")" || return 1
             _enumerate_desired > "$rf"
             cmd_check_ports "$rf"; rc=$?
             rm "$rf" 2>/dev/null || true
