@@ -289,6 +289,133 @@ else
     _t_pass
 fi
 
+# ─── XACA-1131: doctor reports the degraded state (both doctor copies) ───────
+# XACA-1028 made the template resolve; the bridge was still inert wherever ttyd
+# was missing, and NOTHING said so. ttyd stays optional (decision XACA-1131-001:
+# the bridge is config-gated OFF by default), so `aiteamforge doctor` must FAIL
+# when the bridge is ENABLED and ttyd is absent -- and must NOT fail when ttyd is
+# present or the bridge is off. A suite that only checked the present case would
+# pass against the old silent doctor (which had no ttyd check at all), so every
+# "reported" assertion below is paired with a "not reported" one, and T19 runs
+# the detector against a run-time mutant whose fail arm is neutered: it MUST be
+# flagged, proving the detector can fail.
+#
+# Functions are extracted from each doctor (the XACA-1599 driver pattern) and
+# run under a rebuilt PATH, so the developer's real ttyd cannot decide a case.
+
+_X1131_JQ="$(command -v jq 2>/dev/null || true)"
+_X1131_DIR="$WORK_ROOT/x1131"
+mkdir -p "$_X1131_DIR/bin-absent" "$_X1131_DIR/bin-present"
+if [ -n "$_X1131_JQ" ]; then
+    ln -s "$_X1131_JQ" "$_X1131_DIR/bin-absent/jq"
+    ln -s "$_X1131_JQ" "$_X1131_DIR/bin-present/jq"
+fi
+printf '#!/bin/sh\nexit 0\n' > "$_X1131_DIR/bin-present/ttyd"
+chmod +x "$_X1131_DIR/bin-present/ttyd"
+printf '#!/bin/sh\nexit 0\n' > "$_X1131_DIR/fallback-ttyd"
+chmod +x "$_X1131_DIR/fallback-ttyd"
+_X1131_ABSENT="$_X1131_DIR/bin-absent:/usr/bin:/bin"
+_X1131_PRESENT="$_X1131_DIR/bin-present:/usr/bin:/bin"
+printf '{"enabled": true, "teams": {"academy": true}}\n' > "$_X1131_DIR/on.json"
+printf '{"enabled": false}\n'                             > "$_X1131_DIR/off.json"
+printf '{not json\n'                                      > "$_X1131_DIR/bad.json"
+
+# _x1131_doctor <doctor-file> <PATH> <config-file> <fallback> -> sets _D_OUT, _D_COUNTS
+# _D_COUNTS = "total passed failed warned"
+_x1131_doctor() {
+    local file="$1" path="$2" cfg="$3" fallback="$4" drv="$_X1131_DIR/driver.sh"
+    {
+        echo 'VERBOSE=true'
+        echo 'RED=""; GREEN=""; YELLOW=""; BLUE=""; CYAN=""; BOLD=""; NC=""'
+        echo 'TOTAL_CHECKS=0; PASSED_CHECKS=0; FAILED_CHECKS=0; WARNING_CHECKS=0'
+        echo 'print_success() { echo "OK: $*"; }; print_error() { echo "ERR: $*"; }; print_warning() { echo "WARN: $*"; }'
+        echo 'print_section() { echo "== $*"; }; print_info() { echo "INFO: $*"; }'
+        awk '/^check_result\(\)/,/^}$/' "$file"
+        awk '/^check_ttyd_bridge\(\)/,/^}$/' "$file"
+        echo 'check_ttyd_bridge'
+        echo 'echo "COUNTS $TOTAL_CHECKS $PASSED_CHECKS $FAILED_CHECKS $WARNING_CHECKS"'
+    } > "$drv"
+    _D_OUT="$(PATH="$path" KB_TTYD_CONFIG="$cfg" AITF_DOCTOR_TTYD_FALLBACK="$fallback" /bin/bash "$drv" 2>&1)"
+    _D_COUNTS="$(printf '%s\n' "$_D_OUT" | sed -n 's/^COUNTS //p')"
+}
+
+# The detector: did doctor REPORT the degraded state (one failed check naming the fix)?
+_x1131_reported() {
+    [ "$_D_COUNTS" = "1 0 1 0" ] && printf '%s\n' "$_D_OUT" | grep -q 'ttyd is not installed.*brew install ttyd'
+}
+
+_X1131_NOFALLBACK="$_X1131_DIR/no-such-ttyd"
+
+if [ -z "$_X1131_JQ" ]; then
+    _t_start "T14-T19: doctor ttyd-bridge check"
+    _t_fail "jq not on PATH -- cannot exercise the doctor check (jq is a formula dependency)"
+else
+    for _X1131_FLAVOR in libexec bin; do
+        case "$_X1131_FLAVOR" in
+            libexec) _X1131_DOC="$_TAP_ROOT/libexec/commands/aiteamforge-doctor.sh" ;;
+            bin)     _X1131_DOC="$_TAP_ROOT/bin/aiteamforge-doctor.sh" ;;
+        esac
+
+        _t_start "T14[$_X1131_FLAVOR]: bridge ENABLED + ttyd ABSENT -> doctor FAILS with the fix"
+        if ! grep -q '^check_ttyd_bridge()' "$_X1131_DOC"; then
+            _t_fail "no check_ttyd_bridge in $_X1131_DOC -- the degraded state is unreported (pre-XACA-1131 doctor)"
+        else
+            _x1131_doctor "$_X1131_DOC" "$_X1131_ABSENT" "$_X1131_DIR/on.json" "$_X1131_NOFALLBACK"
+            if _x1131_reported; then _t_pass; else _t_fail "not reported (counts='$_D_COUNTS'): $_D_OUT"; fi
+        fi
+
+        _t_start "T15[$_X1131_FLAVOR]: bridge ENABLED + ttyd PRESENT -> NOT reported (negative control)"
+        _x1131_doctor "$_X1131_DOC" "$_X1131_PRESENT" "$_X1131_DIR/on.json" "$_X1131_NOFALLBACK"
+        if _x1131_reported || [ "$_D_COUNTS" != "1 1 0 0" ]; then
+            _t_fail "present ttyd misreported (counts='$_D_COUNTS'): $_D_OUT"
+        else _t_pass; fi
+
+        _t_start "T16[$_X1131_FLAVOR]: ttyd only at the Homebrew prefix path _render writes -> present"
+        _x1131_doctor "$_X1131_DOC" "$_X1131_ABSENT" "$_X1131_DIR/on.json" "$_X1131_DIR/fallback-ttyd"
+        if [ "$_D_COUNTS" != "1 1 0 0" ]; then
+            _t_fail "fallback path not honoured (counts='$_D_COUNTS'): $_D_OUT"
+        else _t_pass; fi
+
+        _t_start "T17[$_X1131_FLAVOR]: bridge DISABLED (absent config, enabled=false) + ttyd ABSENT -> pass, still names ttyd"
+        _X1131_OK=true
+        for _X1131_CFG in "$_X1131_DIR/absent.json" "$_X1131_DIR/off.json"; do
+            _x1131_doctor "$_X1131_DOC" "$_X1131_ABSENT" "$_X1131_CFG" "$_X1131_NOFALLBACK"
+            if [ "$_D_COUNTS" != "1 1 0 0" ] \
+               || ! printf '%s\n' "$_D_OUT" | grep -q 'Terminal bridge disabled (ttyd not installed; required only if you enable it'; then
+                _X1131_OK=false
+                _t_fail "$(basename "$_X1131_CFG"): counts='$_D_COUNTS': $_D_OUT"
+            fi
+        done
+        [ "$_X1131_OK" = true ] && _t_pass
+
+        _t_start "T18[$_X1131_FLAVOR]: unparseable config -> WARN (the bridge treats it as off), never silent"
+        _x1131_doctor "$_X1131_DOC" "$_X1131_ABSENT" "$_X1131_DIR/bad.json" "$_X1131_NOFALLBACK"
+        if [ "$_D_COUNTS" != "1 0 0 1" ]; then
+            _t_fail "expected one warning (counts='$_D_COUNTS'): $_D_OUT"
+        else _t_pass; fi
+
+        _t_start "T19[$_X1131_FLAVOR]: mutation control -- a doctor whose fail arm passes MUST be caught"
+        _X1131_MUT="$_X1131_DIR/doctor-mutant-$_X1131_FLAVOR.sh"
+        sed 's/check_result fail "Terminal bridge ENABLED but ttyd/check_result pass "Terminal bridge ENABLED but ttyd/' \
+            "$_X1131_DOC" > "$_X1131_MUT"
+        if cmp -s "$_X1131_DOC" "$_X1131_MUT"; then
+            _t_fail "mutation changed nothing (message reworded?) -- control is inert"
+        else
+            _x1131_doctor "$_X1131_MUT" "$_X1131_ABSENT" "$_X1131_DIR/on.json" "$_X1131_NOFALLBACK"
+            if _x1131_reported; then
+                _t_fail "detector accepted the neutered doctor -- it cannot fail: $_D_OUT"
+            else _t_pass; fi
+        fi
+
+        _t_start "T20[$_X1131_FLAVOR]: wired into --check ttyd-bridge AND the default 'all' run"
+        if ! awk '/^  ttyd-bridge\)$/{getline; if ($1 == "check_ttyd_bridge") f=1} END{exit !f}' "$_X1131_DOC"; then
+            _t_fail "no 'ttyd-bridge)' dispatch arm calling check_ttyd_bridge"
+        elif ! awk '/^  all\)$/{a=1} a && /^    ;;$/{exit !f} a && $1 == "check_ttyd_bridge"{f=1} END{exit !f}' "$_X1131_DOC"; then
+            _t_fail "check_ttyd_bridge is not in the 'all' block -- a plain 'aiteamforge doctor' would never report it"
+        else _t_pass; fi
+    done
+fi
+
 if [ "$_OWN_TMP" = true ] && [ -n "${TEST_TMP_DIR:-}" ]; then
     rm -rf "$TEST_TMP_DIR"
 fi

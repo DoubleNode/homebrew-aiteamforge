@@ -142,6 +142,7 @@ Components:
   terminal-routing  Boards with no dispatchable / no coordinator-capable terminal (XACA-1865)
   vault-readiness node + libsodium-wrappers + vault-fetch smoke for routed teams (XACA-1225-021)
   plugin-binaries LSP binaries for enabled Claude Code plugins + claude version floor (XACA-1599-007; in the default run since PR-B)
+  ttyd-bridge     ttyd present when the iPad cockpit terminal bridge is enabled (XACA-1131)
   managed-policy  Claude Code L1 managed policy installed and current (XACA-1624)
   all             Run all checks (default)
 
@@ -1383,6 +1384,80 @@ check_install() {
 # Skipped (INFO, not counted) on the dev machine and for staged/sandbox CLAUDE_CONFIG_DIR.
 # This check never installs anything and never runs sudo. Mirrored in
 # libexec/commands/aiteamforge-doctor.sh.
+# ─────────────────────────────────────────────────────────────────────────────
+# XACA-1131: ttyd terminal-bridge readiness.
+#
+# DECISION (XACA-1131-001, option b): ttyd is deliberately NOT a formula
+# dependency. The bridge is config-gated OFF by default
+# (~/.aiteamforge/ttyd-bridge.json), and most consumers never open an iPad
+# cockpit pane, so `depends_on "ttyd"` would add a network-terminal binary to
+# every install to serve a feature most boxes have not enabled. The price of
+# keeping it optional is that ttyd can be missing on a box that HAS enabled the
+# bridge; kb-ttyd-bridge.sh then renders LaunchAgents whose jobs cannot start
+# (its soft-fail is deliberate). Before this check nothing reported that state,
+# so the cockpit panes were dead with no signal. The invariant this enforces:
+# a consumer is never SILENTLY unable to run a feature the product ships.
+#
+#   config absent / enabled != true  -> pass, and the line still says whether
+#                                       ttyd is present, so turning the bridge
+#                                       on is never a surprise
+#   config present but unparseable   -> warn (the bridge treats it as OFF)
+#   enabled, ttyd missing            -> FAIL (fix: brew install ttyd)
+#   enabled, ttyd present            -> pass
+#
+# "Enabled" mirrors kb-ttyd-bridge.sh's _feature_enabled: the root is a JSON
+# object and .enabled is the boolean true. ttyd resolution mirrors its _render
+# (command -v ttyd, else the Homebrew prefix path it writes into the plist), so
+# doctor and the rendered LaunchAgent agree on which binary is meant.
+# KB_TTYD_CONFIG and AITF_DOCTOR_TTYD_FALLBACK exist for the test sandbox.
+# ─────────────────────────────────────────────────────────────────────────────
+check_ttyd_bridge() {
+  echo -e "${CYAN}Checking terminal bridge (ttyd)...${NC}"
+  echo ""
+  local cfg="${KB_TTYD_CONFIG:-$HOME/.aiteamforge/ttyd-bridge.json}"
+  local fallback="${AITF_DOCTOR_TTYD_FALLBACK:-/opt/homebrew/bin/ttyd}"
+  local ttyd_path="" state="off"
+
+  ttyd_path="$(command -v ttyd 2>/dev/null || true)"
+  if [ -z "$ttyd_path" ] && [ -x "$fallback" ]; then
+    ttyd_path="$fallback"
+  fi
+
+  if [ -f "$cfg" ]; then
+    if ! command -v jq >/dev/null 2>&1; then
+      check_result warn "jq not found -- cannot read the terminal-bridge config" "Config: $cfg"
+  echo ""
+      return
+    fi
+    if ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
+      state="unparseable"
+    elif jq -e '.enabled == true' "$cfg" >/dev/null 2>&1; then
+      state="on"
+    fi
+  fi
+
+  case "$state" in
+    on)
+      if [ -n "$ttyd_path" ]; then
+        check_result pass "Terminal bridge enabled; ttyd present (${ttyd_path})" "Config: $cfg"
+      else
+        check_result fail "Terminal bridge ENABLED but ttyd is not installed -- its LaunchAgents cannot start (fix: brew install ttyd && kb-ttyd-bridge.sh reconcile)" "Config: $cfg"
+      fi
+      ;;
+    unparseable)
+      check_result warn "Terminal bridge config is not a valid JSON object -- the bridge treats it as DISABLED" "Config: $cfg"
+      ;;
+    *)
+      if [ -n "$ttyd_path" ]; then
+        check_result pass "Terminal bridge disabled (ttyd present: ${ttyd_path})" "Enable in: $cfg"
+      else
+        check_result pass "Terminal bridge disabled (ttyd not installed; required only if you enable it: brew install ttyd)" "Enable in: $cfg"
+      fi
+      ;;
+  esac
+  echo ""
+}
+
 check_managed_policy() {
   echo -e "${CYAN}Checking Claude Code managed policy...${NC}"
   echo ""
@@ -1444,6 +1519,9 @@ case "$CHECK_COMPONENT" in
   plugin-binaries)
     check_plugin_binaries
     ;;
+  ttyd-bridge)
+    check_ttyd_bridge
+    ;;
   managed-policy)
     check_managed_policy
     ;;
@@ -1460,6 +1538,7 @@ case "$CHECK_COMPONENT" in
     check_persona_orphans
     check_vault_readiness
     check_plugin_binaries
+    check_ttyd_bridge
     check_managed_policy
     ;;
   *)
