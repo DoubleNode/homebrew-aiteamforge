@@ -131,11 +131,11 @@ class InvokeCredentialResolverFallbackTests(unittest.TestCase):
         self.handler = LCARSHandler.__new__(LCARSHandler)
 
     def _absent_script(self):
-        """Point server._CC_ALIASES_SCRIPT at a real, guaranteed-nonexistent
+        """Point server._CC_RESOLVER_SCRIPT_CANDIDATES at a real, guaranteed-nonexistent
         path, restored via addCleanup regardless of test outcome."""
-        original = server._CC_ALIASES_SCRIPT
-        server._CC_ALIASES_SCRIPT = Path("/nonexistent/claude_code_cc_aliases.sh")
-        self.addCleanup(lambda: setattr(server, "_CC_ALIASES_SCRIPT", original))
+        original = server._CC_RESOLVER_SCRIPT_CANDIDATES
+        server._CC_RESOLVER_SCRIPT_CANDIDATES = (Path("/nonexistent/claude_code_cc_aliases.sh"),)
+        self.addCleanup(lambda: setattr(server, "_CC_RESOLVER_SCRIPT_CANDIDATES", original))
 
     def test_absent_script_var_set_presence_matches_prechange_semantics(self):
         self._absent_script()
@@ -281,6 +281,7 @@ class InvokeCredentialResolverFallbackTests(unittest.TestCase):
         fake_script = os.path.join(tmpdir.name, "fake_cc_aliases.sh")
         with open(fake_script, "w") as f:
             f.write(
+                "_cc_routing_core_complete() { return 0; }\n"
                 "_cc_resolve_credential_for_team() {\n"
                 f"  sleep 20 &\n"
                 f"  echo $! > {shlex.quote(pidfile)}\n"
@@ -288,9 +289,9 @@ class InvokeCredentialResolverFallbackTests(unittest.TestCase):
                 "}\n"
             )
 
-        original_script = server._CC_ALIASES_SCRIPT
-        server._CC_ALIASES_SCRIPT = Path(fake_script)
-        self.addCleanup(lambda: setattr(server, "_CC_ALIASES_SCRIPT", original_script))
+        original_script = server._CC_RESOLVER_SCRIPT_CANDIDATES
+        server._CC_RESOLVER_SCRIPT_CANDIDATES = (Path(fake_script),)
+        self.addCleanup(lambda: setattr(server, "_CC_RESOLVER_SCRIPT_CANDIDATES", original_script))
 
         original_timeout = server._CC_CREDENTIAL_RESOLVE_TIMEOUT
         server._CC_CREDENTIAL_RESOLVE_TIMEOUT = 0.5
@@ -380,9 +381,9 @@ class TestConnectionSiteFallbackTests(unittest.TestCase):
         with LCARSHandler._CREDENTIAL_RESOLVE_CACHE_LOCK:
             LCARSHandler._CREDENTIAL_RESOLVE_CACHE = {}
 
-        original = server._CC_ALIASES_SCRIPT
-        server._CC_ALIASES_SCRIPT = Path("/nonexistent/claude_code_cc_aliases.sh")
-        self.addCleanup(lambda: setattr(server, "_CC_ALIASES_SCRIPT", original))
+        original = server._CC_RESOLVER_SCRIPT_CANDIDATES
+        server._CC_RESOLVER_SCRIPT_CANDIDATES = (Path("/nonexistent/claude_code_cc_aliases.sh"),)
+        self.addCleanup(lambda: setattr(server, "_CC_RESOLVER_SCRIPT_CANDIDATES", original))
 
     def tearDown(self):
         with LCARSHandler._TEAM_PATHS_CACHE_LOCK:
@@ -442,13 +443,21 @@ class TestConnectionSiteFallbackTests(unittest.TestCase):
 
         The new wording is also deliberately MECHANISM-NEUTRAL (never
         "did not resolve via the credential chain"): this test class runs
-        with _CC_ALIASES_SCRIPT pointed at a nonexistent path (setUp), so
+        with _CC_RESOLVER_SCRIPT_CANDIDATES pointed at a nonexistent path (setUp), so
         no chain was ever consulted here at all -- claiming one "ran and
         declined" would be false on exactly the tap-consumer machines this
         fallback path exists for. See
         test_var_unset_reports_same_message_when_chain_present_but_quiet
         below for the companion case proving the SAME wording holds when a
-        real chain DOES run and quietly finds nothing (design §6.1 rc=0)."""
+        real chain DOES run and quietly finds nothing (design §6.1 rc=0).
+
+        XACA-1984 supersedes the mechanism-neutral rule for THIS case: the
+        server now knows which mechanism ran (credential_resolver). With no
+        chain installed, "Re-checked on every request" was false -- an
+        env-direct server reads only its startup environment -- so the
+        env-direct text now says so and names the two real fixes (restart
+        LCARS from a shell carrying the variable, or upgrade so the chain is
+        used). It still never points at a shell rc file."""
         self._write_team_paths({
             "team_code": "X1246FB2",
             "ai": {"credential": {"engine_slug": "anthropic", "env_var_name": "X1246_FB_VAR_UNSET"}},
@@ -460,19 +469,19 @@ class TestConnectionSiteFallbackTests(unittest.TestCase):
 
         response = _response_json(buf)
         self.assertFalse(response["ok"])
+        self.assertEqual(response["credential_resolver"], "env-direct")
         self.assertEqual(
             response["error"],
-            "Environment variable 'X1246_FB_VAR_UNSET' could not be resolved for this "
-            "account, and is not set in this server's own process environment either. "
-            "Re-checked on every request — verify the account/engine assignment rather "
-            "than editing a shell rc file.",
+            "Environment variable 'X1246_FB_VAR_UNSET' is not set in the environment this "
+            "LCARS server was started with, and no vault/cache key chain is installed "
+            "next to it. Restart LCARS from a shell that has the variable set, or "
+            "upgrade AITeamForge so the chain is used.",
         )
-        # The specific defect this rewrite exists to remove: never point an
-        # operator at editing a shell rc file a launchd-spawned server can't see,
-        # and never claim a mechanism ("the credential chain") that may not
-        # have run at all on this machine.
+        # Never point an operator at a shell rc file a launchd-spawned server
+        # can't see, and never claim a restart-free re-check env-direct
+        # does not perform (XACA-1984).
         self.assertNotIn("zshrc", response["error"])
-        self.assertNotIn("chain", response["error"])
+        self.assertNotIn("Re-checked", response["error"])
 
     def test_var_unset_reports_same_message_when_chain_present_but_quiet(self):
         """Companion to the test above: proves the SAME mechanism-neutral
@@ -495,13 +504,15 @@ class TestConnectionSiteFallbackTests(unittest.TestCase):
         })
         os.environ.pop("X1246_FB_VAR_QUIET", None)
 
-        quiet_chain_result = {"available": False, "mode": None, "fault": None, "token": None}
+        quiet_chain_result = {"available": False, "mode": None, "fault": None, "token": None,
+                              "resolver": "chain"}
         with patch.object(LCARSHandler, "_invoke_credential_resolver", return_value=quiet_chain_result):
             handler, buf = self._post_team()
             handler.handle_team_account_test_connection()
 
         response = _response_json(buf)
         self.assertFalse(response["ok"])
+        self.assertEqual(response["credential_resolver"], "chain")
         self.assertEqual(
             response["error"],
             "Environment variable 'X1246_FB_VAR_QUIET' could not be resolved for this "

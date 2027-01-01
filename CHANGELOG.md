@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1984: LCARS on tap consumers uses the shipped vault/cache key chain (XACA-1984)
+- Tap files updated in this publish: `share/lcars-ui/index.html`,`share/lcars-ui/js/lcars-team-account.js` `share/lcars-ui/server.py`,`share/lcars-ui/tests/test-xaca-1984-env-direct-copy.js` `share/lcars-ui/tests/test_xaca1246_credential_resolver_fallback.py`,`share/lcars-ui/tests/test_xaca1246_review_findings.py` `share/lcars-ui/tests/test_xaca1330_credential_tier_timing.py`,`share/lcars-ui/tests/test_xaca1984_resolver_target_selection.py`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1127: Render org placeholders in installed helpers and aliases (XACA-1127)
 - Tap files updated in this publish: `share/templates/aliases/cc-aliases.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-2204: Correct the public tap docs linked from the README (XACA-2204)

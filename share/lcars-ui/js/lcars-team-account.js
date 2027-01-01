@@ -1027,9 +1027,10 @@
     // ─────────────────────────────────────────────────────────────
     // XACA-1246-006: credential-state copy
     //
-    // The credential is now resolved AT REQUEST TIME through
-    // claude_code_cc_aliases.sh's vault/cache/env-var chain
-    // (XACA-1246-003) — a launchd-spawned LCARS server's own frozen
+    // The credential is now resolved AT REQUEST TIME through the
+    // vault/cache/env-var chain in scripts/cc-account-routing.sh
+    // (XACA-1246-003; XACA-1984 made the server find the shipped core, so
+    // this holds on tap consumers too) — a launchd-spawned LCARS server's own frozen
     // process environment is no longer the source of truth, so
     // "edit ~/.zshrc.secrets and restart" is never correct advice: a
     // launchd-spawned server does not read ~/.zshrc / ~/.zshrc.secrets
@@ -1040,14 +1041,22 @@
     // file) with copy that stays honest about which of four DISTINCT
     // states the server actually observed:
     //   1. resolved via the chain (vault | cache | env-failover | env-legacy)
-    //   2. resolved via a direct env-var read ("env-direct" — the chain
-    //      itself is not installed on this machine; every tap consumer)
+    //   2. resolved via a direct env-var read ("env-direct" — no chain
+    //      script was found next to this server; an old or broken install)
     //   3. declared but unresolvable, WITH a reason (credential_fault)
     //   4. declared but unresolvable, with NO reason reported — say that
     //      plainly rather than inventing one (see the module header).
     // A 5th state — no team credential declared/decided at all (24 of 27
     // teams, measured) — is the CORRECT, quiet default and must not be
     // reported as if something were broken; see _missingCredentialTooltip.
+    //
+    // XACA-1984: "no restart needed" is true ONLY for the chain. The
+    // server reports which mechanism ran in `credential_resolver`
+    // ('chain' | 'env-direct'), set even when nothing resolved (when
+    // `credential_source` is null). An env-direct server reads only the
+    // environment it was started with, so for it a fix DOES need an LCARS
+    // restart from a shell carrying the variable, or an upgrade so the
+    // chain is used. _isEnvDirect() picks that copy.
     //
     // Do NOT read this as "check the vault" guidance for an operator —
     // fleet-monitor/server/data/vault.json does not exist on every box
@@ -1078,6 +1087,23 @@
         }
     }
 
+    /** True when the server says it resolved by reading its own startup
+     *  environment (no chain installed next to it), XACA-1984. An older
+     *  server that does not send credential_resolver is treated as chain,
+     *  which is the copy it shipped with. */
+    function _isEnvDirect(data) {
+        return !!data && data.credential_resolver === 'env-direct';
+    }
+
+    /** Restart/upgrade advice for an env-direct server. Names the variable
+     *  only, never a value. */
+    function _envDirectFixHint(varName) {
+        var v = varName ? varName : 'the account variable';
+        return ' This LCARS server reads only the environment it was started with and has no '
+            + 'vault/cache key chain installed: restart LCARS from a shell that has ' + v
+            + ' set, or upgrade AITeamForge so the chain is used.';
+    }
+
     /** Toast copy for a resolved (has_credentials=true) result. */
     function _credentialResolvedLabel(data) {
         return 'Key credential resolved via ' + _credentialModeLabel(data && data.credential_source) + '.';
@@ -1088,17 +1114,24 @@
      *  cannot see (XACA-1246). Distinguishes a reported fault from the
      *  honest "no reason given" case rather than guessing one.
      *
-     *  Deliberately does NOT say "the chain reported no specific reason":
-     *  `credential_source`/`mode` is null on EVERY unresolved outcome,
-     *  including a tap consumer where the chain (claude_code_cc_aliases.sh)
-     *  isn't installed at all and was never consulted — server.py falls
-     *  straight to a direct env-var read there (XACA-1246-003's env-direct
-     *  fallback). Claiming "the chain" ran and declined would be false on
-     *  that machine, so this stays mechanism-neutral instead. */
+     *  `credential_source` is null on EVERY unresolved outcome, so the
+     *  mechanism comes from `credential_resolver` (XACA-1984): the
+     *  "no restart needed" suffix is used only when the chain answered. On
+     *  an env-direct server that suffix was false (Space Dock XSPA-0001),
+     *  so it gets the restart/upgrade hint instead. */
     function _credentialUnresolvedLabel(data) {
         var fault = data && data.credential_fault;
-        var suffix = ' Re-checked on every request — no restart needed once fixed; '
-            + 'a shell rc-file edit will not reach this server.';
+        // The restart hint applies only to a plain "variable not in the
+        // startup environment" miss. With a fault (team-paths.json
+        // unreadable, invalid team) env-direct never ran, and those are
+        // re-read on every request, so the normal suffix is the true one
+        // (XACA-1984-012).
+        var suffix = (_isEnvDirect(data) && !fault)
+            // account/current carries env_var_name at the top level; the
+            // account/assign response nests it under `mirrored`.
+            ? _envDirectFixHint(data.env_var_name || (data.mirrored && data.mirrored.env_var_name))
+            : ' Re-checked on every request — no restart needed once fixed; '
+                + 'a shell rc-file edit will not reach this server.';
         if (fault) {
             return 'Key credential NOT resolved: ' + fault + '.' + suffix;
         }
@@ -1141,13 +1174,21 @@
             return 'No team account assigned — this team uses the CLI’s default login.';
         }
         var fault = cfg.credential_fault;
+        if (_isEnvDirect(cfg) && !fault) {
+            // XACA-1984: no chain here, so the startup environment is all
+            // this server reads; a fix needs an LCARS restart (or an upgrade
+            // that installs the chain). A fault (team-paths.json unreadable,
+            // invalid team) falls through to the fault copy below: a restart
+            // does not fix those (XACA-1984-012).
+            return 'Declared credential (' + cfg.env_var_name + ') is not set.'
+                + _envDirectFixHint(cfg.env_var_name);
+        }
         if (fault) {
             return 'Declared credential (' + cfg.env_var_name + ') could not be resolved: ' + fault
                 + '. Re-checked continuously (within seconds) — no restart needed once fixed.';
         }
-        // Mechanism-neutral for the same reason as _credentialUnresolvedLabel
-        // above — mode is null here whether a chain ran and found nothing
-        // or no chain exists on this machine at all; never claim "the chain".
+        // Chain mode (env-direct returned above): the chain ran and found
+        // nothing, without a reason to report.
         return 'Declared credential (' + cfg.env_var_name + ') did not resolve, and no specific reason '
             + 'was reported. Re-checked continuously (within seconds) — verify the account assignment above.';
     }

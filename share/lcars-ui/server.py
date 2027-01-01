@@ -4718,11 +4718,44 @@ def _cached_theme_packs(tp, roots):
 # $HOME or $PWD -- the remote-SSH spawn path (academy-startup.sh:216) runs
 # with a different $HOME context, and _lcars_spawn_detached `cd`s into this
 # directory before exec'ing, both of which would silently resolve to the
-# wrong copy (or none) under a $HOME/$PWD-relative lookup. UI_DIR.parent is
-# the repo root in every layout this server runs from -- the checked-out
-# worktree, the main clone, and the SSH-remote clone alike -- because
-# claude_code_cc_aliases.sh always lives one directory up from lcars-ui/.
-_CC_ALIASES_SCRIPT = UI_DIR.parent / "claude_code_cc_aliases.sh"
+# wrong copy (or none) under a $HOME/$PWD-relative lookup.
+#
+# XACA-1984: an ORDERED candidate list, first existing file wins.
+#   1. scripts/cc-account-routing.sh -- the non-interactive routing core
+#      (XACA-1312). sync-tap.sh ships it to every consumer's share/scripts/,
+#      and install/upgrade put it in ~/aiteamforge/scripts/, so it sits at
+#      UI_DIR.parent/scripts/ in all three layouts this server runs from:
+#      the dev repo, ~/aiteamforge/, and $(brew --prefix)/libexec/share/.
+#   2. claude_code_cc_aliases.sh -- the dev-only interactive wrapper that
+#      itself sources (1). Kept as a fallback for a dev checkout whose core
+#      is missing; it never exists on a consumer.
+# Before XACA-1984 only (2) was consulted, so every consumer fell through to
+# env-direct (a read of this process's frozen startup environment) even
+# though the chain was installed right next to it. Core first everywhere
+# (lead decision D1b, 2026-11-25): dev then runs the exact path consumers
+# run. Tests monkeypatch this tuple.
+_CC_RESOLVER_SCRIPT_CANDIDATES = (
+    UI_DIR.parent / "scripts" / "cc-account-routing.sh",
+    UI_DIR.parent / "claude_code_cc_aliases.sh",
+)
+
+
+def _select_cc_resolver_script():
+    """Return the first existing resolver script, or None (-> env-direct).
+
+    A pure Path.exists() walk: no subprocess, so it is cheap enough to run
+    on every resolve and on the undeclared short-circuit paths."""
+    for candidate in _CC_RESOLVER_SCRIPT_CANDIDATES:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _cc_resolver_mechanism() -> str:
+    """'chain' when a resolver script is installed next to this server,
+    'env-direct' when none is (XACA-1984 D3). This names the MECHANISM,
+    independent of whether any key resolved."""
+    return 'chain' if _select_cc_resolver_script() is not None else 'env-direct'
 
 # Tier 1 shells out to vault-fetch.sh -> node, whose OWN network timeout is
 # 10s (fleet-monitor/client/vault-fetch.js FETCH_TIMEOUT_MS) -- far longer
@@ -4779,14 +4812,14 @@ _CC_CREDENTIAL_RESOLVE_TIMEOUT = 2.0  # seconds
 _CC_CREDENTIAL_REAP_TIMEOUT = 0.25  # seconds, per post-SIGKILL reap attempt
 
 # Mirrors _cc_export_account_credentials' own team-slug gate in
-# claude_code_cc_aliases.sh (XACA-0539-011): leading alphanumeric, then
+# scripts/cc-account-routing.sh (XACA-0539-011; moved there by XACA-1312): leading alphanumeric, then
 # [A-Za-z0-9_-]. This is LAYER ONE of the two-layer defense approval
 # condition 1 requires (layer two is the shell function's own identical
 # check, run on the value AFTER it crosses into a subprocess argv).
 _CC_TEAM_SLUG_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*\Z')
 
-# Must match claude_code_cc_aliases.sh's _cc_resolve_credential_for_team
-# sentinel exactly.
+# Must match _cc_resolve_credential_for_team's sentinel in
+# scripts/cc-account-routing.sh exactly.
 _CC_TOKEN_SENTINEL = "===AITF-CRED-TOKEN==="
 
 
@@ -21773,8 +21806,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         optionally the token itself, through the ONE seam XACA-1246-003
         gives every credential-consuming call site.
 
-        Calls claude_code_cc_aliases.sh's _cc_resolve_credential_for_team at
-        REQUEST TIME (via _invoke_credential_resolver), which wraps the
+        Calls _cc_resolve_credential_for_team (scripts/cc-account-routing.sh,
+        XACA-1984) at REQUEST TIME (via _invoke_credential_resolver), which
+        wraps the
         existing _cc_export_account_credentials UNCHANGED -- so this server
         answers correctly regardless of whether its own process environment
         was frozen at exec by launchd (XACA-1246-001), and a rotated key or
@@ -21789,7 +21823,11 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         that divergence IS this ticket, one level up (design §5).
 
         Returns {'available': bool, 'mode': str|None, 'fault': str|None,
-        'var_name': str, 'token': str|None}. `token` is populated ONLY when
+        'var_name': str, 'token': str|None, 'resolver': 'chain'|'env-direct'}.
+        `resolver` names the mechanism (XACA-1984 D3) and is set on every
+        path, resolved or not. The restart-free behaviour described above
+        holds only for 'chain'; 'env-direct' reads this process's startup
+        environment. `token` is populated ONLY when
         want_value=True and available is True; it is NEVER cached and NEVER
         logged by this method or its caller here.
 
@@ -21800,12 +21838,12 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         """
         if not team or not _CC_TEAM_SLUG_RE.match(team):
             return {'available': False, 'mode': None, 'fault': 'invalid team identity',
-                    'var_name': '', 'token': None}
+                    'var_name': '', 'token': None, 'resolver': _cc_resolver_mechanism()}
 
         data, err = self._read_team_paths_raw()
         if err:
             return {'available': False, 'mode': None, 'fault': f'team-paths.json unreadable: {err}',
-                    'var_name': '', 'token': None}
+                    'var_name': '', 'token': None, 'resolver': _cc_resolver_mechanism()}
 
         team_paths_file = Path.home() / '.aiteamforge' / 'team-paths.json'
         try:
@@ -21830,7 +21868,8 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # anything. 24 of 27 teams are undeclared (measured, design §5.1)
         # -- this keeps a panel-open at 3 resolves, not 27.
         if credential is None:
-            return {'available': False, 'mode': None, 'fault': None, 'var_name': '', 'token': None}
+            return {'available': False, 'mode': None, 'fault': None, 'var_name': '', 'token': None,
+                    'resolver': _cc_resolver_mechanism()}
 
         var_name = credential.get('env_var_name') or ''
         cache_key = (team, var_name)
@@ -21864,9 +21903,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         return record
 
     def _invoke_credential_resolver(self, team: str, *, want_value: bool, env_var_name: str = '') -> dict:
-        """Spawn the resolve-only entry point in claude_code_cc_aliases.sh
-        and parse its stdout contract (see that file's
-        _cc_resolve_credential_for_team docstring, XACA-1246-003).
+        """Spawn the resolve-only entry point _cc_resolve_credential_for_team
+        (defined in scripts/cc-account-routing.sh) and parse its stdout
+        contract (see that function's docstring, XACA-1246-003). The script
+        is picked by _select_cc_resolver_script (XACA-1984).
 
         Bounded by _CC_CREDENTIAL_RESOLVE_TIMEOUT -- see that constant's own
         comment for why (ThreadingHTTPServer per-request-thread budget,
@@ -21874,44 +21914,48 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         timeout the child's entire process group is killed (SIGKILL), not
         just the direct zsh child -- see the TimeoutExpired handler below.
 
-        GRACEFUL DEGRADATION WHEN THE SCRIPT IS ABSENT (coordinator
-        correction to the original XACA-1246-003 pass, which wrongly
-        assumed both files ship together and faulted every team on a tap
-        consumer): claude_code_cc_aliases.sh (the CALLEE) and lcars-ui/
-        server.py (this file, the CALLER) ship ASYMMETRICALLY. sync-tap.sh
-        mirrors lcars-ui/ wholesale via a `sync_dir` call --
+        WHICH SCRIPT RUNS (XACA-1984). The first existing entry of
+        _CC_RESOLVER_SCRIPT_CANDIDATES: the shipped non-interactive routing
+        core scripts/cc-account-routing.sh, then the dev-only interactive
+        wrapper claude_code_cc_aliases.sh. The core reaches every consumer:
+        sync-tap.sh ships it (`grep -n cc-account-routing sync-tap.sh`) and
+        install/upgrade place it in ~/aiteamforge/scripts/, one directory
+        up from this lcars-ui/, exactly where the candidate list looks.
 
-            sync-tap.sh:694  sync_dir "$SOURCE_DIR/lcars-ui" "$TAP/share/lcars-ui" ...
+        HISTORY. XACA-1246-003 first looked ONLY for claude_code_cc_aliases.sh
+        and faulted when it was absent; the coordinator correction turned
+        the absent case into the env-direct fallback below and ruled that
+        the interactive wrapper must NOT be added to sync-tap.sh. That rule
+        still stands: this ticket ships no new file. What changed is that
+        XACA-1312 later extracted the chain into the core and shipped it,
+        so the old premise "the chain does not exist on consumers" stopped
+        being true -- but this method kept looking for the wrapper's name
+        and so never found it (XACA-1984, Space Dock incident XSPA-0001).
 
-        -- so server.py reaches every consumer. claude_code_cc_aliases.sh
-        appears NOWHERE in sync-tap.sh, under sync_file OR sync_dir; it is
-        not shipped. A consumer's actual aliases file is a DIFFERENT,
-        templated homebrew-tap/share/templates/aliases/cc-aliases.sh (606
-        lines; zero occurrences of _cc_export_account_credentials) -- the
-        tiered vault/cache/env-var chain this resolver wraps does not exist
-        there at all. Do NOT "fix" this by adding claude_code_cc_aliases.sh
-        to sync-tap.sh -- shipping the full interactive chain to consumers
-        is a separate decision with its own review surface, not this
-        ticket's call; see the coordinator's correction on XACA-1246-003.
-
-        Consumers' supported model is the plain env-var read: LCARS started
-        from an interactive shell that already carries the var in its
-        process environment (the env-var-failover tier, just performed
-        directly rather than through the chain). When the script is
-        genuinely absent, this method reproduces that EXACT pre-XACA-1246-003
-        behavior (`bool(env_var_name and os.environ.get(env_var_name))`)
-        instead of reporting a fault -- a fault here would turn every
-        consumer's current green into red for a gap that predates this
-        ticket and is not what this ticket changed.
-        THIS IS A DIFFERENT CONDITION from the script being PRESENT and the
+        GRACEFUL DEGRADATION WHEN NO SCRIPT IS PRESENT. If neither candidate
+        exists, this method reproduces the EXACT pre-XACA-1246-003 behavior
+        (`bool(env_var_name and os.environ.get(env_var_name))`) instead of
+        reporting a fault -- an install that genuinely lacks the chain is a
+        packaging gap, not a credential failure.
+        THIS IS A DIFFERENT CONDITION from a script being PRESENT and the
         chain genuinely failing (non-zero chain_rc, timeout, spawn error,
-        `exit 90` from a failed `source`) -- that case still faults, below,
-        exactly as before. "no chain installed here" and "the chain ran and
-        could not answer" must never collapse into the same signal.
-        """
-        result = {'available': False, 'mode': None, 'fault': None, 'token': None}
+        `exit 90` from a failed `source`, `exit 91` from an incomplete
+        core) -- those still fault, below. "no chain installed here" and
+        "the chain ran and could not answer" must never collapse into the
+        same signal.
 
-        if not _CC_ALIASES_SCRIPT.exists():
+        `resolver` in the result names the MECHANISM ('chain' or
+        'env-direct') on EVERY return path, independent of `available`
+        (XACA-1984 D3): `mode` is null whenever nothing resolved, so without
+        it the UI could not tell an unresolved env-direct read (restart
+        needed) from an unresolved chain answer (re-checked on every
+        request, no restart needed).
+        """
+        resolver_script = _select_cc_resolver_script()
+        result = {'available': False, 'mode': None, 'fault': None, 'token': None,
+                  'resolver': 'chain' if resolver_script is not None else 'env-direct'}
+
+        if resolver_script is None:
             available = bool(env_var_name and os.environ.get(env_var_name))
             result['available'] = available
             # Distinct, observable mode value -- NEVER a fault -- so a
@@ -21938,8 +21982,14 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # third, independent copy of the same check runs inside the shell
         # function itself before it does anything with the value.
         #
-        # `source "$2" >&2 2>/dev/null`: claude_code_cc_aliases.sh prints an
-        # unconditional startup banner (`echo "Claude Code CC functions
+        # `_cc_routing_core_complete || exit 91` (XACA-1984 D2): the core
+        # sets its completeness sentinel on its LAST line, so a truncated
+        # or partial copy fails here with a distinct code and surfaces as a
+        # fault, never as a silent downgrade to env-direct. The legacy
+        # wrapper sources the core, so it defines the sentinel too.
+        #
+        # `source "$2" >&2 2>/dev/null`: the legacy claude_code_cc_aliases.sh
+        # candidate prints an unconditional startup banner (`echo "Claude Code CC functions
         # loaded!"` and friends) as a normal side effect of being sourced --
         # true for every interactive shell that sources it, and therefore
         # also true here. `>&2` moves that banner (and anything else the
@@ -21949,7 +21999,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # live against this exact invocation during XACA-1246-003
         # implementation: without the redirect, the banner's ~12 lines
         # preceded the JSON record and broke first-line parsing.
-        script = 'source "$2" >&2 2>/dev/null || exit 90; _cc_resolve_credential_for_team "$1" "$3"'
+        script = ('source "$2" >&2 2>/dev/null || exit 90; '
+                  '_cc_routing_core_complete || exit 91; '
+                  '_cc_resolve_credential_for_team "$1" "$3"')
 
         env = os.environ.copy()
         # Belt-and-suspenders alongside the unset/export
@@ -21974,7 +22026,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         # pid subprocess.run would have reaped.
         try:
             proc = subprocess.Popen(
-                ['zsh', '-f', '-c', script, 'zsh', team, str(_CC_ALIASES_SCRIPT), mode_arg],
+                ['zsh', '-f', '-c', script, 'zsh', team, str(resolver_script), mode_arg],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -22054,6 +22106,17 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         stdout = stdout or ''
         stderr = stderr or ''
 
+        # XACA-1984: name the two load failures instead of letting their
+        # empty stdout fall through to "unparsable response". Only the
+        # script's file name is shown; stderr is not echoed.
+        if proc.returncode == 90:
+            result['fault'] = f'credential resolver could not be loaded ({resolver_script.name})'
+            return result
+        if proc.returncode == 91:
+            result['fault'] = (f'credential resolver chain incomplete ({resolver_script.name} '
+                               'is truncated or partial; reinstall or upgrade AITeamForge)')
+            return result
+
         first_line, _, rest = stdout.partition('\n')
         try:
             record = json.loads(first_line)
@@ -22108,8 +22171,9 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         """GET /api/team-config/account/current?team=<id>
 
         Returns {account_id, account_nickname, env_var_name, has_credentials,
-        credential_source, credential_fault, last_validated_at, auth_type,
-        engine_slug, account_slug, config_source}.
+        credential_source, credential_fault, credential_resolver,
+        last_validated_at, auth_type, engine_slug, account_slug,
+        config_source}.
         NEVER returns the actual key value — has_credentials comes from
         _resolve_team_credential(team, want_value=False), the SAME seam
         handle_team_account_test_connection uses for the value itself
@@ -22122,10 +22186,13 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
         env-secrets-file | env-direct | null; env-vault-unavailable is
         XACA-1330: the vault was slow, down or broken and the declared env
         var supplied the key -- a resolved key, not a fault) -- env-direct means
-        the resolver chain (claude_code_cc_aliases.sh) is not installed on
-        this machine at all and this fell back to a direct os.environ read
-        (see _invoke_credential_resolver's docstring: the tap ships this
-        server but not that chain); credential_fault is null unless a
+        no resolver script (scripts/cc-account-routing.sh, or the legacy
+        claude_code_cc_aliases.sh) was found next to this server and this
+        fell back to a direct os.environ read (see
+        _invoke_credential_resolver's docstring). credential_resolver
+        ('chain' | 'env-direct', XACA-1984) names that mechanism even when
+        nothing resolved and credential_source is null, so the UI can say
+        whether a fix needs an LCARS restart; credential_fault is null unless a
         credential IS declared and the resolver could not honor it (design
         §6.1's three response states).
 
@@ -22216,6 +22283,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             has_credentials = cred['available']
             credential_source = cred['mode']
             credential_fault = cred['fault']
+            credential_resolver = cred.get('resolver')
 
             # Read last_validated_at from the validation-cache file, keyed on
             # (team, env_var_name) -- NOT env_var_name alone. Multiple teams
@@ -22236,6 +22304,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 'has_credentials': has_credentials,
                 'credential_source': credential_source,
                 'credential_fault': credential_fault,
+                'credential_resolver': credential_resolver,
                 'last_validated_at': last_validated_at,
                 'auth_type': auth_type,
                 'engine_slug': engine_slug,
@@ -22728,8 +22797,10 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             # outcome. NEVER from the request body, NEVER logged.
             api_key = ''
             credential_fault = None
+            credential_resolver = _cc_resolver_mechanism()
             if team:
                 cred = self._resolve_team_credential(team, want_value=True, force=True)
+                credential_resolver = cred.get('resolver') or credential_resolver
                 if cred['available'] and cred.get('token'):
                     api_key = cred['token']
                 else:
@@ -22898,11 +22969,17 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                     'account_fingerprint': None,
                     'model_access': None,
                     'error': credential_fault or (
-                        f'Environment variable {env_var_name!r} could not be resolved for this '
-                        'account, and is not set in this server\'s own process environment either. '
-                        'Re-checked on every request — verify the account/engine assignment rather '
-                        'than editing a shell rc file.'
+                        (f'Environment variable {env_var_name!r} is not set in the environment this '
+                         'LCARS server was started with, and no vault/cache key chain is installed '
+                         'next to it. Restart LCARS from a shell that has the variable set, or '
+                         'upgrade AITeamForge so the chain is used.')
+                        if credential_resolver == 'env-direct' else
+                        (f'Environment variable {env_var_name!r} could not be resolved for this '
+                         'account, and is not set in this server\'s own process environment either. '
+                         'Re-checked on every request — verify the account/engine assignment rather '
+                         'than editing a shell rc file.')
                     ),
+                    'credential_resolver': credential_resolver,
                     'show_fallback_removed_note': show_fallback_removed_note,
                 }, status=400)
                 return
@@ -23541,6 +23618,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
             has_credentials = cred['available']
             credential_source = cred['mode']
             credential_fault = cred['fault']
+            credential_resolver = cred.get('resolver')
 
             self._send_json_response({
                 'success': True,
@@ -23556,6 +23634,7 @@ class LCARSHandler(http.server.SimpleHTTPRequestHandler):
                 'has_credentials': has_credentials,
                 'credential_source': credential_source,
                 'credential_fault': credential_fault,
+                'credential_resolver': credential_resolver,
             })
         except json.JSONDecodeError as e:
             self._send_json_response({'success': False, 'error': f'Invalid JSON body: {e}'}, status=400)

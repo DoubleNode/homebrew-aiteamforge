@@ -363,12 +363,12 @@ class CredentialResolverUnboundedReapTests(unittest.TestCase):
         self.handler = LCARSHandler.__new__(LCARSHandler)
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
-        # _CC_ALIASES_SCRIPT must exist for the script-present branch.
+        # _CC_RESOLVER_SCRIPT_CANDIDATES must exist for the script-present branch.
         self.fake_script = Path(self._tmpdir.name) / "fake_cc_aliases.sh"
         self.fake_script.write_text("# not actually executed -- Popen is mocked\n")
-        original_script = server._CC_ALIASES_SCRIPT
-        server._CC_ALIASES_SCRIPT = self.fake_script
-        self.addCleanup(lambda: setattr(server, "_CC_ALIASES_SCRIPT", original_script))
+        original_script = server._CC_RESOLVER_SCRIPT_CANDIDATES
+        server._CC_RESOLVER_SCRIPT_CANDIDATES = (self.fake_script,)
+        self.addCleanup(lambda: setattr(server, "_CC_RESOLVER_SCRIPT_CANDIDATES", original_script))
 
     def test_final_reap_fallback_is_bounded_and_gives_up(self):
         """Simulates a child that times out on the PRIMARY wait AND on the

@@ -68,14 +68,14 @@ class TimeoutNamesStalledTierTests(unittest.TestCase):
         original_timeout = server._CC_CREDENTIAL_RESOLVE_TIMEOUT
         server._CC_CREDENTIAL_RESOLVE_TIMEOUT = 0.5
         self.addCleanup(lambda: setattr(server, "_CC_CREDENTIAL_RESOLVE_TIMEOUT", original_timeout))
-        self.original_script = server._CC_ALIASES_SCRIPT
-        self.addCleanup(lambda: setattr(server, "_CC_ALIASES_SCRIPT", self.original_script))
+        self.original_script = server._CC_RESOLVER_SCRIPT_CANDIDATES
+        self.addCleanup(lambda: setattr(server, "_CC_RESOLVER_SCRIPT_CANDIDATES", self.original_script))
 
     def _fake(self, body: str) -> None:
         path = os.path.join(self.tmp.name, "fake_cc_aliases.sh")
         with open(path, "w") as f:
-            f.write("_cc_resolve_credential_for_team() {\n" + body + "\n}\n")
-        server._CC_ALIASES_SCRIPT = Path(path)
+            f.write("_cc_routing_core_complete() { return 0; }\n_cc_resolve_credential_for_team() {\n" + body + "\n}\n")
+        server._CC_RESOLVER_SCRIPT_CANDIDATES = (Path(path),)
 
     def _run(self):
         start = time.monotonic()
