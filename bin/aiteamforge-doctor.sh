@@ -1377,13 +1377,6 @@ check_install() {
   fi
 }
 
-# XACA-1624-003: Claude Code L1 managed policy (root-owned; blocks superpowers, commit-commands,
-# ralph-loop). Verdicts come from libexec/lib/managed-policy-status.sh (shared with the other
-# doctor and `aiteamforge upgrade`): OK is the only PASS; absent/stale is a WARN with the exact
-# full-path install command; anything unreadable is a WARN "cannot determine", never a PASS.
-# Skipped (INFO, not counted) on the dev machine and for staged/sandbox CLAUDE_CONFIG_DIR.
-# This check never installs anything and never runs sudo. Mirrored in
-# libexec/commands/aiteamforge-doctor.sh.
 # ─────────────────────────────────────────────────────────────────────────────
 # XACA-1131: ttyd terminal-bridge readiness.
 #
@@ -1398,18 +1391,28 @@ check_install() {
 # so the cockpit panes were dead with no signal. The invariant this enforces:
 # a consumer is never SILENTLY unable to run a feature the product ships.
 #
-#   config absent / enabled != true  -> pass, and the line still says whether
-#                                       ttyd is present, so turning the bridge
-#                                       on is never a surprise
-#   config present but unparseable   -> warn (the bridge treats it as OFF)
-#   enabled, ttyd missing            -> FAIL (fix: brew install ttyd)
-#   enabled, ttyd present            -> pass
+#   config absent / bridge would treat it as OFF -> pass, and the line still
+#                                  says whether ttyd is present
+#   config present but unparseable -> warn (the bridge treats it as OFF)
+#   enabled, ttyd missing          -> FAIL (fix: brew install ttyd)
+#   enabled, ttyd present          -> pass
 #
-# "Enabled" mirrors kb-ttyd-bridge.sh's _feature_enabled: the root is a JSON
-# object and .enabled is the boolean true. ttyd resolution mirrors its _render
-# (command -v ttyd, else the Homebrew prefix path it writes into the plist), so
-# doctor and the rendered LaunchAgent agree on which binary is meant.
-# KB_TTYD_CONFIG and AITF_DOCTOR_TTYD_FALLBACK exist for the test sandbox.
+# "ENABLED" MUST MEAN WHAT THE BRIDGE MEANS, not what looks reasonable. The
+# bridge's _config_get runs python json.load, requires a JSON-object root,
+# prints a bool as true/false and ANY other value as-is, and _feature_enabled
+# compares that output (after the shell strips trailing newlines) to "true".
+# So {"enabled": "true"} (a STRING) is ON to the bridge, and a file holding
+# two JSON documents is unparseable and therefore OFF. A first cut of this
+# check used jq and got both wrong: it passed the string case as "disabled"
+# (the very silent failure this check exists to catch) and failed the
+# two-document case (PR #1586 review). The python below reproduces the
+# bridge's decision; tests/test-xaca-1028-ttyd-template-resolver.sh T21 runs
+# a table of config shapes through BOTH this function and the bridge's real
+# _config_get and fails on any disagreement, so the two cannot drift silently.
+#
+# ttyd resolution mirrors the bridge's _render: command -v ttyd, else the
+# Homebrew prefix path it writes into the plist. KB_TTYD_CONFIG and
+# AITF_DOCTOR_TTYD_FALLBACK exist for the test sandbox.
 # ─────────────────────────────────────────────────────────────────────────────
 check_ttyd_bridge() {
   echo -e "${CYAN}Checking terminal bridge (ttyd)...${NC}"
@@ -1424,16 +1427,27 @@ check_ttyd_bridge() {
   fi
 
   if [ -f "$cfg" ]; then
-    if ! command -v jq >/dev/null 2>&1; then
-      check_result warn "jq not found -- cannot read the terminal-bridge config" "Config: $cfg"
-  echo ""
+    if ! command -v python3 >/dev/null 2>&1; then
+      check_result warn "python3 not found -- cannot read the terminal-bridge config" "Config: $cfg"
+      echo ""
       return
     fi
-    if ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
-      state="unparseable"
-    elif jq -e '.enabled == true' "$cfg" >/dev/null 2>&1; then
-      state="on"
-    fi
+    # Prints on | off | unparseable. See the header: this is the bridge's rule.
+    state="$(CFG="$cfg" python3 -c '
+import json, os
+try:
+    with open(os.environ["CFG"]) as fh:
+        doc = json.load(fh)
+    if not isinstance(doc, dict):
+        raise ValueError("root is not an object")
+except Exception:
+    print("unparseable")
+    raise SystemExit(0)
+val = doc.get("enabled", "false")
+out = ("true" if val else "false") if isinstance(val, bool) else str(val)
+print("on" if out.rstrip("\n") == "true" else "off")
+' 2>/dev/null)" || state="unparseable"
+    [ -n "$state" ] || state="unparseable"
   fi
 
   case "$state" in
@@ -1458,6 +1472,13 @@ check_ttyd_bridge() {
   echo ""
 }
 
+# XACA-1624-003: Claude Code L1 managed policy (root-owned; blocks superpowers, commit-commands,
+# ralph-loop). Verdicts come from libexec/lib/managed-policy-status.sh (shared with the other
+# doctor and `aiteamforge upgrade`): OK is the only PASS; absent/stale is a WARN with the exact
+# full-path install command; anything unreadable is a WARN "cannot determine", never a PASS.
+# Skipped (INFO, not counted) on the dev machine and for staged/sandbox CLAUDE_CONFIG_DIR.
+# This check never installs anything and never runs sudo. Mirrored in
+# libexec/commands/aiteamforge-doctor.sh.
 check_managed_policy() {
   echo -e "${CYAN}Checking Claude Code managed policy...${NC}"
   echo ""

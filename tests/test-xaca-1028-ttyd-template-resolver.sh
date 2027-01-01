@@ -303,12 +303,12 @@ fi
 # Functions are extracted from each doctor (the XACA-1599 driver pattern) and
 # run under a rebuilt PATH, so the developer's real ttyd cannot decide a case.
 
-_X1131_JQ="$(command -v jq 2>/dev/null || true)"
+_X1131_PY3="$(command -v python3 2>/dev/null || true)"
 _X1131_DIR="$WORK_ROOT/x1131"
 mkdir -p "$_X1131_DIR/bin-absent" "$_X1131_DIR/bin-present"
-if [ -n "$_X1131_JQ" ]; then
-    ln -s "$_X1131_JQ" "$_X1131_DIR/bin-absent/jq"
-    ln -s "$_X1131_JQ" "$_X1131_DIR/bin-present/jq"
+if [ -n "$_X1131_PY3" ]; then
+    ln -s "$_X1131_PY3" "$_X1131_DIR/bin-absent/python3"
+    ln -s "$_X1131_PY3" "$_X1131_DIR/bin-present/python3"
 fi
 printf '#!/bin/sh\nexit 0\n' > "$_X1131_DIR/bin-present/ttyd"
 chmod +x "$_X1131_DIR/bin-present/ttyd"
@@ -346,9 +346,9 @@ _x1131_reported() {
 
 _X1131_NOFALLBACK="$_X1131_DIR/no-such-ttyd"
 
-if [ -z "$_X1131_JQ" ]; then
-    _t_start "T14-T19: doctor ttyd-bridge check"
-    _t_fail "jq not on PATH -- cannot exercise the doctor check (jq is a formula dependency)"
+if [ -z "$_X1131_PY3" ]; then
+    _t_start "T14-T22: doctor ttyd-bridge check"
+    _t_fail "python3 not on PATH -- cannot exercise the doctor check (python@3 is a formula dependency)"
 else
     for _X1131_FLAVOR in libexec bin; do
         case "$_X1131_FLAVOR" in
@@ -414,6 +414,103 @@ else
             _t_fail "check_ttyd_bridge is not in the 'all' block -- a plain 'aiteamforge doctor' would never report it"
         else _t_pass; fi
     done
+fi
+
+# ─── T21 (XACA-1131 round 2): doctor and bridge agree on "enabled" ───────────
+# PR #1586 review (blocking): the first doctor cut decided "enabled" with jq
+# while the bridge decides it with python json.load, and they disagreed on
+# {"enabled": "true"} (bridge ON, doctor "disabled" -> the silent failure this
+# check exists to catch) and on a two-document file (bridge OFF, doctor FAIL).
+# T14-T20 only used shapes where both agreed, so they could not see it. This
+# runs a TABLE of config shapes through BOTH the bridge's real _config_get /
+# _feature_enabled (extracted from share/scripts/kb-ttyd-bridge.sh, the shipped
+# copy) AND each doctor's check_ttyd_bridge, and fails on any disagreement.
+# ttyd is ABSENT throughout, so doctor "on" shows as FAIL (failed=1) and every
+# other state shows as failed=0: doctor-on <=> failed count 1.
+
+_x1131_bridge_enabled() { # <cfg-file> -> echoes on|off
+    local drv="$_X1131_DIR/bridge-driver.sh"
+    {
+        echo "KB_TTYD_CONFIG=\"$1\""
+        awk '/^_config_get\(\)/,/^}$/' "$SCRIPT"
+        grep '^_feature_enabled()' "$SCRIPT"
+        echo 'if _feature_enabled; then echo on; else echo off; fi'
+    } > "$drv"
+    /bin/bash "$drv" 2>/dev/null
+}
+
+_t_start "T21: doctor 'enabled' == bridge 'enabled' for every config shape (both doctor copies)"
+if [ -z "$_X1131_PY3" ]; then
+    _t_fail "python3 not on PATH -- cannot compare"
+elif ! grep -q '^_feature_enabled()' "$SCRIPT" || ! grep -q '^_config_get()' "$SCRIPT"; then
+    _t_fail "bridge's _config_get/_feature_enabled not found in $SCRIPT -- parity cannot be checked"
+else
+    _X1131_SHAPES="$_X1131_DIR/shapes"; mkdir -p "$_X1131_SHAPES"
+    printf '{"enabled": true}\n'                          > "$_X1131_SHAPES/bool-true.json"
+    printf '{"enabled": false}\n'                         > "$_X1131_SHAPES/bool-false.json"
+    printf '{"enabled": "true"}\n'                        > "$_X1131_SHAPES/string-true.json"
+    printf '{"enabled": "true\\n"}\n'                     > "$_X1131_SHAPES/string-true-newline.json"
+    printf '{"enabled": "TRUE"}\n'                        > "$_X1131_SHAPES/string-uppercase.json"
+    printf '{"enabled": "yes"}\n'                         > "$_X1131_SHAPES/string-yes.json"
+    printf '{"enabled": 1}\n'                             > "$_X1131_SHAPES/int-1.json"
+    printf '{"enabled": null}\n'                          > "$_X1131_SHAPES/null.json"
+    printf '{}\n'                                         > "$_X1131_SHAPES/empty-object.json"
+    printf '{"bridge": {"enabled": true}}\n'              > "$_X1131_SHAPES/nested.json"
+    printf '[{"enabled": true}]\n'                        > "$_X1131_SHAPES/array-root.json"
+    printf '"true"\n'                                     > "$_X1131_SHAPES/string-root.json"
+    printf '{"enabled": false}\n{"enabled": true}\n'      > "$_X1131_SHAPES/two-docs-off-then-on.json"
+    printf '{"enabled": true}\n{"enabled": false}\n'      > "$_X1131_SHAPES/two-docs-on-then-off.json"
+    printf '{not json\n'                                  > "$_X1131_SHAPES/garbage.json"
+    : >                                                     "$_X1131_SHAPES/empty-file.json"
+    printf '\357\273\277{"enabled": true}\n'             > "$_X1131_SHAPES/utf8-bom.json"
+    printf '{"enabled": true, "enabled": false}\n'        > "$_X1131_SHAPES/dup-key-last-false.json"
+    printf '{"enabled": false, "enabled": true}\n'        > "$_X1131_SHAPES/dup-key-last-true.json"
+
+    _X1131_MISMATCH=""
+    _X1131_ON_SEEN=0
+    for _X1131_SHAPE in "$_X1131_SHAPES"/*.json "$_X1131_SHAPES/absent-file.json"; do
+        _X1131_B="$(_x1131_bridge_enabled "$_X1131_SHAPE")"
+        [ "$_X1131_B" = on ] && _X1131_ON_SEEN=$((_X1131_ON_SEEN + 1))
+        for _X1131_DOCF in "$_TAP_ROOT/libexec/commands/aiteamforge-doctor.sh" "$_TAP_ROOT/bin/aiteamforge-doctor.sh"; do
+            _x1131_doctor "$_X1131_DOCF" "$_X1131_ABSENT" "$_X1131_SHAPE" "$_X1131_NOFALLBACK"
+            _X1131_FAILED="$(printf '%s\n' "$_D_COUNTS" | awk '{print $3}')"
+            if [ "$_X1131_B" = on ]; then _X1131_WANT=1; else _X1131_WANT=0; fi
+            if [ "$_X1131_FAILED" != "$_X1131_WANT" ]; then
+                _X1131_MISMATCH="${_X1131_MISMATCH}
+    $(basename "$_X1131_SHAPE") [$(basename "$(dirname "$_X1131_DOCF")")]: bridge=$_X1131_B doctor_failed=${_X1131_FAILED:-?} (counts='$_D_COUNTS')"
+            fi
+        done
+    done
+    # Vacuity guard: the table must contain shapes the bridge calls ON, or
+    # "no mismatch" could just mean every run said off.
+    if [ "$_X1131_ON_SEEN" -lt 3 ]; then
+        _t_fail "only $_X1131_ON_SEEN shape(s) read as ON by the bridge -- the table cannot exercise the ON side (expected >= 3: bool-true, string-true, string-true-newline, dup-key-last-true)"
+    elif [ -n "$_X1131_MISMATCH" ]; then
+        _t_fail "doctor and bridge disagree:$_X1131_MISMATCH"
+    else
+        _t_pass
+    fi
+fi
+
+_t_start "T22: mutation control -- a jq-style doctor (.enabled == true) MUST fail T21's parity"
+# Rebuild the ROUND-1 decision (strict boolean) inside a copy of the libexec
+# doctor and confirm the string-true shape is flagged. Derived at run time from
+# the current file, not from git, so it cannot go inert after merge.
+_X1131_MUT2="$_X1131_DIR/doctor-strictbool.sh"
+sed 's/print("on" if out.rstrip("\\n") == "true" else "off")/print("on" if val is True else "off")/' \
+    "$_TAP_ROOT/libexec/commands/aiteamforge-doctor.sh" > "$_X1131_MUT2"
+if cmp -s "$_TAP_ROOT/libexec/commands/aiteamforge-doctor.sh" "$_X1131_MUT2"; then
+    _t_fail "mutation changed nothing (decision line reworded?) -- control is inert"
+else
+    _x1131_doctor "$_X1131_MUT2" "$_X1131_ABSENT" "$_X1131_SHAPES/string-true.json" "$_X1131_NOFALLBACK"
+    _X1131_MB="$(_x1131_bridge_enabled "$_X1131_SHAPES/string-true.json")"
+    if [ "$_X1131_MB" != on ]; then
+        _t_fail "premise: the bridge no longer reads {\"enabled\": \"true\"} as ON -- update this control"
+    elif [ "$(printf '%s\n' "$_D_COUNTS" | awk '{print $3}')" = 1 ]; then
+        _t_fail "the strict-boolean mutant still reported the string-true shape -- parity check cannot fail"
+    else
+        _t_pass
+    fi
 fi
 
 if [ "$_OWN_TMP" = true ] && [ -n "${TEST_TMP_DIR:-}" ]; then
