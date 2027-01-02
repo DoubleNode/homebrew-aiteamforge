@@ -210,6 +210,36 @@ _mk_sandbox_tap() {
     fi
 }
 
+# The unflagged team: a conf without TEAM_PERSONA_DEPLOY_MODE. Written here, not
+# copied from share/teams: the suite used ios.conf until XACA-2015 retired that
+# team, and every case that needed an unflagged team lost it (XACA-2042).
+PLAIN_TEAM="plainteam"
+_write_plain_conf() { # <teams-dir>
+    cat > "$1/$PLAIN_TEAM.conf" <<'EOF'
+TEAM_ID="plainteam"
+TEAM_NAME="Plain Team"
+TEAM_DESCRIPTION="XACA-1216 fixture: no persona deploy flag"
+TEAM_CATEGORY="platform"
+TEAM_COLOR="#FF9500"
+TEAM_LCARS_PORT_BASE="8990"
+TEAM_LCARS_PORT_RANGE="10"
+TEAM_LCARS_PORT="8990"
+TEAM_TMUX_SOCKET="plainteam"
+TEAM_WORKING_DIR="$HOME/plainteam"
+TEAM_HAS_PROJECTS="false"
+TEAM_REPOS=()
+TEAM_BREW_DEPS=()
+TEAM_BREW_CASK_DEPS=()
+TEAM_AGENTS=("bridge")
+AGENT_WINDOWS_bridge="bridge review"
+TEAM_STARTUP_SCRIPT="plainteam-startup.sh"
+TEAM_SHUTDOWN_SCRIPT="plainteam-shutdown.sh"
+TEAM_ORGANIZATION="TestOrg"
+TEAM_THEME="Plain"
+TEAM_SHIP="USS Fixture"
+EOF
+}
+
 # _run_install <tap> <team> <home> <aitf> <stdout> <stderr> — prints rc.
 _run_install() {
     local tap="$1" team="$2" h="$3" aitf="$4" out="$5" err="$6" rc=0
@@ -265,10 +295,20 @@ if [ -f "$A_STARTUP" ] && zsh -n "$A_STARTUP" 2>"$WORK_DIR/a4.err"; then test_pa
 # Unflagged team through the same render: the sed must still substitute the
 # placeholder (to ""), or every other team's startup ships a literal {{...}}.
 A5_HOME="$(_next_sandbox)/home"; A5_AITF="$(dirname "$A5_HOME")/aiteamforge"
-cp "$TAP_ROOT/share/teams/ios.conf" "$POST_TAP/share/teams/ios.conf" 2>/dev/null
-A5_RC="$(_run_install "$POST_TAP" ios "$A5_HOME" "$A5_AITF" "$WORK_DIR/a5.out" "$WORK_DIR/a5.err")"
-A5_STARTUP="$A5_AITF/ios-startup.sh"
-test_start "A5: unflagged team (ios) renders TEAM_PERSONA_DEPLOY_MODE=\"\" with no leftover {{PLACEHOLDER}}"
+A5_REG="$POST_TAP/share/teams/registry.json"
+if ! _write_plain_conf "$POST_TAP/share/teams" \
+    || ! jq --arg id "$PLAIN_TEAM" '.teams += [.teams[0] + {id:$id, name:"Plain Team"}]' "$A5_REG" > "$A5_REG.new" \
+    || ! mv "$A5_REG.new" "$A5_REG"; then
+    echo "FATAL: could not write the unflagged team fixture" >&2
+    exit 1
+fi
+# The installer allocates a port only inside a band the machine's registry declares.
+mkdir -p "$A5_HOME/.aiteamforge"
+printf '{"teams":{"%s":{"lcars_port_base":8990,"lcars_port_range":10}}}\n' "$PLAIN_TEAM" \
+    > "$A5_HOME/.aiteamforge/team-paths.json"
+A5_RC="$(_run_install "$POST_TAP" "$PLAIN_TEAM" "$A5_HOME" "$A5_AITF" "$WORK_DIR/a5.out" "$WORK_DIR/a5.err")"
+A5_STARTUP="$A5_AITF/$PLAIN_TEAM-startup.sh"
+test_start "A5: unflagged team renders TEAM_PERSONA_DEPLOY_MODE=\"\" with no leftover {{PLACEHOLDER}}"
 _left5="$(grep -n '{{[A-Z_]*}}' "$A5_STARTUP" 2>/dev/null)"
 if [ "$A5_RC" = "0" ] && grep -qx 'TEAM_PERSONA_DEPLOY_MODE=""' "$A5_STARTUP" 2>/dev/null && [ -z "$_left5" ]; then
     test_pass
@@ -591,12 +631,18 @@ _d_build_fns() {
 }
 
 # _d_fixture — prints root; lays out FRAMEWORK_DIR, WORKING_DIR, HOME, board.
+# The unflagged team is provisioned like spacedock. Without its personas folder
+# the upgrade skips it whatever its flag says, and the "1 target(s)" counts below
+# would not notice an upgrade that ignores the flag (XACA-2042).
 _d_fixture() {
     local root fw wdir h
     root="$(_next_sandbox)"; fw="$root/fw"; wdir="$root/aiteamforge"; h="$root/home"
     mkdir -p "$fw/share/teams" "$wdir/scripts" "$wdir/spacedock/personas/agents" "$h/.aiteamforge/spacedock/kanban"
     cp "$TAP_ROOT/$SPACEDOCK_CONF_REL" "$fw/share/teams/spacedock.conf"
-    cp "$TAP_ROOT/share/teams/ios.conf" "$fw/share/teams/ios.conf"          # unflagged
+    mkdir -p "$wdir/$PLAIN_TEAM/personas/agents" "$h/$PLAIN_TEAM"
+    _write_plain_conf "$fw/share/teams" \
+        && cp "$PERSONA_FIXTURE_DIR"/*.md "$wdir/$PLAIN_TEAM/personas/agents/" \
+        || echo "FIXTURE ERROR: unflagged team" >&2
     cp "$PERSONA_FIXTURE_DIR"/*.md "$wdir/spacedock/personas/agents/"
     echo '{"seed":true}' > "$h/.aiteamforge/spacedock/kanban/spacedock-board.json"
     cp "$DEPLOYER_SRC" "$wdir/scripts/deploy-worktree-personas.sh"
