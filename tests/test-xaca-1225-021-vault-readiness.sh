@@ -14,6 +14,7 @@
 #     R3  node too old (v16)                           -> fail "older than 18"
 #     R4  libsodium-wrappers missing                   -> fail naming node_modules
 #     R5  smoke rc 1 / 3 / 127 / 4 / 9                 -> mapped verdicts (3 mentions Keychain)
+#     R5b smoke rc 7 (XACA-1986)                       -> warn naming the unsealed account + seal runbook
 #     R6  no routed teams (all null)                   -> smoke skipped (info), dep miss = WARN not FAIL
 #     R7  routed team without slugs                    -> smoke uses anthropic/<team>
 #     R8  vault-fetch.sh not shipped                   -> single info line, nothing counted
@@ -272,6 +273,25 @@ for case_ in "1:fail:libsodium-wrappers missing" "3:warn:login Keychain is locke
         test_fail "no $_sev line for rc=$_rc: out=[$OUT]"
     fi
 done
+
+# ═══ R5b (XACA-1986) ════════════════════════════════════════════════════════
+# rc 7 on every candidate = the account has no secret on the vault. The WARN
+# line must name the account the router tried and point at the seal runbook,
+# and must not turn into a FAIL (the machine itself is fine).
+test_start "R5b: smoke rc=7 -> warn naming the unsealed account + seal runbook"
+_fresh_install; _libsodium_present; _write_config routed; _vault_fetch_stub 7
+B="$(_bin_dir v20.11.0 none)"
+OUT="$(_report "$B")"
+if _has_line "$OUT" warn "smoke rc=7" \
+   && _has_line "$OUT" warn "unsealed anthropic/acad-main" \
+   && _has_line "$OUT" warn "Sealing an account key" \
+   && _has_line "$OUT" warn "vault-migrate-env-keys.sh --report-unsealed" \
+   && ! printf '%s' "$OUT" | grep -q "^fail" \
+   && ! printf '%s' "$OUT" | grep -q "FAKE-TOKEN"; then
+    test_pass
+else
+    test_fail "out=[$OUT]"
+fi
 
 # ═══ R6 ═════════════════════════════════════════════════════════════════════
 test_start "R6: all-null teams -> smoke skipped (info), dep miss is WARN not FAIL"

@@ -429,6 +429,13 @@ PLAN
     verdict="$(aitf_vault_fetch_rc_verdict "$smoke_rc")"
     v_sev="${verdict%%|*}"
     v_msg="${verdict#*|}"
+    # XACA-1986: an unsealed account is not a fault on THIS machine, it is a
+    # missing seal on the vault, and the fix is an operator step elsewhere.
+    # Name the account(s) the router tried and say where the procedure lives;
+    # the migrator and the runbook are dev-team tools, not shipped in the tap.
+    if [ "$smoke_rc" -eq 7 ]; then
+      v_msg="${v_msg}: unsealed ${tried}. Sealing is an OPERATOR step (the lead, own terminal): dev-team docs/account-isolation-runbook.md section 4.9 \"Sealing an account key\"; list every unsealed account with scripts/vault-migrate-env-keys.sh --report-unsealed"
+    fi
     printf '%s%s%s%steam %s via %s\n' "$v_sev" "$tab" "$v_msg" "$tab" "$team" "$tried"
   done <<CENSUS
 $census
