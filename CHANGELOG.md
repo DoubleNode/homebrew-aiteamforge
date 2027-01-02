@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+- XACA-1987: Derive board id prefixes from the registry team_code, not the team id (XACA-1987)
+- Tap files updated in this publish: `share/kanban-hooks/team_series.py`,`share/templates/team-project-startup.sh.template`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1131: Report an enabled ttyd bridge with no ttyd instead of failing silently (XACA-1131)
 - Tap files updated in this publish: `share/scripts/kb-ttyd-bridge.sh`. Run `brew upgrade aiteamforge` to receive them.
 - XACA-1984: LCARS on tap consumers uses the shipped vault/cache key chain (XACA-1984)

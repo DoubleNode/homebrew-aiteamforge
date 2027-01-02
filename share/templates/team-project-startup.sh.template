@@ -111,13 +111,30 @@ if [[ ! -d "$PROJECT_DIR" ]]; then
     # Create kanban board
     BOARD_FILE="${KANBAN_DIR}/${TEAM_ID}-board.json"
     if [[ ! -f "$BOARD_FILE" ]]; then
-        TEAM_SERIES=$(echo "$TEAM_ID" | tr '[:lower:]' '[:upper:]' | cut -c1-3)
+        # >>> XACA-1987 board-series
+        # series = "X" + registry team_code, from the ONE lookup
+        # (kanban-hooks/team_series.py). No registry code -> NO series key
+        # (readers fall back on a missing key); never derive it from the id.
+        _BOARD_SERIES_LINE=""
+        for _ts_py in "${AITEAMFORGE_TEAM_SERIES_PY:-}" \
+                      "$AITEAMFORGE_DIR/kanban-hooks/team_series.py" \
+                      "/opt/homebrew/opt/aiteamforge/libexec/share/kanban-hooks/team_series.py" \
+                      "/usr/local/opt/aiteamforge/libexec/share/kanban-hooks/team_series.py"; do
+            [[ -n "$_ts_py" && -f "$_ts_py" ]] || continue
+            _board_series="$(python3 -I "$_ts_py" prefix "$TEAM_ID" 2>/dev/null)" || _board_series=""
+            [[ -n "$_board_series" ]] && _BOARD_SERIES_LINE="  \"series\": \"${_board_series}\","
+            break
+        done
+        if [[ -z "$_BOARD_SERIES_LINE" ]]; then
+            echo "  ⚠ No registry team_code for '${TEAM_ID}'; writing no board series (XACA-1987)"
+        fi
+        # <<< XACA-1987 board-series
         cat > "$BOARD_FILE" <<BOARDEOF
 {
   "team": "${TEAM_ID}",
   "teamName": "${TEAM_NAME} — ${DISPLAY_NAME}",
   "subtitle": "${DISPLAY_NAME}",
-  "series": "X${TEAM_SERIES}",
+${_BOARD_SERIES_LINE}
   "organization": "AITEAMFORGE",
   "orgColor": "white",
   "kanbanDir": "${KANBAN_DIR}",
