@@ -58,6 +58,11 @@ write_stub() { # <rc> <report line...>
   chmod +x "$D/scripts/kb-sync-plugins"
 }
 
+# CLAUDE_FOUND: what the doctor's claude lookup answers (true|false). DOCTOR_ENV: extra
+# VAR=value words for the run. CI and KBSPL_CLAUDE never come from the caller (XACA-2042).
+CLAUDE_FOUND=true
+DOCTOR_ENV=()
+
 # run_doctor <flavor> <doctor-file> <verbose true|false> [function-source-override-file]
 # Sets OUT and COUNTS ("total passed failed warned").
 run_doctor() {
@@ -81,12 +86,13 @@ run_doctor() {
     echo 'print_section() { echo "== $*"; }; print_info() { echo "INFO: $*"; }'
     echo "get_working_dir() { echo \"$D\"; }"
     echo "AITEAMFORGE_DIR=\"$D\""
+    echo "_x1097_resolve() { [ \"\$1\" = claude ] && $CLAUDE_FOUND; }"
     echo "$fn_result"
     echo "$fn_check"
     echo 'check_plugin_binaries'
     echo 'echo "COUNTS $TOTAL_CHECKS $PASSED_CHECKS $FAILED_CHECKS $WARNING_CHECKS"'
   } >"$D/driver.sh"
-  OUT="$(bash "$D/driver.sh" 2>&1)"
+  OUT="$(env -u CI -u GITHUB_ACTIONS -u KBSPL_CLAUDE ${DOCTOR_ENV[@]+"${DOCTOR_ENV[@]}"} bash "$D/driver.sh" 2>&1)"
   COUNTS="$(printf '%s\n' "$OUT" | sed -n 's/^COUNTS //p')"
 }
 
@@ -139,7 +145,43 @@ binaries: 0 needed, 0 missing"
   run_doctor "$flavor" "$file" false
   eq "$flavor rc3 NO_HOSTED_TEAMS + claude UNRUNNABLE: a failure" "1 0 1 0" "$COUNTS"
 
+  # XACA-2042: the same report comes from a claude that is missing and from one that is installed
+  # but does not run. Only a missing one, and only in CI, is a warning. The stub still holds it.
+  eq "$flavor rc3 broken claude: worded as installed but failing" "1" "$(count_lines 'claude is installed but')"
+  DOCTOR_ENV=(GITHUB_ACTIONS=true CI=true)
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 broken claude in CI: still a failure" "1 0 1 0" "$COUNTS"
+  CLAUDE_FOUND=false
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 no claude in CI: a warning" "1 0 0 1" "$COUNTS"
+  eq "$flavor rc3 no claude in CI: says so, and that nothing was verified" "1" \
+    "$(count_lines 'not verified: Claude Code not found (expected-absent in CI)')"
+  eq "$flavor rc3 no claude in CI: report shown once" "1" "$(count_lines REPORT-MARKER)"
+  DOCTOR_ENV=(CI=true)
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 no claude, CI=true alone: a warning" "1 0 0 1" "$COUNTS"
+  DOCTOR_ENV=(GITHUB_ACTIONS=true)
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 no claude, GITHUB_ACTIONS=true alone: a warning" "1 0 0 1" "$COUNTS"
+  DOCTOR_ENV=(CI=false GITHUB_ACTIONS=false)
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 no claude, both set to false: a failure" "1 0 1 0" "$COUNTS"
+  DOCTOR_ENV=(CI=true KBSPL_CLAUDE=/x/claude)
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 KBSPL_CLAUDE names a claude that does not run, in CI: a failure" "1 0 1 0" "$COUNTS"
+  DOCTOR_ENV=()
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 no claude outside CI: a failure" "1 0 1 0" "$COUNTS"
+  eq "$flavor rc3 no claude outside CI: names the missing claude" "1" \
+    "$(count_lines 'cannot be verified: Claude Code not found')"
+
+  # Without the UNRUNNABLE line a missing claude in CI excuses nothing.
+  DOCTOR_ENV=(GITHUB_ACTIONS=true CI=true)
   write_stub 3 "kb-sync-plugins: ERROR: manifest invalid REPORT-MARKER"
+  run_doctor "$flavor" "$file" false
+  eq "$flavor rc3 manifest invalid, no claude, in CI: a failure" "1 0 1 0" "$COUNTS"
+  DOCTOR_ENV=()
+  CLAUDE_FOUND=true
   run_doctor "$flavor" "$file" false
   eq "$flavor rc3 other: a failure" "1 0 1 0" "$COUNTS"
   eq "$flavor rc3 other: worded unverifiable, not a pass" "1" "$(count_lines 'unverifiable')"

@@ -1303,6 +1303,19 @@ check_plugin_binaries() {
         *"NO_HOSTED_TEAMS: binaries --"*"(floor "*"): OK"*)
           # Nothing resolved on this machine, so nothing was checked: neither a pass nor a failure.
           check_result warn "Plugin binaries: nothing to verify -- no team on this machine resolves to an existing session directory" ;;
+        *"claude ? (floor "*"): UNRUNNABLE"*)
+          # XACA-2042: the tool prints this line only after the manifest, the binary map and the
+          # team registry passed, and a missing binary is rc 1, so claude is the only problem left.
+          # A claude that is installed but does not run, or is not on PATH (the only place the tool
+          # looks), prints the same line. Only CI may go on, and only when claude is not there at all.
+          if [ -n "${KBSPL_CLAUDE:-}" ] || _x1097_resolve claude >/dev/null; then
+            check_result fail "Plugin binaries unverifiable (claude is installed but not on PATH, or 'claude --version' fails) -- not a pass"
+          elif [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; then
+            check_result warn "Plugin binaries not verified: Claude Code not found (expected-absent in CI)"
+          else
+            check_result fail "Plugin binaries cannot be verified: Claude Code not found (install: npm install -g @anthropic-ai/claude-code)"
+          fi
+          ;;
         *)
           check_result fail "Plugin binaries unverifiable (manifest, binary map or claude problem) -- not a pass" ;;
       esac
