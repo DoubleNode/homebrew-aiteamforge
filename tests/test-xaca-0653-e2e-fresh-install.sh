@@ -4,8 +4,8 @@
 # ═══════════════════════════════════════════════════════════════════════════
 #
 # XACA-0653 (subitem 001). Walks the FULL consumer install journey end to end
-# against the ACTUAL product — no mocked curl/kill/python3 — and is wired by
-# later subitems as a release gate. Unlike test-e2e-setup-launch.sh (which mocks
+# against the ACTUAL product — no mocked curl/kill/python3. CI runs it on every
+# push (tests.yml, e2e-fresh-install); no release step reads the result. Unlike test-e2e-setup-launch.sh (which mocks
 # every external dependency to exercise orchestration logic), THIS test exercises
 # the real binaries so a genuine regression in any step fails the gate.
 #
@@ -103,8 +103,10 @@
 #     That is a doctor WARN, never a FAIL, and it is what CI already saw when the
 #     runner's guard refused the loads. Pretending they were loaded would turn
 #     doctor checks green for jobs that never ran.
-#   * brew records and skips the font install and `brew trust`. Every other brew
-#     call goes to the real brew.
+#   * brew records and skips the font install. `brew trust` reaches the real brew,
+#     but only with XDG_CONFIG_HOME in the sandbox: that decides which file
+#     Homebrew keeps trust in, so the user's own trust does not change. Both
+#     halves are checked. Every other brew call goes to the real brew.
 #   * defaults only reads; anything else is recorded and skipped. Preferences
 #     ignore HOME too, and the wizard turns on iTerm2's Python API.
 #   * After the run, before the sandbox is removed, the real launchctl is READ to
@@ -610,7 +612,22 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════
 # Move into the sandbox (isolation pattern from test-e2e-setup-launch.sh)
 # ═══════════════════════════════════════════════════════════════════════════
+# Where Homebrew keeps the user's own trust, in the order bin/brew looks, and its
+# content now. check_real_trust compares it after the run.
+trust_state() { if [ -e "$1" ]; then cksum < "$1"; else echo absent; fi; }
+if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+  REAL_TRUST_FILE="$XDG_CONFIG_HOME/homebrew/trust.json"
+elif [ -n "${HOMEBREW_XDG_CONFIG_HOME:-}" ]; then
+  REAL_TRUST_FILE="$HOMEBREW_XDG_CONFIG_HOME/homebrew/trust.json"
+else
+  REAL_TRUST_FILE="$HOME/.homebrew/trust.json"
+fi
+REAL_TRUST_BEFORE="$(trust_state "$REAL_TRUST_FILE")"
 export HOME="$SANDBOX/home"
+# The value it has by default, but set: unset, Homebrew would use
+# HOMEBREW_XDG_CONFIG_HOME, which can also come from one of its own brew.env files.
+export XDG_CONFIG_HOME="$HOME/.config"
+SANDBOX_TRUST_FILE="$XDG_CONFIG_HOME/homebrew/trust.json"
 export AITEAMFORGE_DIR="$SANDBOX/aiteamforge"
 mkdir -p "$HOME" "$AITEAMFORGE_DIR" "$HOME/.aiteamforge" "$HOME/Library/LaunchAgents"
 # Point both server.py (list_teams) AND the launch helper at our sandbox registry.
@@ -632,26 +649,62 @@ pass "launchctl is a stub from here on"
 export AITEAMFORGE_ALLOW_TEMP_LAUNCHAGENTS=1
 unset AITEAMFORGE_SKIP_LAUNCHCTL
 
-# Records and skips the wizard's two machine-wide changes, passes on the rest
-# (under test-runner.sh, to its guard). `brew trust` changes nothing here, so the
-# doctor, which asks the real brew, still reports an untrusted tap (XACA-2042).
+# Records and skips the wizard's font install, passes on the rest (under
+# test-runner.sh, to its guard). That guard refuses `brew trust`, so the one form
+# the product uses goes past it to the real brew. Every form is refused unless
+# XDG_CONFIG_HOME is the sandbox's (XACA-2042).
 brew_stub_install() {
-  local real
+  local real trust_real
   real="$(type -P brew)" || return 0   # no brew here: do not invent one
+  trust_real="${AITEAMFORGE_BREW_GUARD_REAL_BREW:-$real}"
   cat > "$STUB_DIR/brew" <<EOF || return 1
 #!/bin/bash
-skip=0
-[ "\${1:-}" = trust ] && skip=1
-case "\$*" in "install --cask font-"*) [ "\$#" -eq 3 ] && skip=1 ;; esac
-if [ "\$skip" = 1 ]; then
-  echo "brew \$*" >> "$STUB_DIR/brew-calls.log"
-  exit 0
-fi
+case "\$*" in
+  "install --cask font-"*)
+    if [ "\$#" -eq 3 ]; then
+      echo "brew \$*" >> "$STUB_DIR/brew-calls.log"
+      exit 0
+    fi
+    ;;
+  trust|"trust "*)
+    echo "brew \$*" >> "$STUB_DIR/brew-calls.log"
+    if [ "\${XDG_CONFIG_HOME:-}" != "$XDG_CONFIG_HOME" ]; then
+      echo "brew stub: refusing 'brew \$*' outside the sandbox" >&2
+      exit 1
+    fi
+    if [ "\$#" -eq 3 ] && [ "\$2" = --tap ]; then
+      HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 exec "$trust_real" "\$@"
+    fi
+    ;;
+esac
 exec "$real" "\$@"
 EOF
   chmod +x "$STUB_DIR/brew"
 }
 brew_stub_install || { fail "cannot install the brew stub"; exit 1; }
+
+TAP_NAME="doublenode/aiteamforge"
+# The wizard's own trust step, tested for real: it must leave the tap trusted in
+# the sandbox. Without the tap in this brew the wizard has nothing to trust.
+check_wizard_trust() {
+  local taps
+  taps="$(brew tap 2>/dev/null)" || taps=""
+  if ! grep -qixF "$TAP_NAME" <<< "$taps"; then
+    note "trust: $TAP_NAME is not tapped here, so the wizard had nothing to trust"
+  elif grep -qiF "\"$TAP_NAME\"" "$SANDBOX_TRUST_FILE" 2>/dev/null; then
+    pass "trust: the wizard trusted $TAP_NAME, in the sandbox"
+  else
+    fail "trust: the wizard left $TAP_NAME untrusted (no entry in $SANDBOX_TRUST_FILE)"
+  fi
+}
+check_real_trust() {
+  step "Isolation: the user's Homebrew trust was not touched"
+  if [ "$(trust_state "$REAL_TRUST_FILE")" = "$REAL_TRUST_BEFORE" ]; then
+    pass "trust: $REAL_TRUST_FILE is as it was"
+  else
+    fail "trust: $REAL_TRUST_FILE changed during this run. Compare it with: brew trust --json=v1"
+  fi
+}
 
 defaults_stub_install() {
   local real
@@ -757,6 +810,8 @@ if [ -f "$TAP_ROOT/libexec/lib/config.sh" ]; then
     fail "config.sh::validate_config rejected the provisioned config"
   fi
 fi
+
+check_wizard_trust
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Step 3: provision a team via kb-init-team --non-interactive
@@ -1177,10 +1232,29 @@ note "doctor summary: Passed=${DOCTOR_PASS:-?} Failed=${DOCTOR_FAIL:-?}"
 #       when team-paths.json is absent (e.g. step 3 kb-init-team was skipped or
 #       failed). Fixed by XACA-0698 (kb-init-team now unconditional on fresh
 #       install), but kept in the allowlist as cascade protection.
+#   (f) XACA-2042: plugin binaries cannot be checked without a claude. Releases up
+#       to 0.21.41 report that with the same message as a bad manifest or a broken
+#       claude, so the message alone is not tolerated: no_claude_here must also
+#       hold. Later releases name the cause themselves (a warning in CI). Remove
+#       (f) once CI installs one of those.
 # (c)/(d) are present on a real consumer (which is why M1Pro passed) but absent on
 # a GH Actions macos runner. We tolerate ONLY these known artifacts and FAIL on
 # ANY other doctor failure (e.g. a genuine venv-dep regression) so the gate stays
 # meaningful.
+#
+# True when this same doctor run found no claude, and the plugin tool's report ends
+# in "UNRUNNABLE". The tool prints that line only after the manifest, the binary map
+# and the team registry passed, so nothing else is wrong.
+no_claude_here() {
+  grep -q 'Claude Code not found' <<< "$DOCTOR_PLAIN" \
+    && grep -qE '^[[:space:]]+claude \? \(floor [^)]*\): UNRUNNABLE$' <<< "$DOCTOR_PLAIN"
+}
+PLUGINS_UNVERIFIABLE='Plugin binaries unverifiable (manifest, binary map or claude problem) -- not a pass'
+TOLERATED_PLUGINS='^$'   # matches no failure line
+if grep -qF "$PLUGINS_UNVERIFIABLE" <<< "$DOCTOR_PLAIN" && no_claude_here; then
+  note "tolerated: plugin binaries were not verified, only because there is no claude here"
+  TOLERATED_PLUGINS="$PLUGINS_UNVERIFIABLE"
+fi
 UNEXPECTED_FAILS="$(printf '%s\n' "$DOCTOR_PLAIN" \
   | grep -E '^[[:space:]]*✗' \
   | grep -vE "Kanban directory does not resolve for team '?academy'?" \
@@ -1189,6 +1263,7 @@ UNEXPECTED_FAILS="$(printf '%s\n' "$DOCTOR_PLAIN" \
   | grep -vE "iTerm2 not found" \
   | grep -vE "Claude Code not found" \
   | grep -vE "Org identity is the unconfigured placeholder" \
+  | grep -vF -- "$TOLERATED_PLUGINS" \
   | grep -vE 'Some checks failed' \
   | sed '/^[[:space:]]*$/d')"
 if [ -z "$UNEXPECTED_FAILS" ]; then
@@ -1196,6 +1271,7 @@ if [ -z "$UNEXPECTED_FAILS" ]; then
 else
   fail "aiteamforge doctor reported unexpected failure(s) beyond known sandbox artifacts:"
   printf '%s\n' "$UNEXPECTED_FAILS" | sed 's/^/    /' >&2
+  show_tail "$CURRENT_LOG" 400   # the sandbox is removed: the only copy of the details
 fi
 
 # Explicit venv-deps-green assertion: doctor's check_python_venv must not FAIL
@@ -1224,6 +1300,7 @@ else
 fi
 
 check_launchd_isolation
+check_real_trust
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Summary

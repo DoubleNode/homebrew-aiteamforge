@@ -9,6 +9,8 @@
 #   2  its three after-run launchd checks fire, and never pass unread
 #   3  its wizard and whole-test limits kill everything the test started
 #   4  its teardown runs once, also after a signal
+#   5  `brew trust` changes only the sandbox's trust file, and the doctor step
+#      excuses unverified plugin binaries only when claude is missing (XACA-2042)
 #
 # Mutation sentinels (M*) remove one protection from a throwaway copy of the
 # CURRENT test, show the copy differs, and the same check must then go red.
@@ -119,6 +121,21 @@ echo "brew \$*" >> "\$OUT/brew.log"
 case "\$1" in
   --prefix) echo "$W/prefix" ;;
   tap) echo doublenode/aiteamforge ;;
+  trust)
+    # Picks the trust folder as Homebrew's bin/brew does. Plays both the runner's
+    # guard (bin/brew) and the brew behind it (real/brew).
+    dir="\$HOME/.homebrew"
+    [ -n "\${HOMEBREW_XDG_CONFIG_HOME:-}" ] && dir="\$HOMEBREW_XDG_CONFIG_HOME/homebrew"
+    [ -n "\${XDG_CONFIG_HOME:-}" ] && dir="\$XDG_CONFIG_HOME/homebrew"
+    echo "\$dir: brew \$*" >> "\$OUT/brew-trust.log"
+    tap="\$3"
+    case "\${TRUST_MODE:-}:\$0" in
+      guard:*/real/brew) ;;
+      guard:*) echo "guard: refused" >&2; exit 1 ;;
+      other:*) tap=somebody/else ;;
+      leak:*) echo leaked >> "\$LEAK_FILE" ;;
+    esac
+    mkdir -p "\$dir"; echo "{\"trustedtaps\":[\"\$tap\"]}" > "\$dir/trust.json" ;;
   *) echo "brew \$*" >> "\$OUT/brew-changes.log" ;;
 esac
 exit 0
@@ -174,6 +191,10 @@ esac
 brew tap >/dev/null
 brew install --cask font-fira-code-nerd-font 2>&1 | tail -3 || true
 brew trust --tap doublenode/aiteamforge >/dev/null 2>&1
+if [ "${WIZARD_MODE:-}" = trustout ]; then
+  env -u XDG_CONFIG_HOME HOME="$OUT/other-home" brew trust --tap doublenode/aiteamforge
+  XDG_CONFIG_HOME="$OUT/other-xdg" brew trust --tap doublenode/aiteamforge
+fi >/dev/null 2>&1
 defaults read com.example.app >/dev/null
 defaults write com.example.app EnableAPIServer -bool true
 [ "${WIZARD_MODE:-}" = hang ] && npm ci
@@ -184,6 +205,14 @@ cat > "$W/bin/aiteamforge" <<'EOF'
 #!/bin/bash
 [ "$1" = doctor ] || { echo "aiteamforge $*" >> "$OUT/unexpected"; exit 1; }
 [ "${DOCTOR_MODE:-}" = hang ] && npm ci
+# The wording of release 0.21.41, for each thing that can be behind it.
+generic='  ✗ Plugin binaries unverifiable (manifest, binary map or claude problem) -- not a pass'
+case "${DOCTOR_MODE:-}" in
+  noclaude) echo '  ✗ Claude Code not found'; echo "$generic"; echo '    claude ? (floor 2.1.267): UNRUNNABLE' ;;
+  brokenclaude) echo "$generic"; echo '    claude ? (floor 2.1.267): UNRUNNABLE' ;;
+  manifest) echo '  ✗ Claude Code not found'; echo "$generic"; echo '    kb-sync-plugins: ERROR: manifest invalid' ;;
+  untrusted) echo '  ✗ Homebrew tap doublenode/aiteamforge is not trusted' ;;
+esac
 printf '  Passed: 3\n  Failed: 0\n'
 EOF
 
@@ -221,6 +250,7 @@ _kb_get_kanban_dir() { jq -r --arg t "$1" '.teams[$t].kanban_dir' "$AITEAMFORGE_
 EOF
 
 chmod +x "$W"/bin/* "$W"/full/*
+mkdir "$W/real" && cp -p "$W/bin/brew" "$W/real/brew" || exit 1
 for f in "$W"/bin/*; do
   [ "${f##*/}" = launchctl ] || ln -s "$f" "$W/nolc/${f##*/}"
 done
@@ -312,7 +342,7 @@ ALL_LIMIT="the whole test exceeded its"
 run_e2e full e2e.sh
 ok "1a the wizard ran" wizard_ran
 ok "1b run directly, the real launchctl gets no mutating call" no_changes
-ok "1c the font install and brew trust do not reach the real brew" no_brew_change
+ok "1c the font install does not reach the real brew" no_brew_change
 ok "1d other brew calls still reach it" has "$O/brew.log" "brew --prefix aiteamforge"
 ok "1e a clean run passes (exit 0)" test "$RC" = 0
 [ "$RC" = 0 ] || show_log
@@ -343,7 +373,7 @@ run_e2e m2 M2.sh
 ok "M2 without stub and check, the real launchctl is reached (1b goes red)" no no_changes
 mutant M3 's/^brew_stub_install .*/:/'
 run_e2e m3 M3.sh
-ok "M3 without the brew stub, the real brew is changed (1c goes red)" no no_brew_change
+ok "M3 without the brew stub, the font is installed (1c goes red)" no no_brew_change
 mutant M11 's/^defaults_stub_install .*/:/'
 run_e2e m11 M11.sh
 ok "M11 without the defaults stub, preferences are changed (1o goes red)" no no_prefs_change
@@ -448,6 +478,73 @@ while [ "$(wc -l < "$O/pids")" -lt 3 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i
 kill -TERM "$E2E_PID"
 wait_e2e
 ok "M10 with the old trap teardown runs twice (4a goes red)" no one_teardown
+
+# ═══ 5. Homebrew trust and the plugin-binaries finding ═════════════════════
+TRUSTED="trust: the wizard trusted doublenode/aiteamforge, in the sandbox"
+UNTRUSTED="trust: the wizard left doublenode/aiteamforge untrusted"
+TRUST_KEPT="trust.json is as it was"
+TRUST_CHANGED="trust.json changed during this run"
+no_outside_trust() { [ ! -e "$O/other-home/.homebrew" ] && [ ! -e "$O/other-xdg/homebrew" ]; }
+
+run_e2e full-trust e2e.sh WIZARD_MODE=trustout HOMEBREW_XDG_CONFIG_HOME="$W/out/full-trust/brew-xdg"
+ok "5a brew trust reaches the real brew once, with the sandbox's trust file" \
+  test "$(cat "$O/brew-trust.log")" = "$(cat "$O/sandbox-home")/.config/homebrew: brew trust --tap doublenode/aiteamforge"
+ok "5a and is verified" has "$O/log" "$TRUSTED"
+ok "5a with another HOME or XDG_CONFIG_HOME it is refused" no_outside_trust
+ok "5a the user's trust is unchanged, and read" has "$O/log" "$TRUST_KEPT"
+ok "5a exit 0" test "$RC" = 0
+mutant M12 's/^    if \[ "\\${XDG_CONFIG_HOME:-}" != "$XDG_CONFIG_HOME" \]; then$/    if false; then/'
+run_e2e m12 M12.sh WIZARD_MODE=trustout
+ok "M12 without the stub's check trust lands outside (5a goes red)" no no_outside_trust
+mutant M13 's/^export XDG_CONFIG_HOME="$HOME\/.config"$/unset XDG_CONFIG_HOME; XDG_CONFIG_HOME=/'
+run_e2e full-m13 M13.sh HOMEBREW_XDG_CONFIG_HOME="$W/out/full-m13/brew-xdg"
+ok "M13 with XDG_CONFIG_HOME unset trust goes to Homebrew's other folder (5a goes red)" \
+  test -e "$O/brew-xdg/homebrew/trust.json"
+
+run_e2e full-guard e2e.sh TRUST_MODE=guard AITEAMFORGE_BREW_GUARD_REAL_BREW="$W/real/brew"
+ok "5b under the runner's guard, trust goes to the brew behind it" has "$O/log" "$TRUSTED"
+ok "5b exit 0" test "$RC" = 0
+run_e2e full-other e2e.sh TRUST_MODE=other
+ok "5c a trust file without this tap: FAIL" has "$O/log" "$UNTRUSTED"
+ok "5c it is enough to fail the run" test "$RC" = 1
+mutant M14 's/^check_wizard_trust$/:/'
+run_e2e full-m14 M14.sh TRUST_MODE=other
+ok "M14 without the check the same run passes" test "$RC" = 0
+
+# The user's trust file, in each place bin/brew can keep it.
+mkdir -p "$W/home/.homebrew" "$W/user-xdg/homebrew" "$W/user-brew-xdg/homebrew"
+for f in "$W/home/.homebrew" "$W/user-xdg/homebrew" "$W/user-brew-xdg/homebrew"; do
+  echo '{"trustedtaps":["user/own"]}' > "$f/trust.json"
+done
+run_e2e full-leak-home e2e.sh TRUST_MODE=leak LEAK_FILE="$W/home/.homebrew/trust.json"
+ok "5d the user's trust changed: FAIL" has "$O/log" "$TRUST_CHANGED"
+ok "5d it is enough to fail the run" test "$RC" = 1
+run_e2e full-leak-xdg e2e.sh TRUST_MODE=leak LEAK_FILE="$W/user-xdg/homebrew/trust.json" \
+  XDG_CONFIG_HOME="$W/user-xdg" HOMEBREW_XDG_CONFIG_HOME="$W/user-brew-xdg"
+ok "5d also when it is under XDG_CONFIG_HOME" has "$O/log" "$TRUST_CHANGED"
+run_e2e full-leak-brew-xdg e2e.sh TRUST_MODE=leak LEAK_FILE="$W/user-brew-xdg/homebrew/trust.json" \
+  HOMEBREW_XDG_CONFIG_HOME="$W/user-brew-xdg"
+ok "5d also when it is under HOMEBREW_XDG_CONFIG_HOME" has "$O/log" "$TRUST_CHANGED"
+mutant M15 's/^check_real_trust$/:/'
+run_e2e full-m15 M15.sh TRUST_MODE=leak LEAK_FILE="$W/home/.homebrew/trust.json"
+ok "M15 without the check the same run passes" test "$RC" = 0
+mutant M17 's/then cksum < "$1"; else/then echo present; else/'
+run_e2e full-m17 M17.sh TRUST_MODE=leak LEAK_FILE="$W/home/.homebrew/trust.json"
+ok "M17 comparing only whether the file exists misses the change (5d goes red)" test "$RC" = 0
+
+run_e2e full-noclaude e2e.sh DOCTOR_MODE=noclaude
+ok "5e plugin binaries unverified because there is no claude: tolerated" test "$RC" = 0
+ok "5e and said out loud" has "$O/log" "tolerated: plugin binaries were not verified"
+for m in brokenclaude manifest untrusted; do
+  run_e2e "full-$m" e2e.sh DOCTOR_MODE="$m"
+  ok "5f doctor finding '$m': FAIL" test "$RC" = 1
+  ok "5f '$m' and the doctor's output is shown" has "$O/log" "last lines of doctor.log"
+done
+mutant M16 's/ && no_claude_here; then$/; then/'
+run_e2e full-m16 M16.sh DOCTOR_MODE=brokenclaude
+ok "M16 tolerating the message alone hides a broken claude (5f goes red)" test "$RC" = 0
+run_e2e full-m16b M16.sh DOCTOR_MODE=manifest
+ok "M16 and a bad manifest" test "$RC" = 0
 
 ok "no fake was asked for anything unexpected" test -z "$(cat "$W"/out/*/unexpected 2>/dev/null)"
 

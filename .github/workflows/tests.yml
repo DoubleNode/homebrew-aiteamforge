@@ -402,16 +402,13 @@ jobs:
   # install.sh, which provisions a throwaway team, starts the LCARS server, proves
   # durability (server survives launcher death), checks the resolver + doctor +
   # iterm2 import — all against the REAL installed binaries. Any failed step makes
-  # the driver exit non-zero, which fails this job. This job is the release gate
-  # consumed by kb-tap-release's E2E precondition.
+  # the driver exit non-zero, which fails this job. Nothing else reads the result:
+  # kb-tap-release does not check this job, so a red run does not stop a release
+  # (XACA-2042).
   #
   # macos-latest only — matches test-formula (XACA-2178; Intel dropped in XACA-0499).
   # ─────────────────────────────────────────────────────────────────────────────
   e2e-fresh-install:
-    # SIBLING-DRIFT COUPLING (XACA-0653): the `name:` below IS the check-run
-    # name that scripts/kb-tap-release matches (E2E_GATE_CHECK_NAME). If you
-    # rename this job, update kb-tap-release in lockstep or the release gate
-    # silently blocks every release. See docs/homebrew-tap/TEST_PLAN.md Phase 8.
     name: E2E Fresh-Install Gate (macOS)
     runs-on: macos-latest
 
