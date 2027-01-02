@@ -142,16 +142,24 @@ _stderr() { cat "$_STDERR_FILE" 2>/dev/null; }
 _setup_sandbox
 
 # ─────────────────────────────────────────────────────────────────────────────
-# XACA-0822-005a: _kb_team_lcars_port('mainevent') must be 8400, not 8234
-# (8234 collides with 'command' — stale pre-XACA-0727/XACA-0463 value).
+# XACA-0822-005a: the built-in fallback table must not give another team the
+# port of 'command'. It once did: 'mainevent' had 8234. XACA-2015 retired that
+# team, so it must now get no port at all, while 'command' keeps 8234 (XACA-2042).
+# HOME is a sandbox: _kb_team_lcars_port reads the user's team registry before
+# the table, and this case is about the table.
 # ─────────────────────────────────────────────────────────────────────────────
-test_start "XACA-0822-005: _kb_team_lcars_port mainevent resolves to 8400 (not command's 8234)"
-_run_zsh 'echo "$(_kb_team_lcars_port mainevent)"'
-got="$(_stdout | tail -1)"
-if [ "$got" = "8400" ]; then
+test_start "XACA-0822-005: fallback table gives command 8234 and the retired mainevent no port"
+mkdir -p "$_TEST_TMP/home"
+_run_zsh "
+export HOME='$_TEST_TMP/home'; unset AITEAMFORGE_CONFIG
+echo \"command=\$(_kb_team_lcars_port command) rc=\$?\"
+echo \"mainevent=\$(_kb_team_lcars_port mainevent) rc=\$?\"
+"
+got="$(_stdout | tail -2 | tr '\n' ' ')"
+if [ "$got" = "command=8234 rc=0 mainevent= rc=1 " ]; then
     test_pass
 else
-    test_fail "expected 8400, got '$got' (stderr: $(_stderr))"
+    test_fail "expected 'command=8234 rc=0 mainevent= rc=1', got '$got' (stderr: $(_stderr))"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -357,11 +365,14 @@ fi
 # piping "y" on stdin no longer reaches it); asserts exit != 0 and the
 # board status is untouched (kb-run's gate is a precondition check only —
 # kb-pick is the write site, per canonical XACA-0624).
+# The item needs a subitem: --yes makes the launch unattended, and since
+# XACA-1845 that is refused with rc 3 for an item without subitems, before this
+# gate is reached (XACA-2042).
 # ─────────────────────────────────────────────────────────────────────────────
 test_start "XACA-0822-008: kb-run gate blocks unestimated item after confirmation, before any write"
 : > "$_BOARD_FILE"
 cat > "$_BOARD_FILE" <<'EOF'
-{"backlog": [{"id": "TST-0010", "title": "Unestimated item", "priority": "medium", "status": "todo"}], "lastUpdated": "", "nextId": 11, "teamCode": "TST"}
+{"backlog": [{"id": "TST-0010", "title": "Unestimated item", "priority": "medium", "status": "todo", "subitems": [{"id": "TST-0010-001", "title": "Step", "status": "todo"}]}], "lastUpdated": "", "nextId": 11, "teamCode": "TST"}
 EOF
 _run_zsh "
 _kb_detect_context() { echo 'testteam:agent'; }
