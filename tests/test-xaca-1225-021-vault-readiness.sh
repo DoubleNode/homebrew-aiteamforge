@@ -224,6 +224,8 @@ if [ "$RC" -eq 0 ] \
    && _has_line "$OUT" pass "vault-fetch smoke OK (rc=0)" \
    && ! printf '%s' "$OUT" | grep -q "FAKE-TOKEN" \
    && ! printf '%s' "$OUT" | grep -q "^fail" \
+   && ! printf '%s' "$OUT" | grep -qF "unsealed " \
+   && ! printf '%s' "$OUT" | grep -qF "Sealing an account key" \
    && grep -q "args=anthropic acad-main noauto=1" "$VF_LOG"; then
     test_pass
 else
@@ -264,10 +266,14 @@ for case_ in "1:fail:libsodium-wrappers missing" "3:warn:login Keychain is locke
     _fresh_install; _libsodium_present; _write_config routed; _vault_fetch_stub "$_rc"
     OUT="$(_report "$B")"
     if _has_line "$OUT" "$_sev" "smoke rc=$_rc" || _has_line "$OUT" "$_sev" "(rc=$_rc"; then
-        if _has_line "$OUT" "$_sev" "$_sub" && ! printf '%s' "$OUT" | grep -q "FAKE-TOKEN"; then
+        # XACA-1986-018: the unsealed/seal-runbook suffix belongs to rc 7 ONLY;
+        # on any other rc it would send the reader to seal a key that is fine.
+        if _has_line "$OUT" "$_sev" "$_sub" && ! printf '%s' "$OUT" | grep -q "FAKE-TOKEN" \
+           && ! printf '%s' "$OUT" | grep -qF "unsealed " \
+           && ! printf '%s' "$OUT" | grep -qF "Sealing an account key"; then
             test_pass
         else
-            test_fail "missing substring '$_sub' or token leaked: out=[$OUT]"
+            test_fail "missing substring '$_sub', token leaked, or rc-7 seal suffix on rc=$_rc: out=[$OUT]"
         fi
     else
         test_fail "no $_sev line for rc=$_rc: out=[$OUT]"
@@ -276,14 +282,15 @@ done
 
 # ═══ R5b (XACA-1986) ════════════════════════════════════════════════════════
 # rc 7 on every candidate = the account has no secret on the vault. The WARN
-# line must name the account the router tried and point at the seal runbook,
+# line must name EVERY account the router tried, as the full list in the
+# suffix (XACA-1986-019: a first-candidate-only suffix passed before), and point at the seal runbook,
 # and must not turn into a FAIL (the machine itself is fine).
 test_start "R5b: smoke rc=7 -> warn naming the unsealed account + seal runbook"
 _fresh_install; _libsodium_present; _write_config routed; _vault_fetch_stub 7
 B="$(_bin_dir v20.11.0 none)"
 OUT="$(_report "$B")"
 if _has_line "$OUT" warn "smoke rc=7" \
-   && _has_line "$OUT" warn "unsealed anthropic/acad-main" \
+   && _has_line "$OUT" warn "unsealed anthropic/acad-main, anthropic/academy. Sealing" \
    && _has_line "$OUT" warn "Sealing an account key" \
    && _has_line "$OUT" warn "vault-migrate-env-keys.sh --report-unsealed" \
    && ! printf '%s' "$OUT" | grep -q "^fail" \
